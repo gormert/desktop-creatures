@@ -20,11 +20,12 @@ function normalizeAngle(angle) {
 class Spider {
   constructor(options = {}) {
     this.id = 'spider';
-    this.margin = options.margin ?? 95;
+    this.margin = options.margin ?? 105;
     this.scareEnterRadius = options.scareEnterRadius ?? 95;
     this.scareExitRadius = options.scareExitRadius ?? 135;
-    this.hitRadius = options.hitRadius ?? 45;
+    this.hitRadius = options.hitRadius ?? 48;
 
+    // Угловая паутина в верхнем левом углу (0, 0)
     this.cornerWeb = {
       x: 0,
       y: 0,
@@ -33,14 +34,43 @@ class Spider {
       arcsCount: 4
     };
 
-    this.homeX = 105;
-    this.homeY = 105;
+    this.homeX = 115;
+    this.homeY = 115;
 
     this.x = this.homeX;
     this.y = this.homeY;
     this.targetX = this.x;
     this.targetY = this.y;
     this.heading = Math.PI * 0.25;
+    this.turnRateActual = 0;
+
+    // Более длинные и изящные лапки с независимым шагом и траекторией
+    this.legConfigs = [
+      { side: -1, hipX: -3.8, hipY: 5.8, forwardPull: 24, spreadOut: 22, seg1: 22.5, seg2: 22.5, stepThreshold: 16.5, stepRate: 7.4, phase: 0.4, freq: 2.6 },
+      { side: 1, hipX: 3.8, hipY: 5.8, forwardPull: 24, spreadOut: 22, seg1: 22.5, seg2: 22.5, stepThreshold: 19.2, stepRate: 6.7, phase: 2.3, freq: 2.3 },
+      { side: -1, hipX: -4.2, hipY: 2.0, forwardPull: 12, spreadOut: 28, seg1: 21, seg2: 21, stepThreshold: 17.8, stepRate: 7.8, phase: 4.1, freq: 2.9 },
+      { side: 1, hipX: 4.2, hipY: 2.0, forwardPull: 12, spreadOut: 28, seg1: 21, seg2: 21, stepThreshold: 15.8, stepRate: 8.2, phase: 1.2, freq: 2.5 },
+      { side: -1, hipX: -4.0, hipY: -1.8, forwardPull: -1, spreadOut: 28, seg1: 20.5, seg2: 20.5, stepThreshold: 19.5, stepRate: 6.9, phase: 3.2, freq: 2.1 },
+      { side: 1, hipX: 4.0, hipY: -1.8, forwardPull: -1, spreadOut: 28, seg1: 20.5, seg2: 20.5, stepThreshold: 17.2, stepRate: 7.6, phase: 5.0, freq: 2.8 },
+      { side: -1, hipX: -3.4, hipY: -5.4, forwardPull: -17, spreadOut: 24, seg1: 23, seg2: 22, stepThreshold: 18.4, stepRate: 7.1, phase: 0.8, freq: 2.2 },
+      { side: 1, hipX: 3.4, hipY: -5.4, forwardPull: -17, spreadOut: 24, seg1: 23, seg2: 22, stepThreshold: 20.0, stepRate: 6.5, phase: 2.7, freq: 2.4 }
+    ];
+
+    this.legs = this.legConfigs.map((cfg) => {
+      const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, 0, 0);
+      return {
+        footX: ideal.x,
+        footY: ideal.y,
+        startX: ideal.x,
+        startY: ideal.y,
+        goalX: ideal.x,
+        goalY: ideal.y,
+        arcSide: randomBetween(-3.2, 3.2),
+        stepping: false,
+        stepProgress: 0,
+        liftHeight: 0
+      };
+    });
 
     this.customWeb = {
       active: false,
@@ -63,6 +93,22 @@ class Spider {
     this.time = 0;
   }
 
+  localToWorld(lx, ly, cx, cy, heading) {
+    const rot = heading - Math.PI * 0.5;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    return {
+      x: cx + lx * cosR - ly * sinR,
+      y: cy + lx * sinR + ly * cosR
+    };
+  }
+
+  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0, individualOffset = 0) {
+    const lx = cfg.hipX + cfg.side * cfg.spreadOut + individualOffset;
+    const ly = cfg.hipY + cfg.forwardPull + stridePush + individualOffset * 0.6;
+    return this.localToWorld(lx, ly, cx, cy, heading);
+  }
+
   clearWebs() {
     this.customWeb.active = false;
     this.customWeb.progress = 0;
@@ -76,39 +122,47 @@ class Spider {
   }
 
   resize(width, height) {
-    const dx = this.customWeb.active
-      ? clamp(this.customWeb.centerX, this.margin, Math.max(this.margin + 10, width - this.margin)) -
-        this.customWeb.centerX
-      : 0;
-    const dy = this.customWeb.active
-      ? clamp(this.customWeb.centerY, this.margin, Math.max(this.margin + 10, heightSafe(height, this.margin))) -
-        this.customWeb.centerY
-      : 0;
+    const safeH = heightSafe(height, this.margin);
+    const nextX = clamp(this.x, this.margin, Math.max(this.margin + 10, width - this.margin));
+    const nextY = clamp(this.y, this.margin, safeH);
+    const dx = nextX - this.x;
+    const dy = nextY - this.y;
 
-    this.homeX = clamp(105, 85, Math.max(85, width * 0.22));
-    this.homeY = clamp(105, 85, Math.max(85, height * 0.22));
+    this.homeX = clamp(115, 85, Math.max(85, width * 0.22));
+    this.homeY = clamp(115, 85, Math.max(85, height * 0.22));
 
-    this.x = clamp(this.x, this.margin, Math.max(this.margin + 10, width - this.margin));
-    this.y = clamp(this.y, this.margin, Math.max(this.margin + 10, heightSafe(height, this.margin)));
+    this.x = nextX;
+    this.y = nextY;
     this.targetX = clamp(this.targetX, this.margin, Math.max(this.margin + 10, width - this.margin));
-    this.targetY = clamp(this.targetY, this.margin, Math.max(this.margin + 10, heightSafe(height, this.margin)));
+    this.targetY = clamp(this.targetY, this.margin, safeH);
 
-    if (this.customWeb.active && (dx !== 0 || dy !== 0)) {
-      this.customWeb.centerX += dx;
-      this.customWeb.centerY += dy;
-      for (const seg of this.customWeb.segments) {
-        seg.x1 += dx;
-        seg.y1 += dy;
-        seg.x2 += dx;
-        seg.y2 += dy;
-        if (seg.cx !== undefined) {
-          seg.cx += dx;
-          seg.cy += dy;
-        }
+    if (dx !== 0 || dy !== 0) {
+      for (const leg of this.legs) {
+        leg.footX += dx;
+        leg.footY += dy;
+        leg.startX += dx;
+        leg.startY += dy;
+        leg.goalX += dx;
+        leg.goalY += dy;
       }
-      for (const wp of this.customWeb.waypoints) {
-        wp.x += dx;
-        wp.y += dy;
+
+      if (this.customWeb.active) {
+        this.customWeb.centerX += dx;
+        this.customWeb.centerY += dy;
+        for (const seg of this.customWeb.segments) {
+          seg.x1 += dx;
+          seg.y1 += dy;
+          seg.x2 += dx;
+          seg.y2 += dy;
+          if (seg.cx !== undefined) {
+            seg.cx += dx;
+            seg.cy += dy;
+          }
+        }
+        for (const wp of this.customWeb.waypoints) {
+          wp.x += dx;
+          wp.y += dy;
+        }
       }
     }
   }
@@ -320,26 +374,85 @@ class Spider {
     }
   }
 
-  moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight) {
+  moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 6.8) {
     const safeH = heightSafe(boundsHeight, this.margin);
     const dx = destX - this.x;
     const dy = destY - this.y;
     const dist = Math.hypot(dx, dy);
+    const prevHeading = this.heading;
 
     if (dist > 1.5) {
       const desiredHeading = Math.atan2(dy, dx);
       const diff = normalizeAngle(desiredHeading - this.heading);
-      const turnRate = this.state === 'scared' ? 12 : 6.5;
-      this.heading = normalizeAngle(this.heading + diff * Math.min(1, turnRate * dt));
+      this.heading = normalizeAngle(this.heading + diff * Math.min(1, turnSpeed * dt));
 
       const step = Math.min(dist, speed * dt);
       this.x = clamp(this.x + (dx / dist) * step, this.margin, boundsWidth - this.margin);
       this.y = clamp(this.y + (dy / dist) * step, this.margin, safeH);
     }
+
+    const deltaAngle = Math.abs(normalizeAngle(this.heading - prevHeading));
+    this.turnRateActual = dt > 0 ? deltaAngle / dt : 0;
     return dist;
   }
 
+  updateLegPhysics(dt, speedMag) {
+    const speedFactor = clamp(0.7 + speedMag / 130, 0.7, 1.4);
+    let airborneCount = this.legs.filter((l) => l.stepping).length;
+
+    for (let i = 0; i < this.legConfigs.length; i += 1) {
+      const cfg = this.legConfigs[i];
+      const leg = this.legs[i];
+
+      const individualDrift =
+        Math.sin(this.time * cfg.freq + cfg.phase) * (speedMag > 2.5 ? 3.8 : 1.9) +
+        Math.cos(this.time * (cfg.freq * 0.65) + cfg.phase * 1.5) * 1.4;
+
+      const stridePush = speedMag > 2.5 ? (cfg.forwardPull >= 0 ? 9.0 : -4.2) : 0;
+      const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush, individualDrift);
+
+      if (leg.stepping) {
+        leg.stepProgress = Math.min(1, leg.stepProgress + dt * cfg.stepRate * speedFactor);
+        const t = leg.stepProgress;
+        const smooth = t * t * (3 - 2 * t);
+        const curveArc = Math.sin(t * Math.PI) * leg.arcSide;
+        const perpX = -Math.sin(this.heading) * curveArc;
+        const perpY = Math.cos(this.heading) * curveArc;
+
+        leg.footX = leg.startX + (leg.goalX - leg.startX) * smooth + perpX;
+        leg.footY = leg.startY + (leg.goalY - leg.startY) * smooth + perpY;
+        leg.liftHeight = Math.sin(t * Math.PI) * (this.state === 'scared' ? 5.8 : 3.6);
+
+        if (leg.stepProgress >= 1) {
+          leg.stepping = false;
+          leg.stepProgress = 0;
+          leg.liftHeight = 0;
+          leg.footX = leg.goalX;
+          leg.footY = leg.goalY;
+          airborneCount = Math.max(0, airborneCount - 1);
+        }
+      } else {
+        const drift = Math.hypot(ideal.x - leg.footX, ideal.y - leg.footY);
+        const turnAdjustment = this.turnRateActual > 1.2 ? -2.4 : 0;
+        const threshold = Math.max(12.5, cfg.stepThreshold + turnAdjustment);
+
+        if (drift > threshold && airborneCount < 4) {
+          leg.stepping = true;
+          leg.stepProgress = 0;
+          leg.startX = leg.footX;
+          leg.startY = leg.footY;
+          leg.goalX = ideal.x;
+          leg.goalY = ideal.y;
+          leg.arcSide = randomBetween(-3.2, 3.2);
+          airborneCount += 1;
+        }
+      }
+    }
+  }
+
   update(dt, cursorX, cursorY, boundsWidth, boundsHeight) {
+    const oldX = this.x;
+    const oldY = this.y;
     const distToCursor = Math.hypot(cursorX - this.x, cursorY - this.y);
 
     if (this.state !== 'scared' && distToCursor <= this.scareEnterRadius) {
@@ -349,22 +462,23 @@ class Spider {
     }
 
     const speedMultiplier =
-      this.state === 'scared' ? 2.4 : this.state === 'explore' || this.state === 'return_home' ? 1.35 : 1.0;
+      this.state === 'scared' ? 2.3 : this.state === 'explore' || this.state === 'return_home' ? 1.3 : 1.0;
     this.time += dt * speedMultiplier;
+    this.turnRateActual = 0;
 
     if (this.state === 'home') {
       this.stateTimer -= dt;
       const orbitAngle = this.time * 0.65;
       const desiredX = this.homeX + Math.cos(orbitAngle) * 16;
       const desiredY = this.homeY + Math.sin(orbitAngle) * 16;
-      this.moveToward(desiredX, desiredY, 30, dt, boundsWidth, boundsHeight);
+      this.moveToward(desiredX, desiredY, 32, dt, boundsWidth, boundsHeight, 6);
 
       if (this.stateTimer <= 0) {
         this.enterState('explore', boundsWidth, boundsHeight);
       }
     } else if (this.state === 'explore') {
       this.stateTimer -= dt;
-      const dist = this.moveToward(this.targetX, this.targetY, 72, dt, boundsWidth, boundsHeight);
+      const dist = this.moveToward(this.targetX, this.targetY, 72, dt, boundsWidth, boundsHeight, 7.2);
 
       if (dist <= 5 || this.stateTimer <= 0) {
         this.enterState('weave', boundsWidth, boundsHeight);
@@ -374,7 +488,7 @@ class Spider {
 
       const wp = this.customWeb.waypoints[this.customWeb.waypointIndex];
       if (wp) {
-        const dist = this.moveToward(wp.x, wp.y, 38, dt, boundsWidth, boundsHeight);
+        const dist = this.moveToward(wp.x, wp.y, 38, dt, boundsWidth, boundsHeight, 6.8);
         if (dist <= 6 && this.customWeb.waypointIndex < this.customWeb.waypoints.length - 1) {
           this.customWeb.waypointIndex += 1;
         }
@@ -384,16 +498,19 @@ class Spider {
         this.enterState('return_home', boundsWidth, boundsHeight);
       }
     } else if (this.state === 'return_home') {
-      const dist = this.moveToward(this.homeX, this.homeY, 80, dt, boundsWidth, boundsHeight);
+      const dist = this.moveToward(this.homeX, this.homeY, 80, dt, boundsWidth, boundsHeight, 7.5);
       if (dist <= 8) {
         this.enterState('home', boundsWidth, boundsHeight);
       }
     } else if (this.state === 'scared') {
-      const dist = this.moveToward(this.targetX, this.targetY, 205, dt, boundsWidth, boundsHeight);
+      const dist = this.moveToward(this.targetX, this.targetY, 200, dt, boundsWidth, boundsHeight, 12);
       if (dist <= 5) {
         this.pickNextTarget(boundsWidth, boundsHeight);
       }
     }
+
+    const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+    this.updateLegPhysics(dt, speedMag);
   }
 
   drawCornerWeb(ctx) {
@@ -490,11 +607,25 @@ class Spider {
     this.drawCustomWeb(ctx);
   }
 
+  solveJoint(hipX, hipY, footX, footY, len1, len2, bendSign) {
+    const dx = footX - hipX;
+    const dy = footY - hipY;
+    const dist = Math.max(4, Math.min(len1 + len2 - 1.5, Math.hypot(dx, dy)));
+    const baseAng = Math.atan2(dy, dx);
+    const cosA = clamp((len1 * len1 + dist * dist - len2 * len2) / (2 * len1 * dist), -1, 1);
+    const angOffset = Math.acos(cosA) * bendSign;
+
+    return {
+      jointX: hipX + Math.cos(baseAng + angOffset) * len1,
+      jointY: hipY + Math.sin(baseAng + angOffset) * len1
+    };
+  }
+
   draw(ctx) {
     this.drawWeb(ctx);
 
     let bodyColor = '#18181e';
-    let legColor = '#282834';
+    let legColor = '#2b2b38';
     let highlightColor = 'rgba(255, 255, 255, 0.18)';
     let eyeColor = '#f2f2f7';
 
@@ -516,62 +647,42 @@ class Spider {
       eyeColor = '#fff0f0';
     }
 
+    // 1. Длинные тонкие лапки с независимым шагом и суставами в мировых координатах
     ctx.save();
-    ctx.translate(this.x, this.y);
-
-    if (this.isClicked) {
-      const pulse = 22 + Math.sin(this.time * 6) * 2.5;
-      ctx.strokeStyle = 'rgba(212, 85, 85, 0.35)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(0, 0, pulse, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    ctx.rotate(this.heading - Math.PI * 0.5);
-
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    const legSpeed = this.state === 'scared' ? 12 : this.state === 'explore' || this.state === 'return_home' ? 8 : 4.2;
-    const legAngles = [-0.82, -0.28, 0.28, 0.82];
-
-    for (let i = 0; i < legAngles.length; i += 1) {
-      const baseAngle = legAngles[i];
-      const phase = this.time * legSpeed + i * 1.15;
-      const swing = Math.sin(phase) * (this.state === 'scared' ? 0.22 : 0.12);
-      const lift = Math.max(0, Math.cos(phase)) * (this.state === 'scared' ? 4.8 : 2.2);
-
-      // Левая лапка: плавный сустав и тонкий заострённый кончик
-      const lAngle = Math.PI + baseAngle + swing;
-      const lKneeX = -3.2 + Math.cos(lAngle) * 16.5;
-      const lKneeY = (i - 1.5) * 2.1 + Math.sin(lAngle) * 16.5 - 5.5 - lift;
-      const lTipX = lKneeX + Math.cos(lAngle + 0.62) * 19;
-      const lTipY = lKneeY + Math.sin(lAngle + 0.62) * 19 + 9.5;
+    for (let i = 0; i < this.legConfigs.length; i += 1) {
+      const cfg = this.legConfigs[i];
+      const leg = this.legs[i];
+      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
+      const liftedFootX = leg.footX;
+      const liftedFootY = leg.footY - leg.liftHeight;
+      const bendSign = cfg.side === 1 ? -1 : 1;
+      const joint = this.solveJoint(hipWorld.x, hipWorld.y, liftedFootX, liftedFootY, cfg.seg1, cfg.seg2, bendSign);
 
       ctx.strokeStyle = legColor;
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.45;
       ctx.beginPath();
-      ctx.moveTo(-3.2, (i - 1.5) * 2.1);
-      ctx.quadraticCurveTo(( -3.2 + lKneeX) * 0.5, ((i - 1.5) * 2.1 + lKneeY) * 0.5 - 1.2, lKneeX, lKneeY);
-      ctx.lineTo(lTipX, lTipY);
-      ctx.stroke();
-
-      // Правая лапка
-      const rAngle = -baseAngle - swing;
-      const rKneeX = 3.2 + Math.cos(rAngle) * 16.5;
-      const rKneeY = (i - 1.5) * 2.1 + Math.sin(rAngle) * 16.5 - 5.5 - lift;
-      const rTipX = rKneeX + Math.cos(rAngle - 0.62) * 19;
-      const rTipY = rKneeY + Math.sin(rAngle - 0.62) * 19 + 9.5;
-
-      ctx.beginPath();
-      ctx.moveTo(3.2, (i - 1.5) * 2.1);
-      ctx.quadraticCurveTo((3.2 + rKneeX) * 0.5, ((i - 1.5) * 2.1 + rKneeY) * 0.5 - 1.2, rKneeX, rKneeY);
-      ctx.lineTo(rTipX, rTipY);
+      ctx.moveTo(hipWorld.x, hipWorld.y);
+      ctx.quadraticCurveTo(
+        (hipWorld.x + joint.jointX) * 0.5,
+        (hipWorld.y + joint.jointY) * 0.5 - 1.2,
+        joint.jointX,
+        joint.jointY
+      );
+      ctx.lineTo(liftedFootX, liftedFootY);
       ctx.stroke();
     }
+    ctx.restore();
 
-    // Небольшие хелицеры впереди головогруди
+    // 2. Добрый силуэт, хелицеры, брюшко, головогрудь и глазки (без круга-ореола)
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.rotate(this.heading - Math.PI * 0.5);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
     ctx.strokeStyle = legColor;
     ctx.lineWidth = 1.3;
     ctx.beginPath();
@@ -581,13 +692,11 @@ class Spider {
     ctx.lineTo(2.6, 12.2);
     ctx.stroke();
 
-    // Брюшко (сзади, при y < 0)
     ctx.fillStyle = bodyColor;
     ctx.beginPath();
-    ctx.ellipse(0, -8.8, 6.2, 10.6, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -8.8, 6.4, 10.6, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Тонкий рисунок-полоска и блик на брюшке
     ctx.strokeStyle = highlightColor;
     ctx.lineWidth = 0.9;
     ctx.beginPath();
@@ -599,13 +708,11 @@ class Spider {
     ctx.lineTo(0, -4.5);
     ctx.stroke();
 
-    // Головогрудь (впереди, при y > 0)
     ctx.fillStyle = bodyColor;
     ctx.beginPath();
-    ctx.ellipse(0, 4.5, 4.8, 6.0, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 4.5, 4.9, 6.0, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Глазки: два главных по центру и два маленьких боковых
     ctx.fillStyle = eyeColor;
     ctx.beginPath();
     ctx.arc(-1.8, 9.0, 1.35, 0, Math.PI * 2);
