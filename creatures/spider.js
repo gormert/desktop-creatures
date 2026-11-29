@@ -10,6 +10,13 @@ function heightSafe(boundsHeight, margin) {
   return Math.max(margin + 10, boundsHeight - margin);
 }
 
+function normalizeAngle(angle) {
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
 class Spider {
   constructor(options = {}) {
     this.id = 'spider';
@@ -18,7 +25,6 @@ class Spider {
     this.scareExitRadius = options.scareExitRadius ?? 135;
     this.hitRadius = options.hitRadius ?? 45;
 
-    // Угловая паутина в верхнем левом углу (0, 0)
     this.cornerWeb = {
       x: 0,
       y: 0,
@@ -36,10 +42,9 @@ class Spider {
     this.targetY = this.y;
     this.heading = Math.PI * 0.25;
 
-    // Текущая скетчевая паутина, которую паук плетёт в новой точке экрана
     this.customWeb = {
       active: false,
-      style: 'tangled_orb', // 'corner_fan' | 'stretched_hammock' | 'tangled_orb'
+      style: 'tangled_orb',
       centerX: 420,
       centerY: 220,
       scale: 1,
@@ -50,7 +55,6 @@ class Spider {
       waypointIndex: 0
     };
 
-    // Состояния: 'home' | 'explore' | 'weave' | 'return_home' | 'scared'
     this.state = 'home';
     this.previousState = 'home';
     this.stateTimer = 2.2;
@@ -73,7 +77,8 @@ class Spider {
 
   resize(width, height) {
     const dx = this.customWeb.active
-      ? clamp(this.customWeb.centerX, this.margin, Math.max(this.margin + 10, width - this.margin)) - this.customWeb.centerX
+      ? clamp(this.customWeb.centerX, this.margin, Math.max(this.margin + 10, width - this.margin)) -
+        this.customWeb.centerX
       : 0;
     const dy = this.customWeb.active
       ? clamp(this.customWeb.centerY, this.margin, Math.max(this.margin + 10, heightSafe(height, this.margin))) -
@@ -161,7 +166,6 @@ class Spider {
     };
 
     if (style === 'corner_fan') {
-      // Треугольная угловая растяжка с провисающими нитями и свисающими кончиками
       const anchorA = { x: -78, y: -38 };
       const anchorB = { x: 84, y: -22 };
       const anchorC = { x: -12, y: 76 };
@@ -194,7 +198,6 @@ class Spider {
         }
       }
     } else if (style === 'stretched_hammock') {
-      // Вытянутая паутина между боковыми точками с поперечными нитями и «бахромой»
       const leftTip = { x: -96, y: -18 };
       const rightTip = { x: 98, y: 12 };
       const spineSteps = 7;
@@ -222,7 +225,6 @@ class Spider {
         }
       }
     } else {
-      // Асимметричная радиальная сеть с «окнами»/прорезями, как на скетче
       const rays = 8;
       const rings = 4;
       const rayLengths = [];
@@ -245,7 +247,6 @@ class Spider {
           const d1 = rayLengths[r].len * frac * randomBetween(0.88, 1.08);
           const d2 = rayLengths[nextR].len * frac * randomBetween(0.88, 1.08);
 
-          // Оставляем 2–3 естественных «окна»-прорези, где нить кольца пропускается
           const isGap = (ring === 2 && (r === 1 || r === 5)) || (ring === 3 && r === 3);
           if (isGap) continue;
 
@@ -285,7 +286,6 @@ class Spider {
     this.customWeb.progress = 0;
     this.customWeb.segments = this.generateWebSegments(chosenStyle, centerX, centerY, scale, rotation);
 
-    // Строим плавный маршрут обхода вокруг центра сети
     const wps = [];
     for (let i = 0; i < 6; i += 1) {
       const a = rotation + (Math.PI * 2 * i) / 6;
@@ -327,7 +327,11 @@ class Spider {
     const dist = Math.hypot(dx, dy);
 
     if (dist > 1.5) {
-      this.heading = Math.atan2(dy, dx);
+      const desiredHeading = Math.atan2(dy, dx);
+      const diff = normalizeAngle(desiredHeading - this.heading);
+      const turnRate = this.state === 'scared' ? 12 : 6.5;
+      this.heading = normalizeAngle(this.heading + diff * Math.min(1, turnRate * dt));
+
       const step = Math.min(dist, speed * dt);
       this.x = clamp(this.x + (dx / dist) * step, this.margin, boundsWidth - this.margin);
       this.y = clamp(this.y + (dy / dist) * step, this.margin, safeH);
@@ -366,7 +370,6 @@ class Spider {
         this.enterState('weave', boundsWidth, boundsHeight);
       }
     } else if (this.state === 'weave') {
-      // Плавное, неспешное проявление выбранной скетчевой паутины
       this.customWeb.progress = Math.min(1, this.customWeb.progress + dt * 0.14);
 
       const wp = this.customWeb.waypoints[this.customWeb.waypointIndex];
@@ -461,7 +464,6 @@ class Spider {
         ctx.lineTo(ex, ey);
         ctx.stroke();
       } else if (seg.type === 'curve') {
-        // Плавная прорисовка квадратичной кривой по параметру localT
         const steps = 12;
         const maxStep = Math.max(1, Math.floor(steps * localT));
         ctx.beginPath();
@@ -491,88 +493,128 @@ class Spider {
   draw(ctx) {
     this.drawWeb(ctx);
 
-    let bodyColor = '#19191f';
-    let legColor = '#282833';
-    let highlightColor = 'rgba(255, 255, 255, 0.16)';
+    let bodyColor = '#18181e';
+    let legColor = '#282834';
+    let highlightColor = 'rgba(255, 255, 255, 0.18)';
+    let eyeColor = '#f2f2f7';
 
     if (this.state === 'scared') {
       bodyColor = '#593122';
       legColor = '#7d442f';
-      highlightColor = 'rgba(255, 195, 150, 0.22)';
+      highlightColor = 'rgba(255, 195, 150, 0.24)';
+      eyeColor = '#ffe5cc';
     } else if (this.state === 'weave') {
       bodyColor = '#222f3f';
       legColor = '#344961';
-      highlightColor = 'rgba(175, 215, 255, 0.22)';
+      highlightColor = 'rgba(175, 215, 255, 0.24)';
+      eyeColor = '#dceeff';
     }
     if (this.isClicked) {
       bodyColor = '#a83434';
       legColor = '#c94949';
-      highlightColor = 'rgba(255, 180, 180, 0.25)';
+      highlightColor = 'rgba(255, 180, 180, 0.28)';
+      eyeColor = '#fff0f0';
     }
 
     ctx.save();
     ctx.translate(this.x, this.y);
+
+    if (this.isClicked) {
+      const pulse = 22 + Math.sin(this.time * 6) * 2.5;
+      ctx.strokeStyle = 'rgba(212, 85, 85, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, pulse, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
     ctx.rotate(this.heading - Math.PI * 0.5);
 
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
     const legSpeed = this.state === 'scared' ? 12 : this.state === 'explore' || this.state === 'return_home' ? 8 : 4.2;
-    const legAngles = [-0.78, -0.26, 0.26, 0.78];
+    const legAngles = [-0.82, -0.28, 0.28, 0.82];
 
     for (let i = 0; i < legAngles.length; i += 1) {
       const baseAngle = legAngles[i];
       const phase = this.time * legSpeed + i * 1.15;
       const swing = Math.sin(phase) * (this.state === 'scared' ? 0.22 : 0.12);
-      const lift = Math.max(0, Math.cos(phase)) * (this.state === 'scared' ? 4.5 : 2.2);
+      const lift = Math.max(0, Math.cos(phase)) * (this.state === 'scared' ? 4.8 : 2.2);
 
+      // Левая лапка: плавный сустав и тонкий заострённый кончик
       const lAngle = Math.PI + baseAngle + swing;
-      const lKneeX = -3.5 + Math.cos(lAngle) * 16;
-      const lKneeY = (i - 1.5) * 2.2 + Math.sin(lAngle) * 16 - 5 - lift;
-      const lTipX = lKneeX + Math.cos(lAngle + 0.58) * 18;
-      const lTipY = lKneeY + Math.sin(lAngle + 0.58) * 18 + 9;
+      const lKneeX = -3.2 + Math.cos(lAngle) * 16.5;
+      const lKneeY = (i - 1.5) * 2.1 + Math.sin(lAngle) * 16.5 - 5.5 - lift;
+      const lTipX = lKneeX + Math.cos(lAngle + 0.62) * 19;
+      const lTipY = lKneeY + Math.sin(lAngle + 0.62) * 19 + 9.5;
 
       ctx.strokeStyle = legColor;
-      ctx.lineWidth = 1.45;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.moveTo(-3.5, (i - 1.5) * 2.2);
-      ctx.lineTo(lKneeX, lKneeY);
+      ctx.moveTo(-3.2, (i - 1.5) * 2.1);
+      ctx.quadraticCurveTo(( -3.2 + lKneeX) * 0.5, ((i - 1.5) * 2.1 + lKneeY) * 0.5 - 1.2, lKneeX, lKneeY);
       ctx.lineTo(lTipX, lTipY);
       ctx.stroke();
 
+      // Правая лапка
       const rAngle = -baseAngle - swing;
-      const rKneeX = 3.5 + Math.cos(rAngle) * 16;
-      const rKneeY = (i - 1.5) * 2.2 + Math.sin(rAngle) * 16 - 5 - lift;
-      const rTipX = rKneeX + Math.cos(rAngle - 0.58) * 18;
-      const rTipY = rKneeY + Math.sin(rAngle - 0.58) * 18 + 9;
+      const rKneeX = 3.2 + Math.cos(rAngle) * 16.5;
+      const rKneeY = (i - 1.5) * 2.1 + Math.sin(rAngle) * 16.5 - 5.5 - lift;
+      const rTipX = rKneeX + Math.cos(rAngle - 0.62) * 19;
+      const rTipY = rKneeY + Math.sin(rAngle - 0.62) * 19 + 9.5;
 
       ctx.beginPath();
-      ctx.moveTo(3.5, (i - 1.5) * 2.2);
-      ctx.lineTo(rKneeX, rKneeY);
+      ctx.moveTo(3.2, (i - 1.5) * 2.1);
+      ctx.quadraticCurveTo((3.2 + rKneeX) * 0.5, ((i - 1.5) * 2.1 + rKneeY) * 0.5 - 1.2, rKneeX, rKneeY);
       ctx.lineTo(rTipX, rTipY);
       ctx.stroke();
     }
 
+    // Небольшие хелицеры впереди головогруди
+    ctx.strokeStyle = legColor;
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(-1.8, 9.5);
+    ctx.lineTo(-2.6, 12.2);
+    ctx.moveTo(1.8, 9.5);
+    ctx.lineTo(2.6, 12.2);
+    ctx.stroke();
+
+    // Брюшко (сзади, при y < 0)
     ctx.fillStyle = bodyColor;
     ctx.beginPath();
-    ctx.ellipse(0, -8.5, 6.4, 10.2, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -8.8, 6.2, 10.6, 0, 0, Math.PI * 2);
     ctx.fill();
 
+    // Тонкий рисунок-полоска и блик на брюшке
     ctx.strokeStyle = highlightColor;
     ctx.lineWidth = 0.9;
     ctx.beginPath();
-    ctx.ellipse(-1.3, -9.5, 3, 5.8, -0.2, 0, Math.PI * 2);
+    ctx.ellipse(-1.2, -9.8, 2.8, 5.8, -0.15, 0, Math.PI * 2);
     ctx.stroke();
 
+    ctx.beginPath();
+    ctx.moveTo(0, -14.5);
+    ctx.lineTo(0, -4.5);
+    ctx.stroke();
+
+    // Головогрудь (впереди, при y > 0)
     ctx.fillStyle = bodyColor;
     ctx.beginPath();
-    ctx.ellipse(0, 4.5, 4.9, 6.0, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 4.5, 4.8, 6.0, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = '#f2f2f7';
+    // Глазки: два главных по центру и два маленьких боковых
+    ctx.fillStyle = eyeColor;
     ctx.beginPath();
-    ctx.arc(-2.0, 9.0, 1.3, 0, Math.PI * 2);
-    ctx.arc(2.0, 9.0, 1.3, 0, Math.PI * 2);
+    ctx.arc(-1.8, 9.0, 1.35, 0, Math.PI * 2);
+    ctx.arc(1.8, 9.0, 1.35, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(-3.6, 7.6, 0.8, 0, Math.PI * 2);
+    ctx.arc(3.6, 7.6, 0.8, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();
