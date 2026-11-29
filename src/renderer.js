@@ -25,14 +25,21 @@ function render() {
 let lastTimestamp = performance.now();
 
 function loop(now) {
-  const dt = Math.min((now - lastTimestamp) / 1000, 0.05);
+  if (!document.hidden) {
+    const dt = Math.min((now - lastTimestamp) / 1000, 0.05);
+    activeCreature.update(dt, cursorX, cursorY, canvas.width, canvas.height);
+    render();
+  }
   lastTimestamp = now;
-
-  activeCreature.update(dt, cursorX, cursorY, canvas.width, canvas.height);
-  render();
 
   requestAnimationFrame(loop);
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    lastTimestamp = performance.now();
+  }
+});
 
 window.addEventListener('resize', resizeCanvas);
 
