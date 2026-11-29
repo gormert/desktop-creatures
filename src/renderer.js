@@ -79,7 +79,9 @@ btnPause.addEventListener('click', () => {
 });
 
 btnClearWeb.addEventListener('click', () => {
-  activeCreature.silkThreads = [];
+  if (typeof activeCreature.clearWebs === 'function') {
+    activeCreature.clearWebs();
+  }
 });
 
 btnQuit.addEventListener('click', () => {
