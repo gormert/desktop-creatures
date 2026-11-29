@@ -1,6 +1,6 @@
 const path = require('path');
 const { ipcRenderer } = require('electron');
-const Spider = require(path.join(__dirname, '..', 'creatures', 'spider.js'));
+const RealisticSpider = require(path.join(__dirname, '..', 'creatures', 'realistic_spider.js'));
 
 const canvas = document.getElementById('scene');
 const ctx = canvas.getContext('2d');
@@ -10,7 +10,7 @@ const btnPause = document.getElementById('btn-pause');
 const btnClearWeb = document.getElementById('btn-clear-web');
 const btnQuit = document.getElementById('btn-quit');
 
-const activeCreature = new Spider();
+const activeCreature = new RealisticSpider();
 
 let isPaused = false;
 let isInteractiveZone = false;
