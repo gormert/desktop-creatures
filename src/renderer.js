@@ -5,9 +5,15 @@ const Spider = require(path.join(__dirname, '..', 'creatures', 'spider.js'));
 const canvas = document.getElementById('scene');
 const ctx = canvas.getContext('2d');
 
+const controlsEl = document.getElementById('controls');
+const btnPause = document.getElementById('btn-pause');
+const btnClearWeb = document.getElementById('btn-clear-web');
+const btnQuit = document.getElementById('btn-quit');
+
 const activeCreature = new Spider();
 
-let isMouseOverCreature = false;
+let isPaused = false;
+let isInteractiveZone = false;
 let cursorX = -9999;
 let cursorY = -9999;
 
@@ -22,12 +28,20 @@ function render() {
   activeCreature.draw(ctx);
 }
 
+function isPointInControls(px, py) {
+  if (!controlsEl) return false;
+  const rect = controlsEl.getBoundingClientRect();
+  return px >= rect.left && px <= rect.right && py >= rect.top && py <= rect.bottom;
+}
+
 let lastTimestamp = performance.now();
 
 function loop(now) {
   if (!document.hidden) {
     const dt = Math.min((now - lastTimestamp) / 1000, 0.05);
-    activeCreature.update(dt, cursorX, cursorY, canvas.width, canvas.height);
+    if (!isPaused) {
+      activeCreature.update(dt, cursorX, cursorY, canvas.width, canvas.height);
+    }
     render();
   }
   lastTimestamp = now;
@@ -47,16 +61,29 @@ window.addEventListener('mousemove', (e) => {
   cursorX = e.clientX;
   cursorY = e.clientY;
 
-  const near = activeCreature.isPointNear(cursorX, cursorY);
-  if (near !== isMouseOverCreature) {
-    isMouseOverCreature = near;
-    ipcRenderer.send('set-ignore-mouse', !near);
+  const interactive = activeCreature.isPointNear(cursorX, cursorY) || isPointInControls(cursorX, cursorY);
+  if (interactive !== isInteractiveZone) {
+    isInteractiveZone = interactive;
+    ipcRenderer.send('set-ignore-mouse', !interactive);
   }
 });
 
 canvas.addEventListener('click', () => {
-  if (!isMouseOverCreature) return;
+  if (!activeCreature.isPointNear(cursorX, cursorY)) return;
   activeCreature.toggleClicked();
+});
+
+btnPause.addEventListener('click', () => {
+  isPaused = !isPaused;
+  btnPause.textContent = isPaused ? 'Продолжить' : 'Пауза';
+});
+
+btnClearWeb.addEventListener('click', () => {
+  activeCreature.silkThreads = [];
+});
+
+btnQuit.addEventListener('click', () => {
+  ipcRenderer.send('quit-app');
 });
 
 resizeCanvas();

@@ -33,6 +33,10 @@ ipcMain.on('set-ignore-mouse', (event, ignore) => {
   }
 });
 
+ipcMain.on('quit-app', () => {
+  app.quit();
+});
+
 app.whenReady().then(createWindow);
 
 app.on('window-all-closed', () => {

@@ -11,16 +11,46 @@
       height: 100%;
       background: transparent;
       overflow: hidden;
+      font-family: sans-serif;
+      user-select: none;
     }
     canvas {
       display: block;
       width: 100%;
       height: 100%;
     }
+    .controls {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      display: flex;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(20, 22, 28, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .controls button {
+      background: rgba(255, 255, 255, 0.08);
+      color: #f2f2f7;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .controls button:hover {
+      background: rgba(255, 255, 255, 0.18);
+    }
   </style>
 </head>
 <body>
   <canvas id="scene"></canvas>
+  <div class="controls" id="controls">
+    <button id="btn-pause" type="button">Пауза</button>
+    <button id="btn-clear-web" type="button">Убрать нити</button>
+    <button id="btn-quit" type="button">Выход</button>
+  </div>
   <script src="renderer.js"></script>
 </body>
 </html>
