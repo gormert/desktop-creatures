@@ -4,6 +4,9 @@ const canvas = document.getElementById('scene');
 const ctx = canvas.getContext('2d');
 
 const MARGIN = 60;
+const SCARE_ENTER_RADIUS = 95;
+const SCARE_EXIT_RADIUS = 135;
+
 let baseX = 300;
 let baseY = 180;
 let spiderX = baseX;
@@ -11,8 +14,14 @@ let spiderY = baseY;
 let webCenterX = 300;
 let webCenterY = 140;
 let webRadius = 90;
+
 let isClicked = false;
 let isMouseOverSpider = false;
+let cursorX = -9999;
+let cursorY = -9999;
+
+// Состояния паука: 'idle' | 'scared'
+let state = 'idle';
 let time = 0;
 
 function clamp(value, min, max) {
@@ -23,7 +32,6 @@ function resizeCanvas() {
   canvas.width = window.innerWidth;
   canvas.height = window.innerHeight;
 
-  // Вписываем паутину и паука в габариты экрана с отступами
   webRadius = clamp(Math.min(canvas.width, canvas.height) * 0.12, 55, 120);
   webCenterX = clamp(canvas.width * 0.5, MARGIN + webRadius, canvas.width - MARGIN - webRadius);
   webCenterY = clamp(canvas.height * 0.22, MARGIN + webRadius, canvas.height * 0.45);
@@ -40,7 +48,6 @@ function drawWeb(cx, cy, radius) {
   ctx.strokeStyle = 'rgba(235, 235, 245, 0.45)';
   ctx.lineWidth = 1.1;
 
-  // Радиальные нити от центра паутины до внешнего радиуса
   for (let i = 0; i < spokes; i += 1) {
     const angle = (Math.PI * 2 * i) / spokes;
     const x2 = cx + Math.cos(angle) * radius;
@@ -52,7 +59,6 @@ function drawWeb(cx, cy, radius) {
     ctx.stroke();
   }
 
-  // Кольца паутины
   for (let r = 1; r <= rings; r += 1) {
     const currentR = (radius / rings) * r;
     ctx.beginPath();
@@ -72,18 +78,40 @@ function drawWeb(cx, cy, radius) {
   ctx.restore();
 }
 
+function updateState() {
+  const distToCursor = Math.hypot(cursorX - spiderX, cursorY - spiderY);
+
+  if (state === 'idle' && distToCursor <= SCARE_ENTER_RADIUS) {
+    state = 'scared';
+  } else if (state === 'scared' && distToCursor >= SCARE_EXIT_RADIUS) {
+    state = 'idle';
+  }
+}
+
 function updateSpider(dt) {
-  time += dt;
-  const maxOffset = Math.max(10, webRadius * 0.35);
+  updateState();
+
+  const speedFactor = state === 'scared' ? 3.2 : 1.0;
+  time += dt * speedFactor;
+
+  const maxOffset = Math.max(10, webRadius * (state === 'scared' ? 0.5 : 0.35));
   spiderX = clamp(baseX + Math.sin(time * 1.4) * maxOffset, MARGIN, canvas.width - MARGIN);
   spiderY = clamp(baseY + Math.cos(time * 2.1) * (maxOffset * 0.5), MARGIN, canvas.height - MARGIN);
 }
 
 function drawSpider(x, y) {
-  const mainColor = isClicked ? '#b83b3b' : '#1b1b20';
-  const jointColor = isClicked ? '#d45555' : '#2e2e38';
+  let mainColor = '#1b1b20';
+  let jointColor = '#2e2e38';
 
-  // Нить от центра паутины до паука
+  if (state === 'scared') {
+    mainColor = '#5e3424';
+    jointColor = '#8c4d35';
+  }
+  if (isClicked) {
+    mainColor = '#b83b3b';
+    jointColor = '#d45555';
+  }
+
   ctx.strokeStyle = 'rgba(235, 235, 245, 0.8)';
   ctx.lineWidth = 1.4;
   ctx.beginPath();
@@ -91,14 +119,14 @@ function drawSpider(x, y) {
   ctx.lineTo(x, y);
   ctx.stroke();
 
-  // 8 суставчатых лапок (4 слева, 4 справа)
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+  const legSpeed = state === 'scared' ? 11 : 4.5;
+
   for (let i = 0; i < 4; i += 1) {
     const spread = (i - 1.5) * 0.35;
-    const swing = Math.sin(time * 4.5 + i * 1.1) * 0.14;
+    const swing = Math.sin(time * legSpeed + i * 1.1) * (state === 'scared' ? 0.24 : 0.14);
 
-    // Левая лапка: плечо -> сустав -> кончик
     const leftAngle1 = Math.PI + spread + swing;
     const leftKneeX = x + Math.cos(leftAngle1) * 18;
     const leftKneeY = y + Math.sin(leftAngle1) * 18 - 6;
@@ -113,7 +141,6 @@ function drawSpider(x, y) {
     ctx.lineTo(leftTipX, leftTipY);
     ctx.stroke();
 
-    // Правая лапка: плечо -> сустав -> кончик
     const rightAngle1 = -spread - swing;
     const rightKneeX = x + Math.cos(rightAngle1) * 18;
     const rightKneeY = y + Math.sin(rightAngle1) * 18 - 6;
@@ -126,7 +153,6 @@ function drawSpider(x, y) {
     ctx.lineTo(rightTipX, rightTipY);
     ctx.stroke();
 
-    // Маленькая точка сустава
     ctx.fillStyle = jointColor;
     ctx.beginPath();
     ctx.arc(leftKneeX, leftKneeY, 1.8, 0, Math.PI * 2);
@@ -134,18 +160,15 @@ function drawSpider(x, y) {
     ctx.fill();
   }
 
-  // Брюшко (чуть выше/сзади)
   ctx.fillStyle = mainColor;
   ctx.beginPath();
   ctx.ellipse(x, y - 7, 9, 11, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Головогрудь (ниже/впереди)
   ctx.beginPath();
   ctx.ellipse(x, y + 5, 7, 8, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Два светлых глазика
   ctx.fillStyle = '#f2f2f7';
   ctx.beginPath();
   ctx.arc(x - 3, y + 10, 1.7, 0, Math.PI * 2);
@@ -174,8 +197,11 @@ function loop(now) {
 window.addEventListener('resize', resizeCanvas);
 
 window.addEventListener('mousemove', (e) => {
-  const dx = e.clientX - spiderX;
-  const dy = e.clientY - spiderY;
+  cursorX = e.clientX;
+  cursorY = e.clientY;
+
+  const dx = cursorX - spiderX;
+  const dy = cursorY - spiderY;
   const distance = Math.hypot(dx, dy);
 
   const nearSpider = distance <= 45;
