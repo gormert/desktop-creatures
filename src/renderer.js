@@ -2,36 +2,63 @@ const path = require('path');
 const { ipcRenderer } = require('electron');
 const Spider = require(path.join(__dirname, '..', 'creatures', 'spider.js'));
 const RealisticSpider = require(path.join(__dirname, '..', 'creatures', 'realistic_spider.js'));
+const Firefly = require(path.join(__dirname, '..', 'creatures', 'firefly.js'));
+const Moth = require(path.join(__dirname, '..', 'creatures', 'moth.js'));
 
 const canvas = document.getElementById('scene');
 const ctx = canvas.getContext('2d');
 
-const controlsEl = document.getElementById('controls');
-const btnCreatures = document.getElementById('btn-creatures');
+const panelWrap = document.getElementById('panel-wrap');
+const btnTogglePanel = document.getElementById('btn-toggle-panel');
+const spidersMenu = document.getElementById('spiders-menu');
+const creaturesMenu = document.getElementById('creatures-menu');
+
+const btnSpidersMenu = document.getElementById('btn-spiders-menu');
+const btnCreaturesMenu = document.getElementById('btn-creatures-menu');
 const btnPause = document.getElementById('btn-pause');
 const btnClearWeb = document.getElementById('btn-clear-web');
 const btnQuit = document.getElementById('btn-quit');
 
+const chkGentleSpider = document.getElementById('chk-gentle-spider');
+const chkAcidSpider = document.getElementById('chk-acid-spider');
+const chkFirefly = document.getElementById('chk-firefly');
+const chkMoth = document.getElementById('chk-moth');
+
 const gentleSpider = new Spider();
 const acidSpider = new RealisticSpider();
+const firefly = new Firefly(window.innerWidth, window.innerHeight);
+const moth = new Moth(window.innerWidth, window.innerHeight);
 
-// Режимы: 0 = оба паука, 1 = только добрый паук, 2 = только кислотный паук
-const modes = [
-  { label: 'Существа: Оба', creatures: [gentleSpider, acidSpider] },
-  { label: 'Существа: Добрый', creatures: [gentleSpider] },
-  { label: 'Существа: Кислотный', creatures: [acidSpider] }
-];
-
-let modeIndex = 0;
-let activeCreatures = modes[modeIndex].creatures;
-
+let activeCreatures = [];
+let openMenu = null; // null | 'spiders' | 'creatures'
+let isPanelCollapsed = false;
 let isPaused = false;
 let isInteractiveZone = false;
 let cursorX = -9999;
 let cursorY = -9999;
 
-function syncModeButton() {
-  btnCreatures.textContent = modes[modeIndex].label;
+function rebuildActiveCreatures() {
+  const list = [];
+  if (chkGentleSpider.checked) list.push(gentleSpider);
+  if (chkAcidSpider.checked) list.push(acidSpider);
+  if (chkFirefly.checked) list.push(firefly);
+  if (chkMoth.checked) list.push(moth);
+  activeCreatures = list;
+  resizeCanvas();
+}
+
+function syncUI() {
+  panelWrap.classList.toggle('collapsed', isPanelCollapsed);
+  btnTogglePanel.textContent = isPanelCollapsed ? '‹' : '›';
+
+  const showSpidersMenu = !isPanelCollapsed && openMenu === 'spiders';
+  const showCreaturesMenu = !isPanelCollapsed && openMenu === 'creatures';
+
+  spidersMenu.classList.toggle('open', showSpidersMenu);
+  creaturesMenu.classList.toggle('open', showCreaturesMenu);
+  btnSpidersMenu.classList.toggle('active-menu', showSpidersMenu);
+  btnCreaturesMenu.classList.toggle('active-menu', showCreaturesMenu);
+  btnPause.textContent = isPaused ? 'Продовжити' : 'Пауза';
 }
 
 function resizeCanvas() {
@@ -49,9 +76,9 @@ function render() {
   }
 }
 
-function isPointInControls(px, py) {
-  if (!controlsEl) return false;
-  const rect = controlsEl.getBoundingClientRect();
+function isPointInPanel(px, py) {
+  if (!panelWrap) return false;
+  const rect = panelWrap.getBoundingClientRect();
   return px >= rect.left && px <= rect.right && py >= rect.top && py <= rect.bottom;
 }
 
@@ -88,7 +115,7 @@ window.addEventListener('mousemove', (e) => {
   cursorX = e.clientX;
   cursorY = e.clientY;
 
-  const interactive = isAnyCreatureNear(cursorX, cursorY) || isPointInControls(cursorX, cursorY);
+  const interactive = isAnyCreatureNear(cursorX, cursorY) || isPointInPanel(cursorX, cursorY);
   if (interactive !== isInteractiveZone) {
     isInteractiveZone = interactive;
     ipcRenderer.send('set-ignore-mouse', !interactive);
@@ -96,6 +123,11 @@ window.addEventListener('mousemove', (e) => {
 });
 
 canvas.addEventListener('click', () => {
+  if (openMenu !== null) {
+    openMenu = null;
+    syncUI();
+  }
+
   for (const c of activeCreatures) {
     if (typeof c.isPointNear === 'function' && c.isPointNear(cursorX, cursorY)) {
       if (typeof c.toggleClicked === 'function') {
@@ -105,16 +137,37 @@ canvas.addEventListener('click', () => {
   }
 });
 
-btnCreatures.addEventListener('click', () => {
-  modeIndex = (modeIndex + 1) % modes.length;
-  activeCreatures = modes[modeIndex].creatures;
-  syncModeButton();
-  resizeCanvas();
+btnTogglePanel.addEventListener('click', (e) => {
+  e.stopPropagation();
+  isPanelCollapsed = !isPanelCollapsed;
+  if (isPanelCollapsed) {
+    openMenu = null;
+  }
+  syncUI();
 });
+
+btnSpidersMenu.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (isPanelCollapsed) return;
+  openMenu = openMenu === 'spiders' ? null : 'spiders';
+  syncUI();
+});
+
+btnCreaturesMenu.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (isPanelCollapsed) return;
+  openMenu = openMenu === 'creatures' ? null : 'creatures';
+  syncUI();
+});
+
+chkGentleSpider.addEventListener('change', rebuildActiveCreatures);
+chkAcidSpider.addEventListener('change', rebuildActiveCreatures);
+chkFirefly.addEventListener('change', rebuildActiveCreatures);
+chkMoth.addEventListener('change', rebuildActiveCreatures);
 
 btnPause.addEventListener('click', () => {
   isPaused = !isPaused;
-  btnPause.textContent = isPaused ? 'Продолжить' : 'Пауза';
+  syncUI();
 });
 
 btnClearWeb.addEventListener('click', () => {
@@ -129,6 +182,6 @@ btnQuit.addEventListener('click', () => {
   ipcRenderer.send('quit-app');
 });
 
-syncModeButton();
-resizeCanvas();
+rebuildActiveCreatures();
+syncUI();
 requestAnimationFrame(loop);
