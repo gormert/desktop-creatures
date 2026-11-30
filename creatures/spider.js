@@ -25,7 +25,6 @@ class Spider {
     this.scareExitRadius = options.scareExitRadius ?? 135;
     this.hitRadius = options.hitRadius ?? 48;
 
-    // Угловая паутина в верхнем левом углу (0, 0)
     this.cornerWeb = {
       x: 0,
       y: 0,
@@ -44,16 +43,16 @@ class Spider {
     this.heading = Math.PI * 0.25;
     this.turnRateActual = 0;
 
-    // Более длинные и изящные лапки с независимым шагом и траекторией
+    // Длина лап и траектории остаются прежними
     this.legConfigs = [
-      { side: -1, hipX: -3.8, hipY: 5.8, forwardPull: 24, spreadOut: 22, seg1: 22.5, seg2: 22.5, stepThreshold: 16.5, stepRate: 7.4, phase: 0.4, freq: 2.6 },
-      { side: 1, hipX: 3.8, hipY: 5.8, forwardPull: 24, spreadOut: 22, seg1: 22.5, seg2: 22.5, stepThreshold: 19.2, stepRate: 6.7, phase: 2.3, freq: 2.3 },
-      { side: -1, hipX: -4.2, hipY: 2.0, forwardPull: 12, spreadOut: 28, seg1: 21, seg2: 21, stepThreshold: 17.8, stepRate: 7.8, phase: 4.1, freq: 2.9 },
-      { side: 1, hipX: 4.2, hipY: 2.0, forwardPull: 12, spreadOut: 28, seg1: 21, seg2: 21, stepThreshold: 15.8, stepRate: 8.2, phase: 1.2, freq: 2.5 },
-      { side: -1, hipX: -4.0, hipY: -1.8, forwardPull: -1, spreadOut: 28, seg1: 20.5, seg2: 20.5, stepThreshold: 19.5, stepRate: 6.9, phase: 3.2, freq: 2.1 },
-      { side: 1, hipX: 4.0, hipY: -1.8, forwardPull: -1, spreadOut: 28, seg1: 20.5, seg2: 20.5, stepThreshold: 17.2, stepRate: 7.6, phase: 5.0, freq: 2.8 },
-      { side: -1, hipX: -3.4, hipY: -5.4, forwardPull: -17, spreadOut: 24, seg1: 23, seg2: 22, stepThreshold: 18.4, stepRate: 7.1, phase: 0.8, freq: 2.2 },
-      { side: 1, hipX: 3.4, hipY: -5.4, forwardPull: -17, spreadOut: 24, seg1: 23, seg2: 22, stepThreshold: 20.0, stepRate: 6.5, phase: 2.7, freq: 2.4 }
+      { side: -1, hipX: -3.2, hipY: 4.8, forwardPull: 24, spreadOut: 22, seg1: 22.5, seg2: 22.5, stepThreshold: 16.5, stepRate: 7.4, phase: 0.4, freq: 2.6 },
+      { side: 1, hipX: 3.2, hipY: 4.8, forwardPull: 24, spreadOut: 22, seg1: 22.5, seg2: 22.5, stepThreshold: 19.2, stepRate: 6.7, phase: 2.3, freq: 2.3 },
+      { side: -1, hipX: -3.5, hipY: 1.6, forwardPull: 12, spreadOut: 28, seg1: 21, seg2: 21, stepThreshold: 17.8, stepRate: 7.8, phase: 4.1, freq: 2.9 },
+      { side: 1, hipX: 3.5, hipY: 1.6, forwardPull: 12, spreadOut: 28, seg1: 21, seg2: 21, stepThreshold: 15.8, stepRate: 8.2, phase: 1.2, freq: 2.5 },
+      { side: -1, hipX: -3.3, hipY: -1.5, forwardPull: -1, spreadOut: 28, seg1: 20.5, seg2: 20.5, stepThreshold: 19.5, stepRate: 6.9, phase: 3.2, freq: 2.1 },
+      { side: 1, hipX: 3.3, hipY: -1.5, forwardPull: -1, spreadOut: 28, seg1: 20.5, seg2: 20.5, stepThreshold: 17.2, stepRate: 7.6, phase: 5.0, freq: 2.8 },
+      { side: -1, hipX: -2.8, hipY: -4.4, forwardPull: -17, spreadOut: 24, seg1: 23, seg2: 22, stepThreshold: 18.4, stepRate: 7.1, phase: 0.8, freq: 2.2 },
+      { side: 1, hipX: 2.8, hipY: -4.4, forwardPull: -17, spreadOut: 24, seg1: 23, seg2: 22, stepThreshold: 20.0, stepRate: 6.5, phase: 2.7, freq: 2.4 }
     ];
 
     this.legs = this.legConfigs.map((cfg) => {
@@ -624,30 +623,51 @@ class Spider {
   draw(ctx) {
     this.drawWeb(ctx);
 
-    let bodyColor = '#18181e';
-    let legColor = '#2b2b38';
-    let highlightColor = 'rgba(255, 255, 255, 0.18)';
-    let eyeColor = '#f2f2f7';
+    let bodyColor = '#1a1a22';
+    let legColor = '#323242';
+    let tipColor = '#4a4a61';
+    let highlightColor = 'rgba(255, 255, 255, 0.22)';
+    let eyeColor = '#f4f4fa';
+    let softGlowRgb = '210, 214, 240';
 
     if (this.state === 'scared') {
       bodyColor = '#593122';
       legColor = '#7d442f';
-      highlightColor = 'rgba(255, 195, 150, 0.24)';
+      tipColor = '#9c5940';
+      highlightColor = 'rgba(255, 195, 150, 0.26)';
       eyeColor = '#ffe5cc';
+      softGlowRgb = '255, 185, 145';
     } else if (this.state === 'weave') {
       bodyColor = '#222f3f';
       legColor = '#344961';
-      highlightColor = 'rgba(175, 215, 255, 0.24)';
+      tipColor = '#4b688a';
+      highlightColor = 'rgba(175, 215, 255, 0.26)';
       eyeColor = '#dceeff';
+      softGlowRgb = '165, 210, 255';
     }
     if (this.isClicked) {
       bodyColor = '#a83434';
       legColor = '#c94949';
-      highlightColor = 'rgba(255, 180, 180, 0.28)';
+      tipColor = '#e06767';
+      highlightColor = 'rgba(255, 180, 180, 0.3)';
       eyeColor = '#fff0f0';
+      softGlowRgb = '255, 120, 120';
     }
 
-    // 1. Длинные тонкие лапки с независимым шагом и суставами в мировых координатах
+    // Уменьшенная мягкая аура вокруг тельца без чёткого контура
+    const auraR = 17;
+    ctx.save();
+    const auraGrad = ctx.createRadialGradient(this.x, this.y, 1.5, this.x, this.y, auraR);
+    auraGrad.addColorStop(0, `rgba(${softGlowRgb}, 0.14)`);
+    auraGrad.addColorStop(0.6, `rgba(${softGlowRgb}, 0.04)`);
+    auraGrad.addColorStop(1, `rgba(${softGlowRgb}, 0)`);
+    ctx.fillStyle = auraGrad;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, auraR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 1. Длинные тонкие лапки (длина без изменений)
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -662,7 +682,7 @@ class Spider {
       const joint = this.solveJoint(hipWorld.x, hipWorld.y, liftedFootX, liftedFootY, cfg.seg1, cfg.seg2, bendSign);
 
       ctx.strokeStyle = legColor;
-      ctx.lineWidth = 1.45;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(hipWorld.x, hipWorld.y);
       ctx.quadraticCurveTo(
@@ -673,55 +693,69 @@ class Spider {
       );
       ctx.lineTo(liftedFootX, liftedFootY);
       ctx.stroke();
+
+      const tipStartX = joint.jointX + (liftedFootX - joint.jointX) * 0.72;
+      const tipStartY = joint.jointY + (liftedFootY - joint.jointY) * 0.72;
+      ctx.strokeStyle = tipColor;
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      ctx.moveTo(tipStartX, tipStartY);
+      ctx.lineTo(liftedFootX, liftedFootY);
+      ctx.stroke();
     }
     ctx.restore();
 
-    // 2. Добрый силуэт, хелицеры, брюшко, головогрудь и глазки (без круга-ореола)
+    // 2. Уменьшенное тельце Домовика
     ctx.save();
     ctx.translate(this.x, this.y);
     ctx.rotate(this.heading - Math.PI * 0.5);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    ctx.strokeStyle = legColor;
-    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = tipColor;
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.moveTo(-1.8, 9.5);
-    ctx.lineTo(-2.6, 12.2);
-    ctx.moveTo(1.8, 9.5);
-    ctx.lineTo(2.6, 12.2);
+    ctx.moveTo(-1.4, 7.6);
+    ctx.lineTo(-2.2, 10.0);
+    ctx.moveTo(1.4, 7.6);
+    ctx.lineTo(2.2, 10.0);
     ctx.stroke();
 
-    ctx.fillStyle = bodyColor;
+    const abdGrad = ctx.createRadialGradient(-1.1, -8.4, 1.0, 0, -7.0, 9.2);
+    abdGrad.addColorStop(0, tipColor);
+    abdGrad.addColorStop(0.55, bodyColor);
+    abdGrad.addColorStop(1, '#111116');
+
+    ctx.fillStyle = abdGrad;
     ctx.beginPath();
-    ctx.ellipse(0, -8.8, 6.4, 10.6, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -7.0, 4.9, 8.2, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.strokeStyle = highlightColor;
-    ctx.lineWidth = 0.9;
+    ctx.lineWidth = 0.8;
     ctx.beginPath();
-    ctx.ellipse(-1.2, -9.8, 2.8, 5.8, -0.15, 0, Math.PI * 2);
+    ctx.ellipse(-0.9, -7.8, 2.1, 4.4, -0.15, 0, Math.PI * 2);
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.moveTo(0, -14.5);
-    ctx.lineTo(0, -4.5);
+    ctx.moveTo(0, -11.4);
+    ctx.lineTo(0, -3.6);
     ctx.stroke();
 
     ctx.fillStyle = bodyColor;
     ctx.beginPath();
-    ctx.ellipse(0, 4.5, 4.9, 6.0, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 3.6, 3.8, 4.7, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = eyeColor;
     ctx.beginPath();
-    ctx.arc(-1.8, 9.0, 1.35, 0, Math.PI * 2);
-    ctx.arc(1.8, 9.0, 1.35, 0, Math.PI * 2);
+    ctx.arc(-1.4, 7.2, 1.1, 0, Math.PI * 2);
+    ctx.arc(1.4, 7.2, 1.1, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.beginPath();
-    ctx.arc(-3.6, 7.6, 0.8, 0, Math.PI * 2);
-    ctx.arc(3.6, 7.6, 0.8, 0, Math.PI * 2);
+    ctx.arc(-2.8, 6.0, 0.7, 0, Math.PI * 2);
+    ctx.arc(2.8, 6.0, 0.7, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();

@@ -5,6 +5,8 @@ const RealisticSpider = require(path.join(__dirname, '..', 'creatures', 'realist
 const Firefly = require(path.join(__dirname, '..', 'creatures', 'firefly.js'));
 const Moth = require(path.join(__dirname, '..', 'creatures', 'moth.js'));
 
+const MAX_MOTHS = 3;
+
 const canvas = document.getElementById('scene');
 const ctx = canvas.getContext('2d');
 
@@ -23,27 +25,44 @@ const chkGentleSpider = document.getElementById('chk-gentle-spider');
 const chkAcidSpider = document.getElementById('chk-acid-spider');
 const chkFirefly = document.getElementById('chk-firefly');
 const chkMoth = document.getElementById('chk-moth');
+const btnMothMinus = document.getElementById('btn-moth-minus');
+const btnMothPlus = document.getElementById('btn-moth-plus');
+const mothCountLabel = document.getElementById('moth-count-label');
 
 const gentleSpider = new Spider();
 const acidSpider = new RealisticSpider();
 const firefly = new Firefly(window.innerWidth, window.innerHeight);
-const moth = new Moth(window.innerWidth, window.innerHeight);
+const mothsPool = Array.from({ length: MAX_MOTHS }, () => new Moth(window.innerWidth, window.innerHeight));
 
+let desiredMothCount = 1;
 let activeCreatures = [];
-let openMenu = null; // null | 'spiders' | 'creatures'
+const damageMarks = [];
+
+let openMenu = null;
 let isPanelCollapsed = false;
 let isPaused = false;
 let isInteractiveZone = false;
 let cursorX = -9999;
 let cursorY = -9999;
 
+function syncMothStepper() {
+  mothCountLabel.textContent = String(desiredMothCount);
+  btnMothMinus.disabled = desiredMothCount <= 1;
+  btnMothPlus.disabled = desiredMothCount >= MAX_MOTHS;
+}
+
 function rebuildActiveCreatures() {
   const list = [];
   if (chkGentleSpider.checked) list.push(gentleSpider);
   if (chkAcidSpider.checked) list.push(acidSpider);
   if (chkFirefly.checked) list.push(firefly);
-  if (chkMoth.checked) list.push(moth);
+  if (chkMoth.checked) {
+    for (let i = 0; i < desiredMothCount; i += 1) {
+      list.push(mothsPool[i]);
+    }
+  }
   activeCreatures = list;
+  syncMothStepper();
   resizeCanvas();
 }
 
@@ -59,6 +78,7 @@ function syncUI() {
   btnSpidersMenu.classList.toggle('active-menu', showSpidersMenu);
   btnCreaturesMenu.classList.toggle('active-menu', showCreaturesMenu);
   btnPause.textContent = isPaused ? 'Продовжити' : 'Пауза';
+  syncMothStepper();
 }
 
 function resizeCanvas() {
@@ -69,8 +89,60 @@ function resizeCanvas() {
   }
 }
 
+function drawDamageMarks() {
+  if (damageMarks.length === 0) return;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const mark of damageMarks) {
+    const scale = 1.45;
+    ctx.save();
+    ctx.translate(mark.x, mark.y);
+    ctx.rotate(mark.angle);
+    ctx.scale(scale, scale);
+
+    if (mark.shape === 'slit') {
+      const halfLen = mark.len * 0.52;
+      const halfThick = Math.max(2.6, mark.r * 0.34);
+
+      ctx.fillStyle = 'rgba(6, 6, 8, 0.94)';
+      ctx.strokeStyle = 'rgba(28, 28, 36, 0.95)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-halfLen, 0);
+      ctx.quadraticCurveTo(0, -halfThick, halfLen, 0);
+      ctx.quadraticCurveTo(0, halfThick, -halfLen, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = 'rgba(6, 6, 8, 0.94)';
+      ctx.strokeStyle = 'rgba(28, 28, 36, 0.95)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      mark.points.forEach((pt, idx) => {
+        if (idx === 0) {
+          ctx.moveTo(pt.x, pt.y);
+        } else {
+          ctx.lineTo(pt.x, pt.y);
+        }
+      });
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
 function render() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+  drawDamageMarks();
   for (const c of activeCreatures) {
     c.draw(ctx);
   }
@@ -93,7 +165,7 @@ function loop(now) {
     const dt = Math.min((now - lastTimestamp) / 1000, 0.05);
     if (!isPaused) {
       for (const c of activeCreatures) {
-        c.update(dt, cursorX, cursorY, canvas.width, canvas.height);
+        c.update(dt, cursorX, cursorY, canvas.width, canvas.height, { damageMarks });
       }
     }
     render();
@@ -130,7 +202,10 @@ canvas.addEventListener('click', () => {
 
   for (const c of activeCreatures) {
     if (typeof c.isPointNear === 'function' && c.isPointNear(cursorX, cursorY)) {
-      if (typeof c.toggleClicked === 'function') {
+      if (c.id === 'moth' && chkAcidSpider.checked && typeof acidSpider.attackMoth === 'function') {
+        acidSpider.attackMoth(c);
+        break;
+      } else if (typeof c.toggleClicked === 'function') {
         c.toggleClicked();
       }
     }
@@ -165,12 +240,32 @@ chkAcidSpider.addEventListener('change', rebuildActiveCreatures);
 chkFirefly.addEventListener('change', rebuildActiveCreatures);
 chkMoth.addEventListener('change', rebuildActiveCreatures);
 
+btnMothMinus.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (desiredMothCount > 1) {
+    desiredMothCount -= 1;
+    rebuildActiveCreatures();
+  }
+});
+
+btnMothPlus.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (desiredMothCount < MAX_MOTHS) {
+    desiredMothCount += 1;
+    if (!chkMoth.checked) {
+      chkMoth.checked = true;
+    }
+    rebuildActiveCreatures();
+  }
+});
+
 btnPause.addEventListener('click', () => {
   isPaused = !isPaused;
   syncUI();
 });
 
 btnClearWeb.addEventListener('click', () => {
+  damageMarks.length = 0;
   for (const c of activeCreatures) {
     if (typeof c.clearWebs === 'function') {
       c.clearWebs();
