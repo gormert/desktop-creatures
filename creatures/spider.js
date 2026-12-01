@@ -17,24 +17,73 @@ function normalizeAngle(angle) {
   return a;
 }
 
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function lerpHue(h1, h2, t) {
+  const a = ((h1 % 360) + 360) % 360;
+  const b = ((h2 % 360) + 360) % 360;
+  let diff = b - a;
+  if (diff > 180) diff -= 360;
+  if (diff < -180) diff += 360;
+  return (((a + diff * t) % 360) + 360) % 360;
+}
+
+function hslToString(h, s, l, alpha = 1) {
+  const hc = (((h % 360) + 360) % 360).toFixed(1);
+  const sc = clamp(s, 0, 100).toFixed(1);
+  const lc = clamp(l, 0, 100).toFixed(1);
+  if (alpha >= 0.999) {
+    return `hsl(${hc}, ${sc}%, ${lc}%)`;
+  }
+  return `hsla(${hc}, ${sc}%, ${lc}%, ${clamp(alpha, 0, 1).toFixed(3)})`;
+}
+
+const DEFAULT_TEMPERAMENT = {
+  fearfulness: 0.45, // пугливость
+  curiosity: 0.60,   // любопытство
+  caution: 0.55,     // осторожность
+  activity: 0.50,    // активность
+  patience: 0.65     // терпение
+};
+
+const WEB_STYLES = [
+  'corner_fan',
+  'stretched_hammock',
+  'tangled_orb',
+  'chaotic_bramble',
+  'drifting_cobweb'
+];
+
 class Spider {
   constructor(options = {}) {
     this.id = 'spider';
-    this.margin = options.margin ?? 105;
-    this.scareEnterRadius = options.scareEnterRadius ?? 95;
-    this.scareExitRadius = options.scareExitRadius ?? 135;
+    this.margin = options.margin ?? 24;
+    this.webMargin = options.webMargin ?? 75;
     this.hitRadius = options.hitRadius ?? 48;
 
+    this.temperament = { ...DEFAULT_TEMPERAMENT };
+    if (options.temperament) {
+      this.setTemperament(options.temperament);
+    }
+
+    this.scareEnterRadius = options.scareEnterRadius ?? this.computeScareEnterRadius();
+    this.scareExitRadius = options.scareExitRadius ?? this.computeScareExitRadius();
+
+    // Живая угловая паутина в верхнем левом углу (0, 0) с креплениями к граням и свисающими нитями
     this.cornerWeb = {
       x: 0,
       y: 0,
-      reach: 165,
-      raysCount: 7,
-      arcsCount: 4
+      reach: 215,
+      raysCount: 8,
+      ringsCount: 5,
+      rayJitter: [0.02, -0.04, 0.03, -0.02, 0.05, -0.03, 0.02, -0.02],
+      raySag: [4, 7, 10, 12, 11, 8, 5, 3]
     };
 
-    this.homeX = 115;
-    this.homeY = 115;
+    this.homeX = 58;
+    this.homeY = 58;
 
     this.x = this.homeX;
     this.y = this.homeY;
@@ -43,16 +92,16 @@ class Spider {
     this.heading = Math.PI * 0.25;
     this.turnRateActual = 0;
 
-    // Длина лап и траектории остаются прежними
+    // Длинные лапки и увеличенный порог шага для редких, плавных переступаний
     this.legConfigs = [
-      { side: -1, hipX: -3.2, hipY: 4.8, forwardPull: 24, spreadOut: 22, seg1: 22.5, seg2: 22.5, stepThreshold: 16.5, stepRate: 7.4, phase: 0.4, freq: 2.6 },
-      { side: 1, hipX: 3.2, hipY: 4.8, forwardPull: 24, spreadOut: 22, seg1: 22.5, seg2: 22.5, stepThreshold: 19.2, stepRate: 6.7, phase: 2.3, freq: 2.3 },
-      { side: -1, hipX: -3.5, hipY: 1.6, forwardPull: 12, spreadOut: 28, seg1: 21, seg2: 21, stepThreshold: 17.8, stepRate: 7.8, phase: 4.1, freq: 2.9 },
-      { side: 1, hipX: 3.5, hipY: 1.6, forwardPull: 12, spreadOut: 28, seg1: 21, seg2: 21, stepThreshold: 15.8, stepRate: 8.2, phase: 1.2, freq: 2.5 },
-      { side: -1, hipX: -3.3, hipY: -1.5, forwardPull: -1, spreadOut: 28, seg1: 20.5, seg2: 20.5, stepThreshold: 19.5, stepRate: 6.9, phase: 3.2, freq: 2.1 },
-      { side: 1, hipX: 3.3, hipY: -1.5, forwardPull: -1, spreadOut: 28, seg1: 20.5, seg2: 20.5, stepThreshold: 17.2, stepRate: 7.6, phase: 5.0, freq: 2.8 },
-      { side: -1, hipX: -2.8, hipY: -4.4, forwardPull: -17, spreadOut: 24, seg1: 23, seg2: 22, stepThreshold: 18.4, stepRate: 7.1, phase: 0.8, freq: 2.2 },
-      { side: 1, hipX: 2.8, hipY: -4.4, forwardPull: -17, spreadOut: 24, seg1: 23, seg2: 22, stepThreshold: 20.0, stepRate: 6.5, phase: 2.7, freq: 2.4 }
+      { side: -1, hipX: -3.1, hipY: 4.6, forwardPull: 36, spreadOut: 34, seg1: 35.5, seg2: 36.5, stepThreshold: 30.5, stepRate: 6.1, phase: 0.4, freq: 2.2 },
+      { side: 1, hipX: 3.1, hipY: 4.6, forwardPull: 36, spreadOut: 34, seg1: 35.5, seg2: 36.5, stepThreshold: 32.5, stepRate: 5.7, phase: 2.3, freq: 1.9 },
+      { side: -1, hipX: -3.4, hipY: 1.5, forwardPull: 19, spreadOut: 42, seg1: 34.5, seg2: 35.5, stepThreshold: 31.5, stepRate: 6.4, phase: 4.1, freq: 2.4 },
+      { side: 1, hipX: 3.4, hipY: 1.5, forwardPull: 19, spreadOut: 42, seg1: 34.5, seg2: 35.5, stepThreshold: 29.5, stepRate: 6.7, phase: 1.2, freq: 2.1 },
+      { side: -1, hipX: -3.2, hipY: -1.5, forwardPull: -1, spreadOut: 42, seg1: 34.0, seg2: 35.0, stepThreshold: 33.0, stepRate: 5.9, phase: 3.2, freq: 1.8 },
+      { side: 1, hipX: 3.2, hipY: -1.5, forwardPull: -1, spreadOut: 42, seg1: 34.0, seg2: 35.0, stepThreshold: 31.0, stepRate: 6.2, phase: 5.0, freq: 2.3 },
+      { side: -1, hipX: -2.7, hipY: -4.4, forwardPull: -27, spreadOut: 36, seg1: 36.5, seg2: 36.0, stepThreshold: 32.0, stepRate: 6.0, phase: 0.8, freq: 1.9 },
+      { side: 1, hipX: 2.7, hipY: -4.4, forwardPull: -27, spreadOut: 36, seg1: 36.5, seg2: 36.0, stepThreshold: 33.5, stepRate: 5.6, phase: 2.7, freq: 2.0 }
     ];
 
     this.legs = this.legConfigs.map((cfg) => {
@@ -64,7 +113,7 @@ class Spider {
         startY: ideal.y,
         goalX: ideal.x,
         goalY: ideal.y,
-        arcSide: randomBetween(-3.2, 3.2),
+        arcSide: randomBetween(-4.5, 4.5),
         stepping: false,
         stepProgress: 0,
         liftHeight: 0
@@ -84,12 +133,260 @@ class Spider {
       waypointIndex: 0
     };
 
+    this.lastWebStyle = null;
+    this.wovenSpots = [];
+    this.maxWovenSpots = 6;
+    this.inspectingOldWeb = false;
+
     this.state = 'home';
     this.previousState = 'home';
-    this.stateTimer = 2.2;
+    this.autonomyMode = 'rest';
+    this.activeActionKey = 'rest';
+    this.lastActionKey = null;
+    this.homeStreak = 0;
+    this.activeSpotIndex = -1;
+    this.inspectWaypoints = [];
+    this.inspectIndex = 0;
+    this.roamWaypoints = [];
+    this.roamIndex = 0;
+    this.roamPauseTimer = 0;
+    this.weaveAfterTravel = false;
+    this.stateTimer = 1.6;
+
+    const t = this.temperament;
+    this.preferences = {
+      favoriteSpots: [],
+      maxFavoriteSpots: 3,
+      preferredRestDuration: (1.5 + t.patience * 2.2) * (1.12 - t.activity * 0.35),
+      travelAffinity: clamp(0.45 + t.curiosity * 0.45 + t.activity * 0.25 - t.caution * 0.18, 0.25, 0.95),
+      habitWeights: {
+        rest: 1.0,
+        inspect_home_web: 1.0,
+        prowl_home: 1.0,
+        roam_explore: 1.0,
+        weave: 1.0,
+        long_idle: 1.0
+      },
+      activityRhythm: {
+        phase: randomBetween(0, Math.PI * 2),
+        speed: 0.045 + t.activity * 0.035
+      }
+    };
+
+    this.frightSubstate = null;
+    this.bracePivotX = this.x;
+    this.bracePivotY = this.y;
+    this.bracePhase = 0;
+    this.braceHeading = this.heading;
+    this.scareRecoverTimer = 0;
+    this.stillCursorTimer = 0;
+    this.probeReady = false;
+    this.lastThreatX = null;
+    this.lastThreatY = null;
+
+    this.prevCursorX = null;
+    this.prevCursorY = null;
+    this.cursorVelX = 0;
+    this.cursorVelY = 0;
+    this.cursorSpeed = 0;
+    this.curiousCooldown = 0;
 
     this.isClicked = false;
     this.time = 0;
+
+    this.colorState = {
+      bodyH: 240,
+      bodyS: 10,
+      bodyL: 11,
+      legH: 240,
+      legS: 13,
+      legL: 19,
+      bootH: 240,
+      bootS: 18,
+      bootL: 42,
+      hiH: 220,
+      hiS: 20,
+      hiL: 85,
+      hiA: 0.18,
+      eyeH: 240,
+      eyeS: 18,
+      eyeL: 95
+    };
+  }
+
+  computeScareEnterRadius() {
+    const t = this.temperament;
+    return 62 + t.fearfulness * 68;
+  }
+
+  computeScareExitRadius() {
+    const t = this.temperament;
+    return this.scareEnterRadius + 28 + t.caution * 34;
+  }
+
+  setTemperament(patch = {}) {
+    for (const key of Object.keys(DEFAULT_TEMPERAMENT)) {
+      if (typeof patch[key] === 'number' && !Number.isNaN(patch[key])) {
+        this.temperament[key] = clamp(patch[key], 0, 1);
+      }
+    }
+    this.scareEnterRadius = this.computeScareEnterRadius();
+    this.scareExitRadius = this.computeScareExitRadius();
+    if (this.preferences) {
+      const t = this.temperament;
+      this.preferences.preferredRestDuration = (1.5 + t.patience * 2.2) * (1.12 - t.activity * 0.35);
+      this.preferences.travelAffinity = clamp(0.45 + t.curiosity * 0.45 + t.activity * 0.25 - t.caution * 0.18, 0.25, 0.95);
+      this.preferences.activityRhythm.speed = 0.045 + t.activity * 0.035;
+    }
+  }
+
+  getRhythmFactor() {
+    return Math.sin(this.preferences.activityRhythm.phase);
+  }
+
+  recordActionOutcome(actionKey, success, boundsWidth, boundsHeight) {
+    if (!actionKey || !(actionKey in this.preferences.habitWeights)) return;
+    this.lastActionKey = actionKey;
+    const hw = this.preferences.habitWeights;
+    const delta = success ? 0.06 : -0.07;
+    hw[actionKey] = clamp(hw[actionKey] + delta, 0.65, 1.45);
+
+    if (success && (actionKey === 'roam_explore' || actionKey === 'prowl_home' || actionKey === 'weave')) {
+      this.rememberFavoriteSpot(this.x, this.y, boundsWidth, boundsHeight, actionKey === 'weave' ? 1.15 : 0.85);
+      if (actionKey === 'roam_explore') {
+        this.preferences.travelAffinity = clamp(this.preferences.travelAffinity + 0.025, 0.25, 0.95);
+      }
+    } else if (!success && actionKey === 'roam_explore') {
+      this.preferences.travelAffinity = clamp(this.preferences.travelAffinity - 0.03, 0.25, 0.95);
+    }
+
+    if (success && (actionKey === 'rest' || actionKey === 'long_idle')) {
+      const baseRest = (1.5 + this.temperament.patience * 2.2) * (1.12 - this.temperament.activity * 0.35);
+      const targetRest = actionKey === 'long_idle' ? baseRest * 1.2 : baseRest;
+      this.preferences.preferredRestDuration = clamp(
+        lerp(this.preferences.preferredRestDuration, targetRest, 0.2),
+        1.1,
+        5.2
+      );
+    }
+  }
+
+  rememberFavoriteSpot(px, py, boundsWidth, boundsHeight, comfortGain = 0.8) {
+    const safeH = heightSafe(boundsHeight, this.margin);
+    const maxW = Math.max(this.margin + 10, boundsWidth - this.margin);
+    const sx = clamp(px, this.margin, maxW);
+    const sy = clamp(py, this.margin, safeH);
+
+    if (Math.hypot(sx - this.homeX, sy - this.homeY) < 95) return;
+
+    const spots = this.preferences.favoriteSpots;
+    for (const spot of spots) {
+      if (Math.hypot(sx - spot.x, sy - spot.y) < 110) {
+        spot.x = lerp(spot.x, sx, 0.35);
+        spot.y = lerp(spot.y, sy, 0.35);
+        spot.comfort = clamp(spot.comfort + comfortGain * 0.35, 0.4, 2.0);
+        return;
+      }
+    }
+
+    if (spots.length < this.preferences.maxFavoriteSpots) {
+      spots.push({ x: sx, y: sy, comfort: clamp(0.75 + comfortGain * 0.3, 0.5, 1.8) });
+    } else {
+      let weakestIdx = 0;
+      for (let i = 1; i < spots.length; i += 1) {
+        if (spots[i].comfort < spots[weakestIdx].comfort) {
+          weakestIdx = i;
+        }
+      }
+      spots[weakestIdx] = { x: sx, y: sy, comfort: clamp(0.75 + comfortGain * 0.3, 0.5, 1.8) };
+    }
+  }
+
+  pickFavoriteSpot() {
+    const spots = this.preferences.favoriteSpots;
+    if (!spots.length) return null;
+    let total = 0;
+    for (const s of spots) total += s.comfort;
+    let roll = Math.random() * total;
+    for (let i = 0; i < spots.length; i += 1) {
+      roll -= spots[i].comfort;
+      if (roll <= 0) {
+        this.activeSpotIndex = i;
+        return spots[i];
+      }
+    }
+    this.activeSpotIndex = 0;
+    return spots[0];
+  }
+
+  recordWovenSpot(centerX, centerY, style, scale, rotation) {
+    for (const item of this.wovenSpots) {
+      if (Math.hypot(centerX - item.x, centerY - item.y) < 120) {
+        item.x = lerp(item.x, centerX, 0.3);
+        item.y = lerp(item.y, centerY, 0.3);
+        item.style = style;
+        item.scale = scale;
+        item.rotation = rotation;
+        item.visits += 1;
+        return;
+      }
+    }
+    if (this.wovenSpots.length >= this.maxWovenSpots) {
+      this.wovenSpots.shift();
+    }
+    this.wovenSpots.push({ x: centerX, y: centerY, style, scale, rotation, visits: 1 });
+  }
+
+  pickOldWebToRevisit() {
+    if (!this.wovenSpots.length) return null;
+    const idx = Math.floor(Math.random() * this.wovenSpots.length);
+    return this.wovenSpots[idx];
+  }
+
+  isTooCloseToWovenSpots(x, y, minDist = 145) {
+    for (const spot of this.wovenSpots) {
+      if (Math.hypot(x - spot.x, y - spot.y) < minDist) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  chooseNextWebStyle() {
+    const candidates = WEB_STYLES.filter((s) => s !== this.lastWebStyle);
+    const pool = candidates.length > 0 ? candidates : WEB_STYLES;
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    this.lastWebStyle = chosen;
+    return chosen;
+  }
+
+  pickWeaveDestination(boundsWidth, boundsHeight) {
+    const t = this.temperament;
+    const safeH = heightSafe(boundsHeight, this.webMargin);
+    const maxW = Math.max(this.webMargin + 10, boundsWidth - this.webMargin);
+
+    const fav = this.preferences.favoriteSpots.length > 0 && Math.random() < 0.35 ? this.pickFavoriteSpot() : null;
+    if (fav && Math.hypot(fav.x - this.homeX, fav.y - this.homeY) > 175 && !this.isTooCloseToWovenSpots(fav.x, fav.y, 125)) {
+      return {
+        x: clamp(fav.x + randomBetween(-28, 28), this.webMargin, maxW),
+        y: clamp(fav.y + randomBetween(-28, 28), this.webMargin, safeH)
+      };
+    }
+
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const candidateX = randomBetween(this.webMargin + 40, maxW);
+      const candidateY = randomBetween(this.webMargin + 20, safeH);
+      const distFromHome = Math.hypot(candidateX - this.homeX, candidateY - this.homeY);
+      const minHomeDist = 210 + t.curiosity * 90;
+      if (distFromHome >= minHomeDist && !this.isTooCloseToWovenSpots(candidateX, candidateY, 150)) {
+        return { x: candidateX, y: candidateY };
+      }
+    }
+
+    return {
+      x: clamp(boundsWidth * randomBetween(0.35, 0.85), this.webMargin, maxW),
+      y: clamp(boundsHeight * randomBetween(0.25, 0.8), this.webMargin, safeH)
+    };
   }
 
   localToWorld(lx, ly, cx, cy, heading) {
@@ -114,6 +411,8 @@ class Spider {
     this.customWeb.segments = [];
     this.customWeb.waypoints = [];
     this.customWeb.waypointIndex = 0;
+    this.wovenSpots = [];
+    this.inspectingOldWeb = false;
 
     if (this.state === 'weave') {
       this.enterState('return_home', window.innerWidth, window.innerHeight);
@@ -122,18 +421,31 @@ class Spider {
 
   resize(width, height) {
     const safeH = heightSafe(height, this.margin);
-    const nextX = clamp(this.x, this.margin, Math.max(this.margin + 10, width - this.margin));
+    const maxW = Math.max(this.margin + 10, width - this.margin);
+    const nextX = clamp(this.x, this.margin, maxW);
     const nextY = clamp(this.y, this.margin, safeH);
     const dx = nextX - this.x;
     const dy = nextY - this.y;
 
-    this.homeX = clamp(115, 85, Math.max(85, width * 0.22));
-    this.homeY = clamp(115, 85, Math.max(85, height * 0.22));
+    this.homeX = clamp(58, 42, Math.max(42, width * 0.14));
+    this.homeY = clamp(58, 42, Math.max(42, height * 0.14));
 
     this.x = nextX;
     this.y = nextY;
-    this.targetX = clamp(this.targetX, this.margin, Math.max(this.margin + 10, width - this.margin));
+    this.bracePivotX += dx;
+    this.bracePivotY += dy;
+    this.targetX = clamp(this.targetX, this.margin, maxW);
     this.targetY = clamp(this.targetY, this.margin, safeH);
+
+    for (const spot of this.preferences.favoriteSpots) {
+      spot.x = clamp(spot.x, this.margin, maxW);
+      spot.y = clamp(spot.y, this.margin, safeH);
+    }
+
+    for (const wSpot of this.wovenSpots) {
+      wSpot.x = clamp(wSpot.x, this.webMargin, Math.max(this.webMargin + 10, width - this.webMargin));
+      wSpot.y = clamp(wSpot.y, this.webMargin, heightSafe(height, this.webMargin));
+    }
 
     if (dx !== 0 || dy !== 0) {
       for (const leg of this.legs) {
@@ -172,12 +484,417 @@ class Spider {
 
   toggleClicked() {
     this.isClicked = !this.isClicked;
+    if (this.isClicked && this.temperament.fearfulness > 0.72 && this.temperament.curiosity < 0.4) {
+      this.enterState('scared', window.innerWidth, window.innerHeight, {
+        threatX: this.x + randomBetween(-25, 25),
+        threatY: this.y + randomBetween(-25, 25)
+      });
+    }
   }
 
   pickNextTarget(boundsWidth, boundsHeight) {
+    const t = this.temperament;
     const safeH = heightSafe(boundsHeight, this.margin);
-    this.targetX = randomBetween(this.margin + 80, Math.max(this.margin + 100, boundsWidth - this.margin));
-    this.targetY = randomBetween(this.margin + 60, Math.max(this.margin + 80, safeH));
+    const edgePad = this.margin + t.caution * 14;
+    const minX = edgePad;
+    const minY = edgePad;
+    const maxX = Math.max(minX + 40, boundsWidth - edgePad);
+    const maxY = Math.max(minY + 40, safeH - t.caution * 14);
+
+    this.targetX = randomBetween(minX, maxX);
+    this.targetY = randomBetween(minY, maxY);
+  }
+
+  buildHomeWebInspectionPoints(boundsWidth, boundsHeight) {
+    const safeH = heightSafe(boundsHeight, this.margin);
+    const maxW = Math.max(this.margin + 10, boundsWidth - this.margin);
+    const { x: ox, y: oy, reach, ringsCount } = this.cornerWeb;
+    const pts = [];
+    const count = 3 + Math.floor(this.temperament.patience * 2);
+
+    for (let i = 0; i < count; i += 1) {
+      const rayFrac = (i + 0.5) / count;
+      const angle = rayFrac * (Math.PI * 0.5);
+      const arcFrac = ((i % ringsCount) + 1) / (ringsCount + 0.5);
+      const dist = reach * arcFrac * 0.85;
+      pts.push({
+        x: clamp(ox + Math.cos(angle) * dist, this.margin, maxW),
+        y: clamp(oy + Math.sin(angle) * dist, this.margin, safeH)
+      });
+    }
+    return pts;
+  }
+
+  buildRoamRoute(boundsWidth, boundsHeight) {
+    const t = this.temperament;
+    const safeH = heightSafe(boundsHeight, this.margin);
+    const edgePad = this.margin + t.caution * 14;
+    const minX = edgePad;
+    const minY = edgePad;
+    const maxX = Math.max(minX + 50, boundsWidth - edgePad);
+    const maxY = Math.max(minY + 50, safeH - t.caution * 14);
+
+    const steps = 3 + Math.floor(t.curiosity * 2) + (t.activity > 0.6 ? 1 : 0);
+    const route = [];
+    let curX = this.x;
+    let curY = this.y;
+
+    const oldWeb = this.wovenSpots.length > 0 && Math.random() < 0.35 ? this.pickOldWebToRevisit() : null;
+    const favSpot = !oldWeb && this.preferences.favoriteSpots.length > 0 && Math.random() < 0.45 ? this.pickFavoriteSpot() : null;
+
+    for (let i = 0; i < steps; i += 1) {
+      if (i === 1 && oldWeb && Math.hypot(oldWeb.x - curX, oldWeb.y - curY) > 65) {
+        curX = oldWeb.x;
+        curY = oldWeb.y;
+      } else if (i === 1 && favSpot && Math.hypot(favSpot.x - curX, favSpot.y - curY) > 75) {
+        curX = favSpot.x;
+        curY = favSpot.y;
+      } else {
+        const nearHome = Math.hypot(curX - this.homeX, curY - this.homeY) < 170;
+        const ang = nearHome
+          ? randomBetween(0.08, Math.PI * 0.44)
+          : randomBetween(-Math.PI, Math.PI);
+        const stepDist = randomBetween(120, 250 + t.curiosity * 130);
+        curX = clamp(curX + Math.cos(ang) * stepDist, minX, maxX);
+        curY = clamp(curY + Math.sin(ang) * stepDist, minY, maxY);
+      }
+      route.push({ x: curX, y: curY });
+    }
+    return route;
+  }
+
+  pickOffscreenHideTarget(boundsWidth, boundsHeight, awayAngle) {
+    const safeH = Math.max(24, boundsHeight - 8);
+    const candidates = [
+      { x: 8, y: clamp(this.y + Math.sin(awayAngle) * 90, 14, safeH) },
+      { x: Math.max(24, boundsWidth - 8), y: clamp(this.y + Math.sin(awayAngle) * 90, 14, safeH) },
+      { x: clamp(this.x + Math.cos(awayAngle) * 90, 14, Math.max(24, boundsWidth - 14)), y: 8 },
+      { x: clamp(this.x + Math.cos(awayAngle) * 90, 14, Math.max(24, boundsWidth - 14)), y: safeH }
+    ];
+
+    let best = candidates[0];
+    let bestScore = -Infinity;
+    for (const c of candidates) {
+      const angDiff = Math.abs(normalizeAngle(Math.atan2(c.y - this.y, c.x - this.x) - awayAngle));
+      const score = Math.PI - angDiff;
+      if (score > bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    this.targetX = best.x;
+    this.targetY = best.y;
+  }
+
+  chooseFrightSubstate(cursorX, cursorY, boundsWidth, boundsHeight, meta = {}) {
+    const t = this.temperament;
+    const hasCursor = cursorX > -5000 && cursorY > -5000;
+    const awayAngle = hasCursor
+      ? Math.atan2(this.y - cursorY, this.x - cursorX)
+      : normalizeAngle(this.heading + Math.PI);
+
+    const approachingBoost = meta.approachingThreat ? 0.55 : 0;
+
+    const wFlee = 0.75 + t.fearfulness * 1.15 + t.activity * 0.4 + approachingBoost;
+    const wFreeze = 0.45 + t.caution * 0.85 + t.patience * 0.65 - approachingBoost * 0.25;
+    const wHome = 0.4 + t.caution * 1.05 + (this.state === 'home' ? 0.5 : 0);
+    const wHide = 0.25 + t.fearfulness * 0.95 + (1 - t.caution) * 0.55 + approachingBoost * 0.3;
+    const wProbe = 0.3 + t.curiosity * 1.25 + (1 - t.fearfulness) * 0.35 - approachingBoost * 0.2;
+
+    const total = Math.max(0.1, wFlee + wFreeze + wHome + wHide + wProbe);
+    let roll = Math.random() * total;
+
+    this.stillCursorTimer = 0;
+    this.probeReady = false;
+    this.scareRecoverTimer = 0;
+    this.inspectingOldWeb = false;
+    this.lastThreatX = hasCursor ? cursorX : null;
+    this.lastThreatY = hasCursor ? cursorY : null;
+
+    if (roll < wFlee) {
+      this.frightSubstate = 'flee_instant';
+      const spread = randomBetween(-0.55, 0.55);
+      const dist = 115 + t.fearfulness * 110;
+      const safeH = heightSafe(boundsHeight, this.margin);
+      this.targetX = clamp(this.x + Math.cos(awayAngle + spread) * dist, this.margin, Math.max(this.margin + 10, boundsWidth - this.margin));
+      this.targetY = clamp(this.y + Math.sin(awayAngle + spread) * dist, this.margin, safeH);
+      this.stateTimer = 0.9 + t.fearfulness * 1.1;
+      return;
+    }
+    roll -= wFlee;
+
+    if (roll < wFreeze) {
+      this.frightSubstate = 'freeze_brace';
+      this.bracePivotX = this.x;
+      this.bracePivotY = this.y;
+      this.bracePhase = 0;
+      this.braceHeading = awayAngle;
+      this.heading = this.braceHeading;
+      for (const leg of this.legs) {
+        leg.stepping = false;
+        leg.stepProgress = 0;
+        leg.liftHeight = 0;
+      }
+      this.stateTimer = 1.0 + t.patience * 1.2 + t.caution * 0.6;
+      return;
+    }
+    roll -= wFreeze;
+
+    if (roll < wHome) {
+      this.frightSubstate = 'retreat_home';
+      this.targetX = this.homeX;
+      this.targetY = this.homeY;
+      this.stateTimer = 2.2 + t.caution * 1.4;
+      return;
+    }
+    roll -= wHome;
+
+    if (roll < wHide) {
+      this.frightSubstate = 'hide_offscreen';
+      this.pickOffscreenHideTarget(boundsWidth, boundsHeight, awayAngle);
+      this.stateTimer = 1.4 + t.fearfulness * 1.4;
+      return;
+    }
+
+    this.frightSubstate = 'flee_then_probe';
+    const probeFleeDist = 90 + t.fearfulness * 75;
+    const safeH = heightSafe(boundsHeight, this.margin);
+    this.targetX = clamp(this.x + Math.cos(awayAngle) * probeFleeDist, this.margin, Math.max(this.margin + 10, boundsWidth - this.margin));
+    this.targetY = clamp(this.y + Math.sin(awayAngle) * probeFleeDist, this.margin, safeH);
+    this.stateTimer = 1.6 + t.patience * 1.5;
+  }
+
+  chooseAutonomousAction(boundsWidth, boundsHeight) {
+    const t = this.temperament;
+    const p = this.preferences;
+    const hw = p.habitWeights;
+    const rhythm = this.getRhythmFactor();
+    const distHome = Math.hypot(this.x - this.homeX, this.y - this.homeY);
+    const inHomeZone = distHome < 125;
+
+    const homeFatigue = this.homeStreak >= 2 ? 0.32 : inHomeZone ? 0.68 : 1.0;
+    const repeatCut = (key) => (this.lastActionKey === key ? 0.42 : 1.0);
+
+    const wRest = (0.48 + t.patience * 0.72 + (1 - t.activity) * 0.48 - rhythm * 0.18) * hw.rest * homeFatigue * repeatCut('rest');
+    const wInspect = (0.42 + t.caution * 0.55 + t.patience * 0.42) * hw.inspect_home_web * homeFatigue * repeatCut('inspect_home_web');
+    const wProwl = (0.62 + t.activity * 0.65 + t.caution * 0.45 + rhythm * 0.16) * hw.prowl_home * repeatCut('prowl_home');
+    const wRoam = (0.85 + t.curiosity * 1.25 + p.travelAffinity * 1.05 + rhythm * 0.32 - t.caution * 0.25 + (inHomeZone ? 0.45 : 0)) * hw.roam_explore;
+    const wWeave = (0.42 + t.patience * 0.52 + (inHomeZone ? 0.22 : 0.32)) * hw.weave * repeatCut('weave');
+    const wReturn = distHome > 165 ? (0.58 + t.caution * 0.9 - rhythm * 0.15) * repeatCut('return_home') : 0.08;
+    const wLongIdle = (0.12 + t.patience * 0.36 + (1 - t.activity) * 0.3 - rhythm * 0.12) * hw.long_idle * homeFatigue * repeatCut('long_idle');
+
+    const total = wRest + wInspect + wProwl + wRoam + wWeave + wReturn + wLongIdle;
+    let roll = Math.random() * total;
+
+    if (roll < wRest) {
+      this.enterState('home', boundsWidth, boundsHeight, { mode: 'rest' });
+      return;
+    }
+    roll -= wRest;
+
+    if (roll < wInspect) {
+      this.enterState('home', boundsWidth, boundsHeight, { mode: 'inspect_home_web' });
+      return;
+    }
+    roll -= wInspect;
+
+    if (roll < wProwl) {
+      const oldWeb = this.wovenSpots.length > 0 && Math.random() < 0.38 ? this.pickOldWebToRevisit() : null;
+      if (oldWeb) {
+        this.enterState('explore', boundsWidth, boundsHeight, {
+          mode: 'prowl_home',
+          forcedTarget: { x: oldWeb.x, y: oldWeb.y },
+          revisitWeb: oldWeb
+        });
+      } else {
+        this.enterState('explore', boundsWidth, boundsHeight, { mode: 'prowl_home' });
+      }
+      return;
+    }
+    roll -= wProwl;
+
+    if (roll < wRoam) {
+      this.enterState('explore', boundsWidth, boundsHeight, { mode: 'roam_explore' });
+      return;
+    }
+    roll -= wRoam;
+
+    if (roll < wWeave) {
+      if (distHome < 175 && Math.random() > t.caution * 0.22) {
+        const dest = this.pickWeaveDestination(boundsWidth, boundsHeight);
+        this.enterState('explore', boundsWidth, boundsHeight, {
+          mode: 'roam_explore',
+          weaveAtEnd: true,
+          forcedTarget: dest
+        });
+      } else {
+        this.enterState('weave', boundsWidth, boundsHeight);
+      }
+      return;
+    }
+    roll -= wWeave;
+
+    if (roll < wReturn) {
+      this.enterState('return_home', boundsWidth, boundsHeight);
+      return;
+    }
+
+    this.enterState('home', boundsWidth, boundsHeight, { mode: 'long_idle' });
+  }
+
+  computeTargetPalette(boundsWidth, boundsHeight) {
+    const t = this.temperament;
+
+    if (this.isClicked) {
+      return {
+        rate: 9.0,
+        bodyH: 0, bodyS: 68, bodyL: 36,
+        legH: 0, legS: 64, legL: 48,
+        bootH: 6, bootS: 78, bootL: 72,
+        hiH: 10, hiS: 90, hiL: 78, hiA: 0.28,
+        eyeH: 0, eyeS: 80, eyeL: 95
+      };
+    }
+
+    if (this.state === 'scared') {
+      const rate = 6.5 + t.fearfulness * 4.5 + t.activity * 2.0;
+
+      if (this.frightSubstate === 'freeze_brace') {
+        return {
+          rate,
+          bodyH: 21, bodyS: 76 + t.fearfulness * 12, bodyL: 24 - t.caution * 3,
+          legH: 24, legS: 72, legL: 36,
+          bootH: 30, bootS: 88, bootL: 64,
+          hiH: 30, hiS: 95, hiL: 72, hiA: 0.26,
+          eyeH: 38, eyeS: 95, eyeL: 86
+        };
+      }
+
+      if (this.frightSubstate === 'retreat_home') {
+        const distHome = Math.hypot(this.x - this.homeX, this.y - this.homeY);
+        const homeBlend = clamp(1 - distHome / 180, 0, 0.65);
+        return {
+          rate: rate * 0.85,
+          bodyH: lerp(22, 235, homeBlend), bodyS: lerp(62 + t.fearfulness * 12, 12, homeBlend), bodyL: lerp(28, 13, homeBlend),
+          legH: lerp(25, 235, homeBlend), legS: lerp(58, 14, homeBlend), legL: lerp(41, 21, homeBlend),
+          bootH: lerp(30, 235, homeBlend), bootS: lerp(78, 22, homeBlend), bootL: lerp(66, 44, homeBlend),
+          hiH: 28, hiS: 85, hiL: 76, hiA: 0.22,
+          eyeH: 34, eyeS: 85, eyeL: 88
+        };
+      }
+
+      if (this.frightSubstate === 'hide_offscreen') {
+        const edgeDist = Math.min(this.x, this.y, Math.max(0, boundsWidth - this.x), Math.max(0, boundsHeight - this.y));
+        const edgeFade = clamp(1 - edgeDist / 70, 0, 0.55);
+        return {
+          rate: rate * 1.15,
+          bodyH: 13, bodyS: clamp(82 - edgeFade * 35, 25, 92), bodyL: clamp(27 - edgeFade * 9, 12, 34),
+          legH: 15, legS: clamp(76 - edgeFade * 30, 25, 88), legL: clamp(41 - edgeFade * 12, 22, 48),
+          bootH: 20, bootS: clamp(88 - edgeFade * 30, 30, 95), bootL: clamp(66 - edgeFade * 12, 46, 74),
+          hiH: 18, hiS: 95, hiL: 74, hiA: 0.25 * (1 - edgeFade * 0.5),
+          eyeH: 24, eyeS: 90, eyeL: 88
+        };
+      }
+
+      if (this.frightSubstate === 'flee_then_probe') {
+        if (this.probeReady) {
+          return {
+            rate: 3.4 + t.curiosity * 2.0,
+            bodyH: 30, bodyS: 48 + t.curiosity * 14, bodyL: 27,
+            legH: 33, legS: 46, legL: 40,
+            bootH: 38, bootS: 68, bootL: 66,
+            hiH: 38, hiS: 80, hiL: 76, hiA: 0.22,
+            eyeH: 46, eyeS: 85 + t.curiosity * 12, eyeL: 92 + t.curiosity * 4
+          };
+        }
+        return {
+          rate,
+          bodyH: 21, bodyS: 78 + t.fearfulness * 12, bodyL: 29,
+          legH: 23, legS: 74, legL: 43,
+          bootH: 28, bootS: 88, bootL: 68,
+          hiH: 28, hiS: 95, hiL: 76, hiA: 0.25,
+          eyeH: 34, eyeS: 92, eyeL: 90
+        };
+      }
+
+      return {
+        rate: rate * 1.1,
+        bodyH: 19, bodyS: clamp(86 + t.fearfulness * 10 - t.caution * 8, 55, 96), bodyL: 29,
+        legH: 21, legS: 82, legL: 44,
+        bootH: 26, bootS: 92, bootL: 69,
+        hiH: 24, hiS: 98, hiL: 76, hiA: 0.27,
+        eyeH: 32, eyeS: 95, eyeL: 90
+      };
+    }
+
+    if (this.state === 'weave' || (this.state === 'explore' && this.autonomyMode === 'roam_explore')) {
+      return {
+        rate: 2.4 + t.activity * 1.4,
+        bodyH: 214, bodyS: 34 + t.curiosity * 10, bodyL: 16,
+        legH: 216, legS: 38, legL: 28,
+        bootH: 208, bootS: 62, bootL: 58,
+        hiH: 205, hiS: 85, hiL: 82, hiA: 0.24,
+        eyeH: 202, eyeS: 78 + t.curiosity * 14, eyeL: 94
+      };
+    }
+
+    if (this.state === 'home' && (this.autonomyMode === 'inspect_home_web' || this.autonomyMode === 'prowl_home')) {
+      return {
+        rate: 2.2 + t.activity * 1.1,
+        bodyH: 36, bodyS: 20 + t.caution * 8, bodyL: 14,
+        legH: 38, legS: 22, legL: 24,
+        bootH: 40, bootS: 44, bootL: 52,
+        hiH: 42, hiS: 55, hiL: 78, hiA: 0.20,
+        eyeH: 40, eyeS: 45, eyeL: 91
+      };
+    }
+
+    if (this.state === 'home' && this.autonomyMode === 'long_idle') {
+      return {
+        rate: 1.3 + t.patience * 0.6,
+        bodyH: 235, bodyS: 8, bodyL: 8.5,
+        legH: 235, legS: 10, legL: 15,
+        bootH: 230, bootS: 14, bootL: 34,
+        hiH: 220, hiS: 14, hiL: 75, hiA: 0.11,
+        eyeH: 220, eyeS: 15, eyeL: 84
+      };
+    }
+
+    return {
+      rate: 2.2 + t.activity * 1.0,
+      bodyH: 240, bodyS: 10, bodyL: 11,
+      legH: 240, legS: 13, legL: 19,
+      bootH: 235, bootS: 18, bootL: 42,
+      hiH: 220, hiS: 20, hiL: 85, hiA: 0.18,
+      eyeH: 240, eyeS: 18, eyeL: 95
+    };
+  }
+
+  updateColorTransition(dt, boundsWidth, boundsHeight) {
+    const target = this.computeTargetPalette(boundsWidth, boundsHeight);
+    const blend = Math.min(1, dt * target.rate);
+    const cs = this.colorState;
+
+    cs.bodyH = lerpHue(cs.bodyH, target.bodyH, blend);
+    cs.bodyS = lerp(cs.bodyS, target.bodyS, blend);
+    cs.bodyL = lerp(cs.bodyL, target.bodyL, blend);
+
+    cs.legH = lerpHue(cs.legH, target.legH, blend);
+    cs.legS = lerp(cs.legS, target.legS, blend);
+    cs.legL = lerp(cs.legL, target.legL, blend);
+
+    cs.bootH = lerpHue(cs.bootH, target.bootH, blend);
+    cs.bootS = lerp(cs.bootS, target.bootS, blend);
+    cs.bootL = lerp(cs.bootL, target.bootL, blend);
+
+    cs.hiH = lerpHue(cs.hiH, target.hiH, blend);
+    cs.hiS = lerp(cs.hiS, target.hiS, blend);
+    cs.hiL = lerp(cs.hiL, target.hiL, blend);
+    cs.hiA = lerp(cs.hiA, target.hiA, blend);
+
+    cs.eyeH = lerpHue(cs.eyeH, target.eyeH, blend);
+    cs.eyeS = lerp(cs.eyeS, target.eyeS, blend);
+    cs.eyeL = lerp(cs.eyeL, target.eyeL, blend);
   }
 
   rotPoint(ox, oy, lx, ly, cosA, sinA, scale) {
@@ -206,15 +923,8 @@ class Spider {
       const p2 = this.rotPoint(ox, oy, x2, y2, cosA, sinA, scale);
       segments.push({
         type: 'curve',
-        x1: p1.x,
-        y1: p1.y,
-        cx: c.x,
-        cy: c.y,
-        x2: p2.x,
-        y2: p2.y,
-        appearAt,
-        alpha,
-        width
+        x1: p1.x, y1: p1.y, cx: c.x, cy: c.y, x2: p2.x, y2: p2.y,
+        appearAt, alpha, width
       });
     };
 
@@ -277,6 +987,94 @@ class Spider {
           addLine(x, botY, x - 3, botY + randomBetween(10, 24), 0.65 + t * 0.25, 0.24, 0.7);
         }
       }
+    } else if (style === 'chaotic_bramble') {
+      // Хаотичный «кустарник» нитей с неровными узлами и свисающими вниз свободными концами
+      const nodes = [];
+      const nodeCount = 11;
+      for (let i = 0; i < nodeCount; i += 1) {
+        const ang = (Math.PI * 2 * i) / nodeCount + randomBetween(-0.35, 0.35);
+        const rad = randomBetween(22, 88);
+        nodes.push({
+          x: Math.cos(ang) * rad + randomBetween(-12, 12),
+          y: Math.sin(ang) * rad + randomBetween(-10, 14)
+        });
+      }
+
+      for (let i = 0; i < nodes.length; i += 1) {
+        const a = nodes[i];
+        const b = nodes[(i + 1 + (i % 2)) % nodes.length];
+        const sag = randomBetween(6, 18);
+        addCurve(
+          a.x, a.y,
+          (a.x + b.x) * 0.5 + randomBetween(-10, 10),
+          (a.y + b.y) * 0.5 + sag,
+          b.x, b.y,
+          0.05 + (i / nodeCount) * 0.55,
+          randomBetween(0.28, 0.46),
+          randomBetween(0.7, 1.0)
+        );
+
+        // Свисающая вниз нить от части узлов
+        if (i % 2 === 0) {
+          const dropLen = randomBetween(18, 42);
+          addCurve(
+            b.x, b.y,
+            b.x + randomBetween(-7, 7), b.y + dropLen * 0.55,
+            b.x + randomBetween(-5, 5), b.y + dropLen,
+            0.45 + (i / nodeCount) * 0.45,
+            0.26,
+            0.75
+          );
+        }
+      }
+    } else if (style === 'drifting_cobweb') {
+      // Живая «растрёпанная» паутина с неровными витками и свисающими нитями
+      const offX = randomBetween(-14, 14);
+      const offY = randomBetween(-10, 12);
+      const strands = 7;
+
+      for (let s = 0; s < strands; s += 1) {
+        const baseAng = (Math.PI * 2 * s) / strands + randomBetween(-0.22, 0.22);
+        const r1 = randomBetween(18, 36);
+        const r2 = randomBetween(48, 86);
+
+        const p1x = offX + Math.cos(baseAng) * r1;
+        const p1y = offY + Math.sin(baseAng) * r1;
+        const p2x = offX + Math.cos(baseAng + 0.25) * r2;
+        const p2y = offY + Math.sin(baseAng + 0.25) * r2;
+
+        addCurve(
+          offX, offY,
+          (offX + p1x) * 0.5 + randomBetween(-8, 8),
+          (offY + p1y) * 0.5 + randomBetween(4, 12),
+          p1x, p1y,
+          0.05 + (s / strands) * 0.35,
+          0.38,
+          0.82
+        );
+
+        addCurve(
+          p1x, p1y,
+          (p1x + p2x) * 0.5 + randomBetween(-10, 10),
+          (p1y + p2y) * 0.5 + randomBetween(8, 18),
+          p2x, p2y,
+          0.32 + (s / strands) * 0.45,
+          0.32,
+          0.78
+        );
+
+        if (s % 2 === 1) {
+          const hang = randomBetween(16, 36);
+          addCurve(
+            p2x, p2y,
+            p2x + randomBetween(-6, 6), p2y + hang * 0.5,
+            p2x + randomBetween(-4, 4), p2y + hang,
+            0.62 + (s / strands) * 0.3,
+            0.24,
+            0.72
+          );
+        }
+      }
     } else {
       const rays = 8;
       const rings = 4;
@@ -320,15 +1118,15 @@ class Spider {
     return segments;
   }
 
-  startWeavingWeb(boundsWidth, boundsHeight) {
-    const safeH = heightSafe(boundsHeight, this.margin);
-    const styles = ['corner_fan', 'stretched_hammock', 'tangled_orb'];
-    const chosenStyle = styles[Math.floor(Math.random() * styles.length)];
+  startWeavingWeb(boundsWidth, boundsHeight, preset = null) {
+    const t = this.temperament;
+    const safeH = heightSafe(boundsHeight, this.webMargin);
+    const chosenStyle = preset?.style || this.chooseNextWebStyle();
 
-    const centerX = clamp(this.x, this.margin, Math.max(this.margin + 10, boundsWidth - this.margin));
-    const centerY = clamp(this.y, this.margin, safeH);
-    const scale = randomBetween(0.82, 1.12);
-    const rotation = randomBetween(-0.45, 0.45);
+    const centerX = clamp(preset?.x ?? this.x, this.webMargin, Math.max(this.webMargin + 10, boundsWidth - this.webMargin));
+    const centerY = clamp(preset?.y ?? this.y, this.webMargin, safeH);
+    const scale = preset?.scale ?? randomBetween(0.82, 1.0 + t.patience * 0.18);
+    const rotation = preset?.rotation ?? randomBetween(-0.45, 0.45);
 
     this.customWeb.active = true;
     this.customWeb.style = chosenStyle;
@@ -336,8 +1134,10 @@ class Spider {
     this.customWeb.centerY = centerY;
     this.customWeb.scale = scale;
     this.customWeb.rotation = rotation;
-    this.customWeb.progress = 0;
+    this.customWeb.progress = preset ? 0.65 : 0;
     this.customWeb.segments = this.generateWebSegments(chosenStyle, centerX, centerY, scale, rotation);
+
+    this.recordWovenSpot(centerX, centerY, chosenStyle, scale, rotation);
 
     const wps = [];
     for (let i = 0; i < 6; i += 1) {
@@ -345,36 +1145,117 @@ class Spider {
       const rad = 42 * scale;
       wps.push({
         x: clamp(centerX + Math.cos(a) * rad, this.margin, boundsWidth - this.margin),
-        y: clamp(centerY + Math.sin(a) * rad, this.margin, safeH)
+        y: clamp(centerY + Math.sin(a) * rad, this.margin, heightSafe(boundsHeight, this.margin))
       });
     }
     this.customWeb.waypoints = wps;
     this.customWeb.waypointIndex = 0;
   }
 
-  enterState(nextState, boundsWidth, boundsHeight) {
+  enterState(nextState, boundsWidth, boundsHeight, meta = {}) {
+    const t = this.temperament;
+    const p = this.preferences;
+    const rhythm = this.getRhythmFactor();
+
     if (nextState !== 'scared') {
       this.previousState = nextState;
+      this.frightSubstate = null;
+      this.scareRecoverTimer = 0;
     }
     this.state = nextState;
+    this.weaveAfterTravel = Boolean(meta.weaveAtEnd);
+    this.inspectingOldWeb = Boolean(meta.revisitWeb);
+    this.roamPauseTimer = 0;
 
     if (nextState === 'home') {
-      this.stateTimer = randomBetween(2.0, 3.4);
+      const mode = meta.mode || 'rest';
+      this.autonomyMode = mode;
+      this.activeActionKey = mode;
+      this.homeStreak += 1;
+      const restBase = p.preferredRestDuration * (1 - rhythm * 0.16);
+      if (mode === 'inspect_home_web') {
+        this.inspectWaypoints = this.buildHomeWebInspectionPoints(boundsWidth, boundsHeight);
+        this.inspectIndex = 0;
+        this.stateTimer = 2.6 + t.patience * 2.2;
+      } else if (mode === 'long_idle') {
+        this.stateTimer = restBase * 1.85 + t.patience * 2.8;
+      } else {
+        this.stateTimer = restBase;
+      }
     } else if (nextState === 'explore') {
-      this.pickNextTarget(boundsWidth, boundsHeight);
-      this.stateTimer = randomBetween(3.0, 5.0);
+      const mode = meta.mode || 'roam_explore';
+      this.autonomyMode = mode;
+      this.activeActionKey = mode;
+      this.homeStreak = 0;
+      if (mode === 'prowl_home') {
+        const safeH = heightSafe(boundsHeight, this.margin);
+        const maxW = Math.max(this.margin + 10, boundsWidth - this.margin);
+        if (meta.forcedTarget) {
+          this.targetX = clamp(meta.forcedTarget.x, this.margin, maxW);
+          this.targetY = clamp(meta.forcedTarget.y, this.margin, safeH);
+        } else {
+          const fav = p.favoriteSpots.length > 0 && Math.random() < 0.4 ? this.pickFavoriteSpot() : null;
+          if (fav && Math.hypot(fav.x - this.homeX, fav.y - this.homeY) < 240) {
+            this.targetX = fav.x;
+            this.targetY = fav.y;
+          } else {
+            const prowlRadius = 95 + t.activity * 95 - t.caution * 18;
+            const ang = randomBetween(0, Math.PI * 2);
+            const d = randomBetween(45, Math.max(55, prowlRadius));
+            this.targetX = clamp(this.homeX + Math.cos(ang) * d, this.margin, maxW);
+            this.targetY = clamp(this.homeY + Math.sin(ang) * d, this.margin, safeH);
+          }
+        }
+        this.roamWaypoints = [];
+        this.roamIndex = 0;
+        this.stateTimer = 2.6 + t.activity * 2.2;
+      } else {
+        if (meta.forcedTarget) {
+          this.roamWaypoints = [{ x: meta.forcedTarget.x, y: meta.forcedTarget.y }];
+          this.roamIndex = 0;
+          this.targetX = meta.forcedTarget.x;
+          this.targetY = meta.forcedTarget.y;
+        } else {
+          this.roamWaypoints = this.buildRoamRoute(boundsWidth, boundsHeight);
+          this.roamIndex = 0;
+          const first = this.roamWaypoints[0];
+          if (first) {
+            this.targetX = first.x;
+            this.targetY = first.y;
+          } else {
+            this.pickNextTarget(boundsWidth, boundsHeight);
+          }
+        }
+        this.stateTimer = 4.6 + t.activity * 3.4 + p.travelAffinity * 2.0;
+      }
     } else if (nextState === 'weave') {
-      this.startWeavingWeb(boundsWidth, boundsHeight);
+      this.autonomyMode = null;
+      this.activeActionKey = 'weave';
+      this.homeStreak = 0;
+      this.startWeavingWeb(boundsWidth, boundsHeight, meta.revisitWeb || null);
+      this.stateTimer = 4.0 + t.patience * 5.0;
     } else if (nextState === 'return_home') {
+      this.autonomyMode = null;
+      this.activeActionKey = 'return_home';
       this.targetX = this.homeX;
       this.targetY = this.homeY;
     } else if (nextState === 'scared') {
-      this.pickNextTarget(boundsWidth, boundsHeight);
+      if (this.activeActionKey) {
+        this.recordActionOutcome(this.activeActionKey, false, boundsWidth, boundsHeight);
+        this.activeActionKey = null;
+      }
+      this.autonomyMode = null;
+      this.homeStreak = 0;
+      this.chooseFrightSubstate(meta.threatX ?? -9999, meta.threatY ?? -9999, boundsWidth, boundsHeight, meta);
     }
   }
 
-  moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 6.8) {
-    const safeH = heightSafe(boundsHeight, this.margin);
+  moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 6.8, allowEdge = false) {
+    const minX = allowEdge ? 10 : this.margin;
+    const minY = allowEdge ? 10 : this.margin;
+    const maxX = allowEdge ? Math.max(24, boundsWidth - 10) : Math.max(this.margin + 10, boundsWidth - this.margin);
+    const maxY = allowEdge ? Math.max(24, boundsHeight - 10) : heightSafe(boundsHeight, this.margin);
+
     const dx = destX - this.x;
     const dy = destY - this.y;
     const dist = Math.hypot(dx, dy);
@@ -386,8 +1267,8 @@ class Spider {
       this.heading = normalizeAngle(this.heading + diff * Math.min(1, turnSpeed * dt));
 
       const step = Math.min(dist, speed * dt);
-      this.x = clamp(this.x + (dx / dist) * step, this.margin, boundsWidth - this.margin);
-      this.y = clamp(this.y + (dy / dist) * step, this.margin, safeH);
+      this.x = clamp(this.x + (dx / dist) * step, minX, maxX);
+      this.y = clamp(this.y + (dy / dist) * step, minY, maxY);
     }
 
     const deltaAngle = Math.abs(normalizeAngle(this.heading - prevHeading));
@@ -396,31 +1277,45 @@ class Spider {
   }
 
   updateLegPhysics(dt, speedMag) {
-    const speedFactor = clamp(0.7 + speedMag / 130, 0.7, 1.4);
+    if (this.state === 'scared' && this.frightSubstate === 'freeze_brace') {
+      for (const leg of this.legs) {
+        leg.stepping = false;
+        leg.stepProgress = 0;
+        leg.liftHeight = 0;
+      }
+      return;
+    }
+
+    const t = this.temperament;
+    const rhythm = this.getRhythmFactor();
+    const isCalmIdle = this.state === 'home' && (this.autonomyMode === 'long_idle' || this.autonomyMode === 'rest');
+    const activityBoost = (isCalmIdle ? 0.62 : 0.84) + t.activity * 0.35 + rhythm * 0.08;
+    const speedFactor = clamp((0.65 + speedMag / 150) * activityBoost, 0.45, 1.55);
     let airborneCount = this.legs.filter((l) => l.stepping).length;
 
     for (let i = 0; i < this.legConfigs.length; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
 
+      const driftAmp = isCalmIdle ? 0.9 : speedMag > 2.5 ? 6.0 : 2.2;
       const individualDrift =
-        Math.sin(this.time * cfg.freq + cfg.phase) * (speedMag > 2.5 ? 3.8 : 1.9) +
-        Math.cos(this.time * (cfg.freq * 0.65) + cfg.phase * 1.5) * 1.4;
+        Math.sin(this.time * cfg.freq + cfg.phase) * driftAmp +
+        Math.cos(this.time * (cfg.freq * 0.65) + cfg.phase * 1.5) * (isCalmIdle ? 0.5 : 2.0);
 
-      const stridePush = speedMag > 2.5 ? (cfg.forwardPull >= 0 ? 9.0 : -4.2) : 0;
+      const stridePush = speedMag > 2.5 ? (cfg.forwardPull >= 0 ? 15.0 : -7.5) : 0;
       const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush, individualDrift);
 
       if (leg.stepping) {
         leg.stepProgress = Math.min(1, leg.stepProgress + dt * cfg.stepRate * speedFactor);
-        const t = leg.stepProgress;
-        const smooth = t * t * (3 - 2 * t);
-        const curveArc = Math.sin(t * Math.PI) * leg.arcSide;
+        const p = leg.stepProgress;
+        const smooth = p * p * (3 - 2 * p);
+        const curveArc = Math.sin(p * Math.PI) * leg.arcSide;
         const perpX = -Math.sin(this.heading) * curveArc;
         const perpY = Math.cos(this.heading) * curveArc;
 
         leg.footX = leg.startX + (leg.goalX - leg.startX) * smooth + perpX;
         leg.footY = leg.startY + (leg.goalY - leg.startY) * smooth + perpY;
-        leg.liftHeight = Math.sin(t * Math.PI) * (this.state === 'scared' ? 5.8 : 3.6);
+        leg.liftHeight = Math.sin(p * Math.PI) * (this.state === 'scared' ? 7.2 : isCalmIdle ? 2.2 : 4.5);
 
         if (leg.stepProgress >= 1) {
           leg.stepping = false;
@@ -432,127 +1327,484 @@ class Spider {
         }
       } else {
         const drift = Math.hypot(ideal.x - leg.footX, ideal.y - leg.footY);
-        const turnAdjustment = this.turnRateActual > 1.2 ? -2.4 : 0;
-        const threshold = Math.max(12.5, cfg.stepThreshold + turnAdjustment);
+        const turnAdjustment = this.turnRateActual > 1.2 ? -2.2 : 0;
+        const cautionThresholdBonus = t.caution * 2.4 + (isCalmIdle ? 6.5 : 0);
+        const threshold = Math.max(23.5, cfg.stepThreshold + turnAdjustment + cautionThresholdBonus);
 
         if (drift > threshold && airborneCount < 4) {
           leg.stepping = true;
           leg.stepProgress = 0;
           leg.startX = leg.footX;
           leg.startY = leg.footY;
-          leg.goalX = ideal.x;
-          leg.goalY = ideal.y;
-          leg.arcSide = randomBetween(-3.2, 3.2);
+          const maxStepSpan = 64;
+          const stepDx = clamp(ideal.x - leg.footX, -maxStepSpan, maxStepSpan);
+          const stepDy = clamp(ideal.y - leg.footY, -maxStepSpan, maxStepSpan);
+          leg.goalX = leg.footX + stepDx;
+          leg.goalY = leg.footY + stepDy;
+          leg.arcSide = randomBetween(-4.5, 4.5);
           airborneCount += 1;
         }
       }
     }
   }
 
-  update(dt, cursorX, cursorY, boundsWidth, boundsHeight) {
-    const oldX = this.x;
-    const oldY = this.y;
-    const distToCursor = Math.hypot(cursorX - this.x, cursorY - this.y);
+  finishScaredReaction(boundsWidth, boundsHeight) {
+    const t = this.temperament;
+    if (this.scareRecoverTimer > 0) {
+      this.scareRecoverTimer -= 0.016;
+      return;
+    }
+    const fallback = this.previousState === 'scared' ? 'home' : this.previousState;
+    this.enterState(fallback, boundsWidth, boundsHeight);
+    if (this.state === 'home' && t.caution > 0.65) {
+      this.autonomyMode = 'inspect_home_web';
+      this.inspectWaypoints = this.buildHomeWebInspectionPoints(boundsWidth, boundsHeight);
+      this.inspectIndex = 0;
+    }
+  }
 
-    if (this.state !== 'scared' && distToCursor <= this.scareEnterRadius) {
-      this.enterState('scared', boundsWidth, boundsHeight);
-    } else if (this.state === 'scared' && distToCursor >= this.scareExitRadius) {
-      this.enterState(this.previousState || 'home', boundsWidth, boundsHeight);
+  updateScaredState(dt, hasCursor, cursorX, cursorY, distToCursor, boundsWidth, boundsHeight) {
+    const t = this.temperament;
+    this.stateTimer -= dt;
+
+    if (hasCursor) {
+      this.lastThreatX = cursorX;
+      this.lastThreatY = cursorY;
+      if (this.cursorSpeed < 22) {
+        this.stillCursorTimer += dt;
+      } else {
+        this.stillCursorTimer = Math.max(0, this.stillCursorTimer - dt * 2.5);
+        this.probeReady = false;
+      }
     }
 
+    if (this.frightSubstate === 'freeze_brace') {
+      const orbitSpeed = 21 + t.fearfulness * 11 + t.activity * 7;
+      const orbitRadius = 3.8 + t.fearfulness * 2.0;
+      this.bracePhase += dt * orbitSpeed;
+      this.x = this.bracePivotX + Math.cos(this.bracePhase) * orbitRadius;
+      this.y = this.bracePivotY + Math.sin(this.bracePhase) * orbitRadius;
+      this.heading = this.braceHeading;
+      this.turnRateActual = 0;
+
+      if (this.stateTimer <= 0 && distToCursor >= this.scareExitRadius * 0.75) {
+        this.finishScaredReaction(boundsWidth, boundsHeight);
+      }
+      return;
+    }
+
+    if (this.frightSubstate === 'retreat_home') {
+      const distHome = this.moveToward(this.homeX, this.homeY, 155 + t.caution * 45, dt, boundsWidth, boundsHeight, 10.5);
+      if (distHome <= 10 && this.stateTimer <= 0) {
+        this.enterState('home', boundsWidth, boundsHeight, { mode: 'rest' });
+      }
+      return;
+    }
+
+    if (this.frightSubstate === 'hide_offscreen') {
+      const distEdge = this.moveToward(this.targetX, this.targetY, 195 + t.fearfulness * 65, dt, boundsWidth, boundsHeight, 12, true);
+      if (distEdge <= 8 && this.stateTimer <= 0) {
+        this.scareRecoverTimer = 0.4 + t.caution * 0.35;
+        this.enterState('return_home', boundsWidth, boundsHeight);
+      }
+      return;
+    }
+
+    if (this.frightSubstate === 'flee_then_probe') {
+      const stillThreshold = 0.75 - t.curiosity * 0.35;
+      if (hasCursor && this.stillCursorTimer >= stillThreshold && distToCursor > 36) {
+        this.probeReady = true;
+      }
+
+      if (this.probeReady && hasCursor) {
+        const approachSpeed = (34 + t.curiosity * 34) * (1.05 - t.caution * 0.35);
+        const distNow = this.moveToward(cursorX, cursorY, approachSpeed, dt, boundsWidth, boundsHeight, 5.5);
+        if (distNow <= 42 + t.caution * 34) {
+          this.enterState('home', boundsWidth, boundsHeight, { mode: 'rest' });
+        }
+        return;
+      }
+
+      const fleeDist = this.moveToward(this.targetX, this.targetY, 165 + t.fearfulness * 55, dt, boundsWidth, boundsHeight, 10);
+      if (fleeDist <= 8 && this.stateTimer <= 0 && distToCursor >= this.scareExitRadius) {
+        this.finishScaredReaction(boundsWidth, boundsHeight);
+      }
+      return;
+    }
+
+    const fleeSpeed = 185 + t.fearfulness * 75;
+    const dist = this.moveToward(this.targetX, this.targetY, fleeSpeed, dt, boundsWidth, boundsHeight, 12);
+    if (dist <= 6 && this.stateTimer <= 0 && distToCursor >= this.scareExitRadius) {
+      if (this.scareRecoverTimer <= 0) {
+        this.scareRecoverTimer = 0.25 + t.caution * 0.35;
+        this.heading = normalizeAngle(this.heading + Math.sin(this.time * 4) * 0.25);
+        return;
+      }
+      this.scareRecoverTimer = Math.max(0, this.scareRecoverTimer - dt);
+      if (this.scareRecoverTimer <= 0) {
+        this.finishScaredReaction(boundsWidth, boundsHeight);
+      }
+    }
+  }
+
+  updateHomeState(dt, boundsWidth, boundsHeight) {
+    const t = this.temperament;
+    const rhythm = this.getRhythmFactor();
+    this.stateTimer -= dt;
+
+    if (this.autonomyMode === 'inspect_home_web') {
+      const wp = this.inspectWaypoints[this.inspectIndex];
+      if (wp) {
+        const inspectSpeed = (24 + t.activity * 14 - t.caution * 5) * (1 + rhythm * 0.1);
+        const dist = this.moveToward(wp.x, wp.y, inspectSpeed, dt, boundsWidth, boundsHeight, 5.2);
+        if (dist <= 6 && this.inspectIndex < this.inspectWaypoints.length - 1) {
+          this.inspectIndex += 1;
+        }
+      }
+      if (this.stateTimer <= 0) {
+        this.recordActionOutcome('inspect_home_web', true, boundsWidth, boundsHeight);
+        this.chooseAutonomousAction(boundsWidth, boundsHeight);
+      }
+      return;
+    }
+
+    if (this.autonomyMode === 'long_idle') {
+      const gentleLook = Math.sin(this.time * 0.45) * 0.25;
+      const desired = Math.PI * 0.25 + gentleLook;
+      this.heading = normalizeAngle(this.heading + normalizeAngle(desired - this.heading) * Math.min(1, dt * 1.5));
+      if (this.stateTimer <= 0) {
+        this.recordActionOutcome('long_idle', true, boundsWidth, boundsHeight);
+        this.chooseAutonomousAction(boundsWidth, boundsHeight);
+      }
+      return;
+    }
+
+    const orbitRadius = 8 + t.activity * 6 - t.caution * 3;
+    const orbitAngle = this.time * (0.45 + t.activity * 0.25);
+    const desiredX = this.homeX + Math.cos(orbitAngle) * Math.max(2, orbitRadius);
+    const desiredY = this.homeY + Math.sin(orbitAngle) * Math.max(2, orbitRadius);
+    this.moveToward(desiredX, desiredY, 22 + t.activity * 10, dt, boundsWidth, boundsHeight, 5.0);
+
+    if (this.stateTimer <= 0) {
+      this.recordActionOutcome('rest', true, boundsWidth, boundsHeight);
+      this.chooseAutonomousAction(boundsWidth, boundsHeight);
+    }
+  }
+
+  updateExploreState(dt, boundsWidth, boundsHeight) {
+    const t = this.temperament;
+    const rhythm = this.getRhythmFactor();
+    this.stateTimer -= dt;
+
+    if (this.autonomyMode === 'prowl_home') {
+      const prowlSpeed = (46 + t.activity * 22) * (1.05 - t.caution * 0.16) * (1 + rhythm * 0.12);
+      const dist = this.moveToward(this.targetX, this.targetY, prowlSpeed, dt, boundsWidth, boundsHeight, 6.2);
+      if (dist <= 6) {
+        if (this.inspectingOldWeb) {
+          this.inspectingOldWeb = false;
+          this.enterState('weave', boundsWidth, boundsHeight, {
+            revisitWeb: {
+              x: this.targetX,
+              y: this.targetY,
+              style: this.lastWebStyle || 'chaotic_bramble',
+              scale: 0.92,
+              rotation: randomBetween(-0.35, 0.35)
+            }
+          });
+          return;
+        }
+        this.recordActionOutcome('prowl_home', true, boundsWidth, boundsHeight);
+        this.chooseAutonomousAction(boundsWidth, boundsHeight);
+      } else if (this.stateTimer <= 0) {
+        this.inspectingOldWeb = false;
+        this.recordActionOutcome('prowl_home', true, boundsWidth, boundsHeight);
+        this.chooseAutonomousAction(boundsWidth, boundsHeight);
+      }
+      return;
+    }
+
+    if (this.roamPauseTimer > 0) {
+      this.roamPauseTimer -= dt;
+      const lookSweep = Math.sin(this.time * 2.2) * 0.55;
+      this.heading = normalizeAngle(this.heading + lookSweep * dt * 1.8);
+      if (this.roamPauseTimer <= 0) {
+        if (this.roamIndex < this.roamWaypoints.length - 1) {
+          this.roamIndex += 1;
+          this.targetX = this.roamWaypoints[this.roamIndex].x;
+          this.targetY = this.roamWaypoints[this.roamIndex].y;
+        } else if (this.weaveAfterTravel) {
+          this.weaveAfterTravel = false;
+          this.enterState('weave', boundsWidth, boundsHeight);
+        } else if (this.stateTimer <= 0) {
+          this.recordActionOutcome('roam_explore', true, boundsWidth, boundsHeight);
+          this.chooseAutonomousAction(boundsWidth, boundsHeight);
+        } else {
+          this.pickNextTarget(boundsWidth, boundsHeight);
+        }
+      }
+      return;
+    }
+
+    const roamSpeed = (64 + t.activity * 30) * (1.06 - t.caution * 0.14) * (1 + rhythm * 0.14);
+    const dist = this.moveToward(this.targetX, this.targetY, roamSpeed, dt, boundsWidth, boundsHeight, 7.2);
+
+    if (dist <= 6) {
+      if (this.weaveAfterTravel && this.roamIndex >= this.roamWaypoints.length - 1) {
+        this.weaveAfterTravel = false;
+        this.enterState('weave', boundsWidth, boundsHeight);
+        return;
+      }
+
+      if (this.roamIndex < this.roamWaypoints.length - 1) {
+        this.roamPauseTimer = randomBetween(0.65, 1.35);
+      } else if (this.stateTimer <= 0) {
+        this.recordActionOutcome('roam_explore', true, boundsWidth, boundsHeight);
+        this.chooseAutonomousAction(boundsWidth, boundsHeight);
+      } else {
+        this.pickNextTarget(boundsWidth, boundsHeight);
+      }
+      return;
+    }
+
+    if (this.stateTimer <= 0 && !this.weaveAfterTravel) {
+      this.recordActionOutcome('roam_explore', true, boundsWidth, boundsHeight);
+      this.chooseAutonomousAction(boundsWidth, boundsHeight);
+    }
+  }
+
+  update(dt, cursorX, cursorY, boundsWidth, boundsHeight, context = {}) {
+    const t = this.temperament;
+    const oldX = this.x;
+    const oldY = this.y;
+
+    this.preferences.activityRhythm.phase = normalizeAngle(
+      this.preferences.activityRhythm.phase + dt * this.preferences.activityRhythm.speed
+    );
+    const rhythm = this.getRhythmFactor();
+
+    if (this.curiousCooldown > 0) {
+      this.curiousCooldown = Math.max(0, this.curiousCooldown - dt);
+    }
+
+    const hasCursor = cursorX > -5000 && cursorY > -5000;
+    let approachingThreat = false;
+    if (hasCursor && this.prevCursorX !== null && dt > 0) {
+      const vx = (cursorX - this.prevCursorX) / dt;
+      const vy = (cursorY - this.prevCursorY) / dt;
+      this.cursorVelX = lerp(this.cursorVelX, vx, Math.min(1, dt * 14));
+      this.cursorVelY = lerp(this.cursorVelY, vy, Math.min(1, dt * 14));
+      this.cursorSpeed = Math.hypot(this.cursorVelX, this.cursorVelY);
+
+      const toSpiderX = this.x - cursorX;
+      const toSpiderY = this.y - cursorY;
+      const dNow = Math.hypot(toSpiderX, toSpiderY);
+      if (dNow > 1 && this.cursorSpeed > 40) {
+        const closingProj = (this.cursorVelX * (toSpiderX / dNow) + this.cursorVelY * (toSpiderY / dNow));
+        approachingThreat = closingProj > 95 && dNow <= this.scareEnterRadius * 1.45;
+      }
+    } else {
+      this.cursorVelX = 0;
+      this.cursorVelY = 0;
+      this.cursorSpeed = 0;
+    }
+    this.prevCursorX = hasCursor ? cursorX : null;
+    this.prevCursorY = hasCursor ? cursorY : null;
+
+    const distToCursor = hasCursor ? Math.hypot(cursorX - this.x, cursorY - this.y) : Infinity;
+    const fastCursorThreat =
+      hasCursor &&
+      distToCursor <= this.scareEnterRadius * 1.3 &&
+      this.cursorSpeed > 310 * (1.2 - t.fearfulness * 0.5);
+
+    if (this.state !== 'scared' && (distToCursor <= this.scareEnterRadius || fastCursorThreat || approachingThreat)) {
+      this.enterState('scared', boundsWidth, boundsHeight, {
+        threatX: cursorX,
+        threatY: cursorY,
+        approachingThreat
+      });
+    }
+
+    if (this.state === 'home' && this.autonomyMode !== 'long_idle' && this.curiousCooldown <= 0 && t.curiosity >= 0.42) {
+      if (hasCursor && distToCursor > this.scareEnterRadius * 1.15 && distToCursor < 190 + t.curiosity * 90 && this.cursorSpeed < 160) {
+        const ang = Math.atan2(cursorY - this.y, cursorX - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * (2.5 + t.curiosity * 3)));
+      } else if (Array.isArray(context.fireflies)) {
+        for (const f of context.fireflies) {
+          if (!f) continue;
+          const d = Math.hypot(f.x - this.x, f.y - this.y);
+          if (d < 190 + t.curiosity * 110) {
+            const ang = Math.atan2(f.y - this.y, f.x - this.x);
+            this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 2.5));
+            if (Math.random() < dt * (0.35 + t.curiosity * 0.45)) {
+              this.curiousCooldown = 6.5;
+              this.enterState('explore', boundsWidth, boundsHeight, {
+                mode: 'prowl_home',
+                forcedTarget: { x: f.x, y: f.y }
+              });
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    const activitySpeedFactor = 0.82 + t.activity * 0.34 + rhythm * 0.08;
     const speedMultiplier =
-      this.state === 'scared' ? 2.3 : this.state === 'explore' || this.state === 'return_home' ? 1.3 : 1.0;
+      this.state === 'scared'
+        ? 2.2 + t.fearfulness * 0.4
+        : this.state === 'explore' || this.state === 'return_home'
+          ? 1.25 * activitySpeedFactor
+          : 1.0 * activitySpeedFactor;
+
     this.time += dt * speedMultiplier;
     this.turnRateActual = 0;
 
-    if (this.state === 'home') {
-      this.stateTimer -= dt;
-      const orbitAngle = this.time * 0.65;
-      const desiredX = this.homeX + Math.cos(orbitAngle) * 16;
-      const desiredY = this.homeY + Math.sin(orbitAngle) * 16;
-      this.moveToward(desiredX, desiredY, 32, dt, boundsWidth, boundsHeight, 6);
-
-      if (this.stateTimer <= 0) {
-        this.enterState('explore', boundsWidth, boundsHeight);
-      }
+    if (this.state === 'scared') {
+      this.updateScaredState(dt, hasCursor, cursorX, cursorY, distToCursor, boundsWidth, boundsHeight);
+    } else if (this.state === 'home') {
+      this.updateHomeState(dt, boundsWidth, boundsHeight);
     } else if (this.state === 'explore') {
-      this.stateTimer -= dt;
-      const dist = this.moveToward(this.targetX, this.targetY, 72, dt, boundsWidth, boundsHeight, 7.2);
-
-      if (dist <= 5 || this.stateTimer <= 0) {
-        this.enterState('weave', boundsWidth, boundsHeight);
-      }
+      this.updateExploreState(dt, boundsWidth, boundsHeight);
     } else if (this.state === 'weave') {
-      this.customWeb.progress = Math.min(1, this.customWeb.progress + dt * 0.14);
+      this.stateTimer -= dt;
+      const weaveStep = (0.12 + t.activity * 0.06 + t.patience * 0.04) * (1 + rhythm * 0.1);
+      this.customWeb.progress = Math.min(1, this.customWeb.progress + dt * weaveStep);
 
       const wp = this.customWeb.waypoints[this.customWeb.waypointIndex];
       if (wp) {
-        const dist = this.moveToward(wp.x, wp.y, 38, dt, boundsWidth, boundsHeight, 6.8);
+        const dist = this.moveToward(wp.x, wp.y, 34 + t.activity * 12, dt, boundsWidth, boundsHeight, 6.8);
         if (dist <= 6 && this.customWeb.waypointIndex < this.customWeb.waypoints.length - 1) {
           this.customWeb.waypointIndex += 1;
         }
       }
 
-      if (this.customWeb.progress >= 1) {
-        this.enterState('return_home', boundsWidth, boundsHeight);
+      if (this.customWeb.progress >= 1 || (this.stateTimer <= 0 && t.patience < 0.45)) {
+        this.recordActionOutcome('weave', this.customWeb.progress >= 0.85, boundsWidth, boundsHeight);
+        if (Math.random() < 0.45 + t.curiosity * 0.25) {
+          this.chooseAutonomousAction(boundsWidth, boundsHeight);
+        } else {
+          this.enterState('return_home', boundsWidth, boundsHeight);
+        }
       }
     } else if (this.state === 'return_home') {
-      const dist = this.moveToward(this.homeX, this.homeY, 80, dt, boundsWidth, boundsHeight, 7.5);
+      const returnSpeed = (72 + t.activity * 24 + t.caution * 14) * (1 + rhythm * 0.1);
+      const dist = this.moveToward(this.homeX, this.homeY, returnSpeed, dt, boundsWidth, boundsHeight, 7.5);
       if (dist <= 8) {
-        this.enterState('home', boundsWidth, boundsHeight);
-      }
-    } else if (this.state === 'scared') {
-      const dist = this.moveToward(this.targetX, this.targetY, 200, dt, boundsWidth, boundsHeight, 12);
-      if (dist <= 5) {
-        this.pickNextTarget(boundsWidth, boundsHeight);
+        const mode = Math.random() < 0.45 ? 'inspect_home_web' : 'rest';
+        this.enterState('home', boundsWidth, boundsHeight, { mode });
       }
     }
 
     const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
     this.updateLegPhysics(dt, speedMag);
+    this.updateColorTransition(dt, boundsWidth, boundsHeight);
   }
 
   drawCornerWeb(ctx) {
-    const { x: ox, y: oy, reach, raysCount, arcsCount } = this.cornerWeb;
+    const { x: ox, y: oy, reach, raysCount, ringsCount, rayJitter, raySag } = this.cornerWeb;
+    const rayAngles = [];
 
     ctx.save();
-    ctx.strokeStyle = 'rgba(235, 235, 245, 0.34)';
-    ctx.lineWidth = 0.85;
+    ctx.lineCap = 'round';
 
+    // Лучи с креплением к верхней/левой граням экрана и естественным провисанием
     for (let i = 0; i < raysCount; i += 1) {
-      const t = i / Math.max(1, raysCount - 1);
-      const angle = t * (Math.PI * 0.5);
-      const rx = ox + Math.cos(angle) * reach;
-      const ry = oy + Math.sin(angle) * reach;
+      const baseT = i / Math.max(1, raysCount - 1);
+      const jitter = rayJitter[i % rayJitter.length] || 0;
+      const angle = clamp(baseT * (Math.PI * 0.5) + jitter, 0.02, Math.PI * 0.5 - 0.02);
+      const lenScale = i === 0 || i === raysCount - 1 ? 1.12 : 0.94 + ((i * 17) % 11) * 0.015;
+      const len = reach * lenScale;
+      rayAngles.push({ angle, len });
 
+      const ex = ox + Math.cos(angle) * len;
+      const ey = oy + Math.sin(angle) * len;
+      const sag = raySag[i % raySag.length] || 6;
+      const cx = (ox + ex) * 0.5 - Math.sin(angle) * (sag * 0.35);
+      const cy = (oy + ey) * 0.5 + sag;
+
+      ctx.strokeStyle = 'rgba(235, 238, 246, 0.35)';
+      ctx.lineWidth = 0.85;
       ctx.beginPath();
       ctx.moveTo(ox, oy);
-      ctx.lineTo(rx, ry);
+      ctx.quadraticCurveTo(cx, cy, ex, ey);
       ctx.stroke();
+
+      // Дополнительные нити крепления к граням экрана (y = 0 и x = 0)
+      if (i === 1 || i === 3) {
+        const topAnchorX = clamp(ex * 0.72, 18, reach * 0.9);
+        ctx.strokeStyle = 'rgba(235, 238, 246, 0.24)';
+        ctx.lineWidth = 0.72;
+        ctx.beginPath();
+        ctx.moveTo(ex * 0.55, ey * 0.55);
+        ctx.quadraticCurveTo(topAnchorX * 0.85, 6, topAnchorX, 0);
+        ctx.stroke();
+      }
+      if (i === 4 || i === 6) {
+        const leftAnchorY = clamp(ey * 0.72, 18, reach * 0.9);
+        ctx.strokeStyle = 'rgba(235, 238, 246, 0.24)';
+        ctx.lineWidth = 0.72;
+        ctx.beginPath();
+        ctx.moveTo(ex * 0.55, ey * 0.55);
+        ctx.quadraticCurveTo(6, leftAnchorY * 0.85, 0, leftAnchorY);
+        ctx.stroke();
+      }
     }
 
-    for (let a = 1; a <= arcsCount; a += 1) {
-      const dist = (reach / (arcsCount + 0.4)) * a;
-      ctx.strokeStyle = `rgba(235, 235, 245, ${0.18 + 0.04 * a})`;
-      ctx.beginPath();
+    // Кольца и оборванные нити, которые свисают вниз под действием силы тяжести
+    for (let r = 1; r <= ringsCount; r += 1) {
+      const ringFrac = r / (ringsCount + 0.35);
+      ctx.strokeStyle = `rgba(235, 238, 246, ${0.17 + 0.04 * r})`;
+      ctx.lineWidth = 0.78;
 
-      for (let i = 0; i < raysCount; i += 1) {
-        const t = i / Math.max(1, raysCount - 1);
-        const angle = t * (Math.PI * 0.5);
-        const px = ox + Math.cos(angle) * dist;
-        const py = oy + Math.sin(angle) * dist + 4 * (a / arcsCount);
+      for (let i = 0; i < rayAngles.length - 1; i += 1) {
+        const r1 = rayAngles[i];
+        const r2 = rayAngles[i + 1];
+        const wave1 = 1 + Math.sin(r * 1.9 + i * 1.3) * 0.05;
+        const wave2 = 1 + Math.sin(r * 1.9 + (i + 1) * 1.3) * 0.05;
 
-        if (i === 0) {
-          ctx.moveTo(px, py);
-        } else {
-          const prevAngle = ((i - 1) / Math.max(1, raysCount - 1)) * (Math.PI * 0.5);
-          const midAngle = (prevAngle + angle) * 0.5;
-          const ctrlX = ox + Math.cos(midAngle) * (dist * 1.04);
-          const ctrlY = oy + Math.sin(midAngle) * (dist * 1.04) + 7 * (a / arcsCount);
-          ctx.quadraticCurveTo(ctrlX, ctrlY, px, py);
+        const d1 = r1.len * ringFrac * wave1;
+        const d2 = r2.len * ringFrac * wave2;
+
+        const x1 = ox + Math.cos(r1.angle) * d1;
+        const y1 = oy + Math.sin(r1.angle) * d1;
+        const x2 = ox + Math.cos(r2.angle) * d2;
+        const y2 = oy + Math.sin(r2.angle) * d2;
+
+        const isBrokenHang = (r === 2 && i === 1) || (r === 3 && i === 4) || (r === 4 && i === 5);
+        if (isBrokenHang) {
+          // Оборванная нить свисает вниз, подчиняясь гравитации
+          const hangDrop = 16 + r * 5.5;
+          const endX = x1 + Math.sin(r1.angle) * 3.5;
+          const endY = y1 + hangDrop;
+          const ctrlX = x1 + Math.sin(r1.angle) * 2.0;
+          const ctrlY = y1 + hangDrop * 0.55;
+
+          ctx.strokeStyle = 'rgba(235, 238, 246, 0.28)';
+          ctx.lineWidth = 0.75;
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
+          ctx.stroke();
+          continue;
+        }
+
+        const midA = (r1.angle + r2.angle) * 0.5;
+        const midD = ((d1 + d2) * 0.5) * 1.03;
+        const cx = ox + Math.cos(midA) * midD;
+        const cy = oy + Math.sin(midA) * midD + 3.5 + r * 0.9;
+
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.quadraticCurveTo(cx, cy, x2, y2);
+        ctx.stroke();
+
+        if ((r + i) % 3 === 0) {
+          ctx.fillStyle = 'rgba(242, 246, 255, 0.32)';
+          ctx.beginPath();
+          ctx.arc(x1, y1, 1.05, 0, Math.PI * 2);
+          ctx.fill();
         }
       }
-      ctx.stroke();
     }
 
     ctx.restore();
@@ -623,51 +1875,14 @@ class Spider {
   draw(ctx) {
     this.drawWeb(ctx);
 
-    let bodyColor = '#1a1a22';
-    let legColor = '#323242';
-    let tipColor = '#4a4a61';
-    let highlightColor = 'rgba(255, 255, 255, 0.22)';
-    let eyeColor = '#f4f4fa';
-    let softGlowRgb = '210, 214, 240';
+    const cs = this.colorState;
+    const bodyColor = hslToString(cs.bodyH, cs.bodyS, cs.bodyL);
+    const legColor = hslToString(cs.legH, cs.legS, cs.legL);
+    const bootColor = hslToString(cs.bootH, cs.bootS, cs.bootL);
+    const highlightColor = hslToString(cs.hiH, cs.hiS, cs.hiL, cs.hiA);
+    const eyeColor = hslToString(cs.eyeH, cs.eyeS, cs.eyeL);
+    const pupilColor = hslToString(cs.bodyH, cs.bodyS, Math.max(5, cs.bodyL - 4));
 
-    if (this.state === 'scared') {
-      bodyColor = '#593122';
-      legColor = '#7d442f';
-      tipColor = '#9c5940';
-      highlightColor = 'rgba(255, 195, 150, 0.26)';
-      eyeColor = '#ffe5cc';
-      softGlowRgb = '255, 185, 145';
-    } else if (this.state === 'weave') {
-      bodyColor = '#222f3f';
-      legColor = '#344961';
-      tipColor = '#4b688a';
-      highlightColor = 'rgba(175, 215, 255, 0.26)';
-      eyeColor = '#dceeff';
-      softGlowRgb = '165, 210, 255';
-    }
-    if (this.isClicked) {
-      bodyColor = '#a83434';
-      legColor = '#c94949';
-      tipColor = '#e06767';
-      highlightColor = 'rgba(255, 180, 180, 0.3)';
-      eyeColor = '#fff0f0';
-      softGlowRgb = '255, 120, 120';
-    }
-
-    // Уменьшенная мягкая аура вокруг тельца без чёткого контура
-    const auraR = 17;
-    ctx.save();
-    const auraGrad = ctx.createRadialGradient(this.x, this.y, 1.5, this.x, this.y, auraR);
-    auraGrad.addColorStop(0, `rgba(${softGlowRgb}, 0.14)`);
-    auraGrad.addColorStop(0.6, `rgba(${softGlowRgb}, 0.04)`);
-    auraGrad.addColorStop(1, `rgba(${softGlowRgb}, 0)`);
-    ctx.fillStyle = auraGrad;
-    ctx.beginPath();
-    ctx.arc(this.x, this.y, auraR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    // 1. Длинные тонкие лапки (длина без изменений)
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -681,81 +1896,93 @@ class Spider {
       const bendSign = cfg.side === 1 ? -1 : 1;
       const joint = this.solveJoint(hipWorld.x, hipWorld.y, liftedFootX, liftedFootY, cfg.seg1, cfg.seg2, bendSign);
 
+      const ctrlX = (hipWorld.x + joint.jointX) * 0.5;
+      const ctrlY = (hipWorld.y + joint.jointY) * 0.5 - 1.4;
+
+      const bootStartX = joint.jointX + (liftedFootX - joint.jointX) * 0.74;
+      const bootStartY = joint.jointY + (liftedFootY - joint.jointY) * 0.74;
+
       ctx.strokeStyle = legColor;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.35;
       ctx.beginPath();
       ctx.moveTo(hipWorld.x, hipWorld.y);
-      ctx.quadraticCurveTo(
-        (hipWorld.x + joint.jointX) * 0.5,
-        (hipWorld.y + joint.jointY) * 0.5 - 1.2,
-        joint.jointX,
-        joint.jointY
-      );
-      ctx.lineTo(liftedFootX, liftedFootY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, joint.jointX, joint.jointY);
+      ctx.lineTo(bootStartX, bootStartY);
       ctx.stroke();
 
-      const tipStartX = joint.jointX + (liftedFootX - joint.jointX) * 0.72;
-      const tipStartY = joint.jointY + (liftedFootY - joint.jointY) * 0.72;
-      ctx.strokeStyle = tipColor;
-      ctx.lineWidth = 1.15;
+      const bootGrad = ctx.createLinearGradient(bootStartX, bootStartY, liftedFootX, liftedFootY);
+      bootGrad.addColorStop(0, legColor);
+      bootGrad.addColorStop(0.4, bootColor);
+      bootGrad.addColorStop(1, bootColor);
+      ctx.strokeStyle = bootGrad;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(tipStartX, tipStartY);
+      ctx.moveTo(bootStartX, bootStartY);
       ctx.lineTo(liftedFootX, liftedFootY);
       ctx.stroke();
     }
     ctx.restore();
 
-    // 2. Уменьшенное тельце Домовика
     ctx.save();
     ctx.translate(this.x, this.y);
     ctx.rotate(this.heading - Math.PI * 0.5);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    ctx.strokeStyle = tipColor;
-    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = legColor;
+    ctx.lineWidth = 1.25;
     ctx.beginPath();
-    ctx.moveTo(-1.4, 7.6);
-    ctx.lineTo(-2.2, 10.0);
-    ctx.moveTo(1.4, 7.6);
-    ctx.lineTo(2.2, 10.0);
-    ctx.stroke();
-
-    const abdGrad = ctx.createRadialGradient(-1.1, -8.4, 1.0, 0, -7.0, 9.2);
-    abdGrad.addColorStop(0, tipColor);
-    abdGrad.addColorStop(0.55, bodyColor);
-    abdGrad.addColorStop(1, '#111116');
-
-    ctx.fillStyle = abdGrad;
-    ctx.beginPath();
-    ctx.ellipse(0, -7.0, 4.9, 8.2, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = highlightColor;
-    ctx.lineWidth = 0.8;
-    ctx.beginPath();
-    ctx.ellipse(-0.9, -7.8, 2.1, 4.4, -0.15, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(0, -11.4);
-    ctx.lineTo(0, -3.6);
+    ctx.moveTo(-1.3, 7.6);
+    ctx.quadraticCurveTo(-2.1, 9.2, -1.3, 10.5);
+    ctx.moveTo(1.3, 7.6);
+    ctx.quadraticCurveTo(2.1, 9.2, 1.3, 10.5);
     ctx.stroke();
 
     ctx.fillStyle = bodyColor;
     ctx.beginPath();
-    ctx.ellipse(0, 3.6, 3.8, 4.7, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, -7.8, 5.3, 8.8, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    ctx.strokeStyle = highlightColor;
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.ellipse(-1.0, -8.6, 2.2, 4.8, -0.15, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(0, -12.2);
+    ctx.lineTo(0, -4.0);
+    ctx.stroke();
+
+    ctx.fillStyle = bodyColor;
+    ctx.beginPath();
+    ctx.ellipse(0, 3.8, 4.2, 5.1, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const drawExpressiveEye = (ex, ey, r) => {
+      ctx.fillStyle = eyeColor;
+      ctx.beginPath();
+      ctx.arc(ex, ey, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = pupilColor;
+      ctx.beginPath();
+      ctx.arc(ex, ey + r * 0.14, r * 0.48, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.beginPath();
+      ctx.arc(ex - r * 0.28, ey - r * 0.28, r * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    };
+
+    drawExpressiveEye(-1.55, 7.2, 1.45);
+    drawExpressiveEye(1.55, 7.2, 1.45);
 
     ctx.fillStyle = eyeColor;
     ctx.beginPath();
-    ctx.arc(-1.4, 7.2, 1.1, 0, Math.PI * 2);
-    ctx.arc(1.4, 7.2, 1.1, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(-2.8, 6.0, 0.7, 0, Math.PI * 2);
-    ctx.arc(2.8, 6.0, 0.7, 0, Math.PI * 2);
+    ctx.arc(-3.1, 6.1, 0.72, 0, Math.PI * 2);
+    ctx.arc(3.1, 6.1, 0.72, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();
