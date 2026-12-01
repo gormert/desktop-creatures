@@ -6,6 +6,8 @@ const Firefly = require(path.join(__dirname, '..', 'creatures', 'firefly.js'));
 const Moth = require(path.join(__dirname, '..', 'creatures', 'moth.js'));
 
 const MAX_MOTHS = 3;
+const MIN_FIREFLIES = 1;
+const MAX_FIREFLIES = 10;
 
 const canvas = document.getElementById('scene');
 const ctx = canvas.getContext('2d');
@@ -24,6 +26,10 @@ const btnQuit = document.getElementById('btn-quit');
 const chkGentleSpider = document.getElementById('chk-gentle-spider');
 const chkAcidSpider = document.getElementById('chk-acid-spider');
 const chkFirefly = document.getElementById('chk-firefly');
+const btnFireflyMinus = document.getElementById('btn-firefly-minus');
+const btnFireflyPlus = document.getElementById('btn-firefly-plus');
+const fireflyCountLabel = document.getElementById('firefly-count-label');
+
 const chkMoth = document.getElementById('chk-moth');
 const btnMothMinus = document.getElementById('btn-moth-minus');
 const btnMothPlus = document.getElementById('btn-moth-plus');
@@ -31,9 +37,13 @@ const mothCountLabel = document.getElementById('moth-count-label');
 
 const gentleSpider = new Spider();
 const acidSpider = new RealisticSpider();
-const firefly = new Firefly(window.innerWidth, window.innerHeight);
+const firefliesPool = Array.from({ length: MAX_FIREFLIES }, (_, idx) => {
+  const startHue = Math.round((360 / MAX_FIREFLIES) * idx);
+  return new Firefly(window.innerWidth, window.innerHeight, { hue: startHue });
+});
 const mothsPool = Array.from({ length: MAX_MOTHS }, () => new Moth(window.innerWidth, window.innerHeight));
 
+let desiredFireflyCount = 8;
 let desiredMothCount = 1;
 let activeCreatures = [];
 const damageMarks = [];
@@ -45,7 +55,11 @@ let isInteractiveZone = false;
 let cursorX = -9999;
 let cursorY = -9999;
 
-function syncMothStepper() {
+function syncSteppers() {
+  fireflyCountLabel.textContent = String(desiredFireflyCount);
+  btnFireflyMinus.disabled = desiredFireflyCount <= MIN_FIREFLIES;
+  btnFireflyPlus.disabled = desiredFireflyCount >= MAX_FIREFLIES;
+
   mothCountLabel.textContent = String(desiredMothCount);
   btnMothMinus.disabled = desiredMothCount <= 1;
   btnMothPlus.disabled = desiredMothCount >= MAX_MOTHS;
@@ -55,14 +69,18 @@ function rebuildActiveCreatures() {
   const list = [];
   if (chkGentleSpider.checked) list.push(gentleSpider);
   if (chkAcidSpider.checked) list.push(acidSpider);
-  if (chkFirefly.checked) list.push(firefly);
+  if (chkFirefly.checked) {
+    for (let i = 0; i < desiredFireflyCount; i += 1) {
+      list.push(firefliesPool[i]);
+    }
+  }
   if (chkMoth.checked) {
     for (let i = 0; i < desiredMothCount; i += 1) {
       list.push(mothsPool[i]);
     }
   }
   activeCreatures = list;
-  syncMothStepper();
+  syncSteppers();
   resizeCanvas();
 }
 
@@ -78,7 +96,7 @@ function syncUI() {
   btnSpidersMenu.classList.toggle('active-menu', showSpidersMenu);
   btnCreaturesMenu.classList.toggle('active-menu', showCreaturesMenu);
   btnPause.textContent = isPaused ? 'Продовжити' : 'Пауза';
-  syncMothStepper();
+  syncSteppers();
 }
 
 function resizeCanvas() {
@@ -164,8 +182,17 @@ function loop(now) {
   if (!document.hidden) {
     const dt = Math.min((now - lastTimestamp) / 1000, 0.05);
     if (!isPaused) {
+      const activeFireflies = chkFirefly.checked
+        ? firefliesPool.slice(0, desiredFireflyCount)
+        : [];
+      const activeGentleSpider = chkGentleSpider.checked ? gentleSpider : null;
+
       for (const c of activeCreatures) {
-        c.update(dt, cursorX, cursorY, canvas.width, canvas.height, { damageMarks });
+        c.update(dt, cursorX, cursorY, canvas.width, canvas.height, {
+          damageMarks,
+          gentleSpider: activeGentleSpider,
+          fireflies: activeFireflies
+        });
       }
     }
     render();
@@ -207,6 +234,9 @@ canvas.addEventListener('click', () => {
         break;
       } else if (typeof c.toggleClicked === 'function') {
         c.toggleClicked();
+        if (c.id === 'spider') {
+          break;
+        }
       }
     }
   }
@@ -240,6 +270,25 @@ chkAcidSpider.addEventListener('change', rebuildActiveCreatures);
 chkFirefly.addEventListener('change', rebuildActiveCreatures);
 chkMoth.addEventListener('change', rebuildActiveCreatures);
 
+btnFireflyMinus.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (desiredFireflyCount > MIN_FIREFLIES) {
+    desiredFireflyCount -= 1;
+    rebuildActiveCreatures();
+  }
+});
+
+btnFireflyPlus.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (desiredFireflyCount < MAX_FIREFLIES) {
+    desiredFireflyCount += 1;
+    if (!chkFirefly.checked) {
+      chkFirefly.checked = true;
+    }
+    rebuildActiveCreatures();
+  }
+});
+
 btnMothMinus.addEventListener('click', (e) => {
   e.stopPropagation();
   if (desiredMothCount > 1) {
@@ -270,6 +319,12 @@ btnClearWeb.addEventListener('click', () => {
     if (typeof c.clearWebs === 'function') {
       c.clearWebs();
     }
+  }
+  for (const f of firefliesPool) {
+    f.isTangled = false;
+    f.tangledAge = 0;
+    f.isConsumed = false;
+    f.consumeFadeTimer = 0;
   }
 });
 
