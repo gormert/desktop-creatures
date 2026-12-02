@@ -53,7 +53,9 @@ const WEB_STYLES = [
   'stretched_hammock',
   'tangled_orb',
   'chaotic_bramble',
-  'drifting_cobweb'
+  'drifting_cobweb',
+  'sail_snare',
+  'cross_hammock'
 ];
 
 class Spider {
@@ -62,6 +64,7 @@ class Spider {
     this.margin = options.margin ?? 24;
     this.webMargin = options.webMargin ?? 75;
     this.hitRadius = options.hitRadius ?? 48;
+    this.hunterClearanceRadius = options.hunterClearanceRadius ?? 68;
 
     this.temperament = { ...DEFAULT_TEMPERAMENT };
     if (options.temperament) {
@@ -71,15 +74,21 @@ class Spider {
     this.scareEnterRadius = options.scareEnterRadius ?? this.computeScareEnterRadius();
     this.scareExitRadius = options.scareExitRadius ?? this.computeScareExitRadius();
 
-    // Живая угловая паутина в верхнем левом углу (0, 0) с креплениями к граням и свисающими нитями
+    // Живая угловая паутина в верхнем левом углу (0, 0) с еле заметными колебаниями
+    const cornerRaysCount = 8;
     this.cornerWeb = {
       x: 0,
       y: 0,
       reach: 215,
-      raysCount: 8,
+      raysCount: cornerRaysCount,
       ringsCount: 5,
       rayJitter: [0.02, -0.04, 0.03, -0.02, 0.05, -0.03, 0.02, -0.02],
-      raySag: [4, 7, 10, 12, 11, 8, 5, 3]
+      raySag: [4, 7, 10, 12, 11, 8, 5, 3],
+      rayMotion: Array.from({ length: cornerRaysCount }, (_, i) => ({
+        phase: randomBetween(0, Math.PI * 2),
+        freq: randomBetween(0.75, 1.45),
+        amp: randomBetween(0.45, 1.05) + (i % 3) * 0.12
+      }))
     };
 
     this.homeX = 58;
@@ -186,6 +195,7 @@ class Spider {
     this.bracePhase = 0;
     this.braceHeading = this.heading;
     this.scareRecoverTimer = 0;
+    this.calmReturnBlend = 0;
     this.stillCursorTimer = 0;
     this.probeReady = false;
     this.lastThreatX = null;
@@ -251,14 +261,66 @@ class Spider {
     return Math.sin(this.preferences.activityRhythm.phase);
   }
 
-  findTangledFirefly(fireflies) {
-    if (!Array.isArray(fireflies) || fireflies.length === 0) return null;
-    for (const f of fireflies) {
-      if (f && !f.isHidden && !f.isConsumed && f.isTangled) {
-        return f;
+  isInsideAnyWeb(context = {}) {
+    const cw = this.cornerWeb;
+    if (cw) {
+      const dCorner = Math.hypot(this.x - (cw.x ?? 0), this.y - (cw.y ?? 0));
+      if (dCorner <= (cw.reach ?? 215) + 12) {
+        return true;
       }
     }
-    return null;
+
+    if (this.customWeb && this.customWeb.active && this.customWeb.progress > 0.1) {
+      const customR = 88 * (this.customWeb.scale ?? 1);
+      if (Math.hypot(this.x - this.customWeb.centerX, this.y - this.customWeb.centerY) <= customR) {
+        return true;
+      }
+    }
+
+    const hunter = context.acidSpider || null;
+    if (hunter && Array.isArray(hunter.webs)) {
+      for (const w of hunter.webs) {
+        if (!w || w.progress <= 0.1) continue;
+        if (Math.hypot(this.x - w.centerX, this.y - w.centerY) <= (w.radius ?? 98) + 10) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  keepClearOfAcidSpider(acidSpider, boundsWidth, boundsHeight, minX, maxX, minY, maxY) {
+    if (!acidSpider || typeof acidSpider.x !== 'number' || typeof acidSpider.y !== 'number') return;
+    const minDist = this.hunterClearanceRadius;
+    const dx = this.x - acidSpider.x;
+    const dy = this.y - acidSpider.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist < minDist) {
+      const nx = dist > 0.001 ? dx / dist : Math.cos(this.heading + Math.PI * 0.5);
+      const ny = dist > 0.001 ? dy / dist : Math.sin(this.heading + Math.PI * 0.5);
+      const push = (minDist - dist) * 0.65;
+      this.x = clamp(this.x + nx * push, minX, maxX);
+      this.y = clamp(this.y + ny * push, minY, maxY);
+    }
+  }
+
+  findTangledFirefly(fireflies) {
+    if (!Array.isArray(fireflies) || fireflies.length === 0) return null;
+    let nearest = null;
+    let bestDist = Infinity;
+
+    for (const f of fireflies) {
+      if (!f || f.isHidden || f.isConsumed || !f.isTangled) continue;
+      if (typeof f.x !== 'number' || typeof f.y !== 'number') continue;
+      const d = Math.hypot(f.x - this.x, f.y - this.y);
+      if (d < bestDist) {
+        bestDist = d;
+        nearest = f;
+      }
+    }
+    return nearest;
   }
 
   findNearestFirefly(fireflies, maxRange) {
@@ -284,7 +346,6 @@ class Spider {
       return;
     }
 
-    // Задержка и плавное удерживание добычи у челюстей пока светлячок угасает («выпивается»)
     if (this.consumeAnimTimer > 0) {
       this.consumeAnimTimer = Math.max(0, this.consumeAnimTimer - dt);
       if (this.tangledTargetFirefly && !this.tangledTargetFirefly.isHidden) {
@@ -301,7 +362,6 @@ class Spider {
       return;
     }
 
-    // Анимация освобождения передними лапками в обычном сером режиме
     if (this.releaseAnimTimer > 0) {
       this.releaseAnimTimer = Math.max(0, this.releaseAnimTimer - dt);
       if (this.releaseAnimTimer <= 0 && this.tangledTargetFirefly) {
@@ -322,11 +382,21 @@ class Spider {
     if (tangled) {
       this.tangledTargetFirefly = tangled;
       const chaseSpeed = this.predatorMode
-        ? (110 + t.activity * 40)
-        : (78 + t.activity * 28);
-      const dist = this.moveToward(tangled.x, tangled.y, chaseSpeed, dt, boundsWidth, boundsHeight, 8.2);
+        ? (112 + t.activity * 42)
+        : (82 + t.activity * 28);
+      const dist = this.moveToward(
+        tangled.x,
+        tangled.y,
+        chaseSpeed,
+        dt,
+        boundsWidth,
+        boundsHeight,
+        8.4,
+        false,
+        context.acidSpider || null
+      );
 
-      if (dist <= 16) {
+      if (dist <= 18) {
         if (this.predatorMode) {
           const fadeSec = typeof tangled.consumeFadeDuration === 'number' ? tangled.consumeFadeDuration : 1.15;
           tangled.beginConsumeFade(boundsWidth, boundsHeight);
@@ -696,7 +766,7 @@ class Spider {
     this.targetY = best.y;
   }
 
-  chooseFrightSubstate(cursorX, cursorY, boundsWidth, boundsHeight, meta = {}) {
+  chooseFrightSubstate(cursorX, cursorY, boundsWidth, boundsHeight, meta = {}, context = {}) {
     const t = this.temperament;
     const hasCursor = cursorX > -5000 && cursorY > -5000;
     const awayAngle = hasCursor
@@ -704,9 +774,12 @@ class Spider {
       : normalizeAngle(this.heading + Math.PI);
 
     const approachingBoost = meta.approachingThreat ? 0.55 : 0;
+    const insideWeb = this.isInsideAnyWeb(context);
 
     const wFlee = 0.75 + t.fearfulness * 1.15 + t.activity * 0.4 + approachingBoost;
-    const wFreeze = 0.45 + t.caution * 0.85 + t.patience * 0.65 - approachingBoost * 0.25;
+    const wFreeze = insideWeb
+      ? (0.45 + t.caution * 0.85 + t.patience * 0.65 - approachingBoost * 0.25)
+      : 0;
     const wHome = 0.4 + t.caution * 1.05 + (this.state === 'home' ? 0.5 : 0);
     const wHide = 0.25 + t.fearfulness * 0.95 + (1 - t.caution) * 0.55 + approachingBoost * 0.3;
     const wProbe = 0.3 + t.curiosity * 1.25 + (1 - t.fearfulness) * 0.35 - approachingBoost * 0.2;
@@ -717,6 +790,7 @@ class Spider {
     this.stillCursorTimer = 0;
     this.probeReady = false;
     this.scareRecoverTimer = 0;
+    this.calmReturnBlend = 0;
     this.inspectingOldWeb = false;
     this.tangledTargetFirefly = null;
     this.releaseAnimTimer = 0;
@@ -737,7 +811,7 @@ class Spider {
     }
     roll -= wFlee;
 
-    if (roll < wFreeze) {
+    if (insideWeb && roll < wFreeze) {
       this.frightSubstate = 'freeze_brace';
       this.bracePivotX = this.x;
       this.bracePivotY = this.y;
@@ -987,7 +1061,8 @@ class Spider {
 
   updateColorTransition(dt, boundsWidth, boundsHeight) {
     const target = this.computeTargetPalette(boundsWidth, boundsHeight);
-    const blend = Math.min(1, dt * target.rate);
+    const calmFactor = 1 - this.calmReturnBlend * 0.65;
+    const blend = Math.min(1, dt * target.rate * calmFactor);
     const cs = this.colorState;
 
     cs.bodyH = lerpHue(cs.bodyH, target.bodyH, blend);
@@ -1025,29 +1100,53 @@ class Spider {
     const segments = [];
     const cosA = Math.cos(rotation);
     const sinA = Math.sin(rotation);
+    const jx = () => randomBetween(-5.5, 5.5);
+    const jy = () => randomBetween(-5.5, 5.5);
 
     const addLine = (x1, y1, x2, y2, appearAt, alpha = 0.42, width = 0.9) => {
-      const p1 = this.rotPoint(ox, oy, x1, y1, cosA, sinA, scale);
-      const p2 = this.rotPoint(ox, oy, x2, y2, cosA, sinA, scale);
-      segments.push({ type: 'line', x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, appearAt, alpha, width });
+      const p1 = this.rotPoint(ox, oy, x1 + jx() * 0.45, y1 + jy() * 0.45, cosA, sinA, scale);
+      const p2 = this.rotPoint(ox, oy, x2 + jx() * 0.45, y2 + jy() * 0.45, cosA, sinA, scale);
+      segments.push({
+        type: 'line',
+        x1: p1.x,
+        y1: p1.y,
+        x2: p2.x,
+        y2: p2.y,
+        appearAt: clamp(appearAt + randomBetween(-0.025, 0.025), 0, 0.92),
+        alpha: clamp(alpha * randomBetween(0.86, 1.15), 0.14, 0.58),
+        width: clamp(width * randomBetween(0.88, 1.15), 0.55, 1.05),
+        swayPhase: randomBetween(0, Math.PI * 2),
+        swayFreq: randomBetween(0.95, 1.95),
+        swayAmp: randomBetween(0.45, 1.25)
+      });
     };
 
     const addCurve = (x1, y1, cx, cy, x2, y2, appearAt, alpha = 0.36, width = 0.85) => {
-      const p1 = this.rotPoint(ox, oy, x1, y1, cosA, sinA, scale);
-      const c = this.rotPoint(ox, oy, cx, cy, cosA, sinA, scale);
-      const p2 = this.rotPoint(ox, oy, x2, y2, cosA, sinA, scale);
+      const p1 = this.rotPoint(ox, oy, x1 + jx() * 0.4, y1 + jy() * 0.4, cosA, sinA, scale);
+      const c = this.rotPoint(ox, oy, cx + jx(), cy + jy(), cosA, sinA, scale);
+      const p2 = this.rotPoint(ox, oy, x2 + jx() * 0.4, y2 + jy() * 0.4, cosA, sinA, scale);
       segments.push({
         type: 'curve',
-        x1: p1.x, y1: p1.y, cx: c.x, cy: c.y, x2: p2.x, y2: p2.y,
-        appearAt, alpha, width
+        x1: p1.x,
+        y1: p1.y,
+        cx: c.x,
+        cy: c.y,
+        x2: p2.x,
+        y2: p2.y,
+        appearAt: clamp(appearAt + randomBetween(-0.025, 0.025), 0, 0.92),
+        alpha: clamp(alpha * randomBetween(0.86, 1.15), 0.14, 0.58),
+        width: clamp(width * randomBetween(0.88, 1.15), 0.55, 1.05),
+        swayPhase: randomBetween(0, Math.PI * 2),
+        swayFreq: randomBetween(0.95, 1.95),
+        swayAmp: randomBetween(0.5, 1.35)
       });
     };
 
     if (style === 'corner_fan') {
-      const anchorA = { x: -78, y: -38 };
-      const anchorB = { x: 84, y: -22 };
-      const anchorC = { x: -12, y: 76 };
-      const hub = { x: -6, y: -4 };
+      const anchorA = { x: -78 + jx(), y: -38 + jy() };
+      const anchorB = { x: 84 + jx(), y: -22 + jy() };
+      const anchorC = { x: -12 + jx(), y: 76 + jy() };
+      const hub = { x: -6 + jx() * 0.6, y: -4 + jy() * 0.6 };
 
       addLine(anchorA.x, anchorA.y, anchorB.x, anchorB.y, 0.05, 0.46, 0.95);
       addLine(anchorB.x, anchorB.y, anchorC.x, anchorC.y, 0.12, 0.44, 0.95);
@@ -1071,35 +1170,45 @@ class Spider {
         addCurve(pABx, pABy, (pABx + pACx) * 0.5 - 6, (pABy + pACy) * 0.5 + 9, pACx, pACy, 0.35 + t * 0.35, 0.32, 0.8);
         addCurve(pABx, pABy, (pABx + pBCx) * 0.5 + 5, (pABy + pBCy) * 0.5 + 10, pBCx, pBCy, 0.4 + t * 0.35, 0.3, 0.8);
 
-        if (i === 2 || i === 4) {
-          addLine(pBCx, pBCy, pBCx + 4, pBCy + randomBetween(14, 26), 0.65 + t * 0.2, 0.26, 0.7);
+        if (i === 2 || i === 4 || i === 5) {
+          addLine(pBCx, pBCy, pBCx + randomBetween(-5, 5), pBCy + randomBetween(14, 28), 0.65 + t * 0.2, 0.26, 0.7);
         }
       }
     } else if (style === 'stretched_hammock') {
-      const leftTip = { x: -96, y: -18 };
-      const rightTip = { x: 98, y: 12 };
-      const spineSteps = 7;
+      const leftTip = { x: -98 + jx(), y: -18 + jy() };
+      const rightTip = { x: 98 + jx(), y: 12 + jy() };
+      const spineSteps = 8;
+      const topPts = [];
+      const botPts = [];
 
-      addCurve(leftTip.x, leftTip.y, 0, -28, rightTip.x, rightTip.y, 0.05, 0.48, 0.95);
-      addCurve(leftTip.x, leftTip.y, -10, 26, rightTip.x, rightTip.y, 0.14, 0.4, 0.85);
+      addCurve(leftTip.x, leftTip.y, randomBetween(-8, 8), -29 + jy(), rightTip.x, rightTip.y, 0.05, 0.48, 0.95);
+      addCurve(leftTip.x, leftTip.y, -10 + jx(), 28 + jy(), rightTip.x, rightTip.y, 0.14, 0.42, 0.85);
+      addCurve(leftTip.x, leftTip.y, 6 + jx(), 4 + jy(), rightTip.x, rightTip.y, 0.2, 0.34, 0.78);
 
       for (let i = 0; i <= spineSteps; i += 1) {
         const t = i / spineSteps;
         const x = leftTip.x + (rightTip.x - leftTip.x) * t;
-        const topY = -18 + Math.sin(t * Math.PI) * -14 + 30 * t;
-        const botY = topY + randomBetween(18, 36) * Math.sin(Math.max(0.25, t * Math.PI));
+        const topY = -18 + Math.sin(t * Math.PI) * -14 + 30 * t + randomBetween(-3, 3);
+        const botY = topY + randomBetween(20, 38) * Math.sin(Math.max(0.28, t * Math.PI));
+        topPts.push({ x, y: topY });
+        botPts.push({ x: x + randomBetween(-7, 7), y: botY });
 
-        addLine(x, topY, x + randomBetween(-8, 8), botY, 0.22 + t * 0.45, 0.32, 0.8);
+        addLine(x, topY, botPts[i].x, botPts[i].y, 0.22 + t * 0.42, 0.34, 0.8);
 
         if (i < spineSteps) {
           const nextT = (i + 1) / spineSteps;
           const nx = leftTip.x + (rightTip.x - leftTip.x) * nextT;
           const nTopY = -18 + Math.sin(nextT * Math.PI) * -14 + 30 * nextT;
-          addCurve(x, (topY + botY) * 0.5, (x + nx) * 0.5, (topY + botY) * 0.5 + 8, nx, nTopY + 12, 0.4 + t * 0.4, 0.28, 0.75);
+          const nBotY = nTopY + randomBetween(20, 36) * Math.sin(Math.max(0.28, nextT * Math.PI));
+          addCurve(x, (topY + botPts[i].y) * 0.5, (x + nx) * 0.5, (topY + botPts[i].y) * 0.5 + 8, nx, nTopY + 12, 0.36 + t * 0.4, 0.3, 0.75);
+          addLine(x, botPts[i].y, nx, nBotY, 0.42 + t * 0.38, 0.28, 0.72);
+          if (i % 2 === 0) {
+            addLine(x, topY, nx, nBotY, 0.48 + t * 0.35, 0.24, 0.68);
+          }
         }
 
         if (i % 2 === 1) {
-          addLine(x, botY, x - 3, botY + randomBetween(10, 24), 0.65 + t * 0.25, 0.24, 0.7);
+          addLine(botPts[i].x, botPts[i].y, botPts[i].x + randomBetween(-5, 5), botPts[i].y + randomBetween(12, 26), 0.65 + t * 0.25, 0.25, 0.7);
         }
       }
     } else if (style === 'chaotic_bramble') {
@@ -1143,24 +1252,28 @@ class Spider {
     } else if (style === 'drifting_cobweb') {
       const offX = randomBetween(-14, 14);
       const offY = randomBetween(-10, 12);
-      const strands = 7;
+      const strands = 9;
+      const ring1Pts = [];
+      const ring2Pts = [];
 
       for (let s = 0; s < strands; s += 1) {
         const baseAng = (Math.PI * 2 * s) / strands + randomBetween(-0.22, 0.22);
-        const r1 = randomBetween(18, 36);
-        const r2 = randomBetween(48, 86);
+        const r1 = randomBetween(18, 38);
+        const r2 = randomBetween(50, 88);
 
         const p1x = offX + Math.cos(baseAng) * r1;
         const p1y = offY + Math.sin(baseAng) * r1;
-        const p2x = offX + Math.cos(baseAng + 0.25) * r2;
-        const p2y = offY + Math.sin(baseAng + 0.25) * r2;
+        const p2x = offX + Math.cos(baseAng + 0.24) * r2;
+        const p2y = offY + Math.sin(baseAng + 0.24) * r2;
+        ring1Pts.push({ x: p1x, y: p1y });
+        ring2Pts.push({ x: p2x, y: p2y });
 
         addCurve(
           offX, offY,
           (offX + p1x) * 0.5 + randomBetween(-8, 8),
           (offY + p1y) * 0.5 + randomBetween(4, 12),
           p1x, p1y,
-          0.05 + (s / strands) * 0.35,
+          0.05 + (s / strands) * 0.3,
           0.38,
           0.82
         );
@@ -1170,8 +1283,8 @@ class Spider {
           (p1x + p2x) * 0.5 + randomBetween(-10, 10),
           (p1y + p2y) * 0.5 + randomBetween(8, 18),
           p2x, p2y,
-          0.32 + (s / strands) * 0.45,
-          0.32,
+          0.3 + (s / strands) * 0.4,
+          0.34,
           0.78
         );
 
@@ -1181,10 +1294,80 @@ class Spider {
             p2x, p2y,
             p2x + randomBetween(-6, 6), p2y + hang * 0.5,
             p2x + randomBetween(-4, 4), p2y + hang,
-            0.62 + (s / strands) * 0.3,
-            0.24,
+            0.6 + (s / strands) * 0.28,
+            0.25,
             0.72
           );
+        }
+      }
+
+      for (let s = 0; s < strands; s += 1) {
+        const n = (s + 1) % strands;
+        addCurve(
+          ring1Pts[s].x, ring1Pts[s].y,
+          (ring1Pts[s].x + ring1Pts[n].x) * 0.5 + randomBetween(-5, 5),
+          (ring1Pts[s].y + ring1Pts[n].y) * 0.5 + 5,
+          ring1Pts[n].x, ring1Pts[n].y,
+          0.42 + (s / strands) * 0.25,
+          0.28,
+          0.72
+        );
+        if (s % 2 === 0) {
+          addCurve(
+            ring2Pts[s].x, ring2Pts[s].y,
+            (ring2Pts[s].x + ring2Pts[n].x) * 0.5 + randomBetween(-7, 7),
+            (ring2Pts[s].y + ring2Pts[n].y) * 0.5 + 8,
+            ring2Pts[n].x, ring2Pts[n].y,
+            0.62 + (s / strands) * 0.25,
+            0.25,
+            0.7
+          );
+        }
+      }
+    } else if (style === 'sail_snare') {
+      const apex = { x: -86 + jx(), y: -42 + jy() };
+      const topEdge = { x: 88 + jx(), y: -16 + jy() };
+      const botEdge = { x: 64 + jx(), y: 66 + jy() };
+      const ribs = 6;
+
+      addLine(apex.x, apex.y, topEdge.x, topEdge.y, 0.05, 0.45, 0.9);
+      addLine(apex.x, apex.y, botEdge.x, botEdge.y, 0.12, 0.45, 0.9);
+      addCurve(topEdge.x, topEdge.y, (topEdge.x + botEdge.x) * 0.5 + 14, (topEdge.y + botEdge.y) * 0.5, botEdge.x, botEdge.y, 0.2, 0.42, 0.88);
+
+      const ribPoints = [];
+      for (let i = 1; i <= ribs; i += 1) {
+        const f = i / (ribs + 1);
+        const tx = apex.x + (topEdge.x - apex.x) * f;
+        const ty = apex.y + (topEdge.y - apex.y) * f;
+        const bx = apex.x + (botEdge.x - apex.x) * f;
+        const by = apex.y + (botEdge.y - apex.y) * f;
+        ribPoints.push({ tx, ty, bx, by });
+        addCurve(tx, ty, (tx + bx) * 0.5 + randomBetween(-4, 5), (ty + by) * 0.5 + 6, bx, by, 0.25 + f * 0.45, 0.34, 0.78);
+      }
+
+      for (let i = 0; i < ribPoints.length - 1; i += 1) {
+        const a = ribPoints[i];
+        const b = ribPoints[i + 1];
+        addLine((a.tx + a.bx) * 0.5, (a.ty + a.by) * 0.5, (b.tx + b.bx) * 0.5, (b.ty + b.by) * 0.5, 0.55 + i * 0.06, 0.28, 0.72);
+      }
+    } else if (style === 'cross_hammock') {
+      const pts = [
+        { x: -82 + jx(), y: -44 + jy() },
+        { x: 12 + jx(), y: -56 + jy() },
+        { x: 86 + jx(), y: -24 + jy() },
+        { x: 74 + jx(), y: 52 + jy() },
+        { x: -16 + jx(), y: 64 + jy() },
+        { x: -86 + jx(), y: 32 + jy() }
+      ];
+
+      for (let i = 0; i < pts.length; i += 1) {
+        const p1 = pts[i];
+        const p2 = pts[(i + 1) % pts.length];
+        addCurve(p1.x, p1.y, (p1.x + p2.x) * 0.5 + jx() * 0.5, (p1.y + p2.y) * 0.5 + 6, p2.x, p2.y, 0.06 + i * 0.08, 0.42, 0.85);
+        const opp = pts[(i + 3) % pts.length];
+        addLine(p1.x, p1.y, opp.x, opp.y, 0.42 + i * 0.07, 0.28, 0.74);
+        if (i % 2 === 0) {
+          addLine(p1.x, p1.y, p1.x + randomBetween(-4, 4), p1.y + randomBetween(14, 28), 0.72 + i * 0.05, 0.24, 0.68);
         }
       }
     } else {
@@ -1264,10 +1447,14 @@ class Spider {
     this.customWeb.waypointIndex = 0;
   }
 
-  enterState(nextState, boundsWidth, boundsHeight, meta = {}) {
+  enterState(nextState, boundsWidth, boundsHeight, meta = {}, context = {}) {
     const t = this.temperament;
     const p = this.preferences;
     const rhythm = this.getRhythmFactor();
+
+    if (this.state === 'scared' && nextState !== 'scared') {
+      this.calmReturnBlend = 1.0;
+    }
 
     if (nextState !== 'scared') {
       this.previousState = nextState;
@@ -1358,29 +1545,47 @@ class Spider {
       }
       this.autonomyMode = null;
       this.homeStreak = 0;
-      this.chooseFrightSubstate(meta.threatX ?? -9999, meta.threatY ?? -9999, boundsWidth, boundsHeight, meta);
+      this.chooseFrightSubstate(meta.threatX ?? -9999, meta.threatY ?? -9999, boundsWidth, boundsHeight, meta, context);
     }
   }
 
-  moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 6.8, allowEdge = false) {
+  moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 6.8, allowEdge = false, acidSpider = null) {
     const minX = allowEdge ? 10 : this.margin;
     const minY = allowEdge ? 10 : this.margin;
     const maxX = allowEdge ? Math.max(24, boundsWidth - 10) : Math.max(this.margin + 10, boundsWidth - this.margin);
     const maxY = allowEdge ? Math.max(24, boundsHeight - 10) : heightSafe(boundsHeight, this.margin);
 
-    const dx = destX - this.x;
-    const dy = destY - this.y;
+    let aimX = destX;
+    let aimY = destY;
+    if (acidSpider && this.state !== 'scared' && typeof acidSpider.x === 'number' && typeof acidSpider.y === 'number') {
+      const toDestX = destX - this.x;
+      const toDestY = destY - this.y;
+      const distDest = Math.hypot(toDestX, toDestY);
+      const distHunter = Math.hypot(destX - acidSpider.x, destY - acidSpider.y);
+      if (distHunter < this.hunterClearanceRadius && distDest > 2) {
+        const awayX = destX - acidSpider.x;
+        const awayY = destY - acidSpider.y;
+        const awayLen = Math.hypot(awayX, awayY) || 1;
+        aimX = acidSpider.x + (awayX / awayLen) * (this.hunterClearanceRadius + 10);
+        aimY = acidSpider.y + (awayY / awayLen) * (this.hunterClearanceRadius + 10);
+      }
+    }
+
+    const dx = aimX - this.x;
+    const dy = aimY - this.y;
     const dist = Math.hypot(dx, dy);
     const prevHeading = this.heading;
+    const effectiveTurnSpeed = turnSpeed * (1 - this.calmReturnBlend * 0.45);
 
     if (dist > 1.5) {
       const desiredHeading = Math.atan2(dy, dx);
       const diff = normalizeAngle(desiredHeading - this.heading);
-      this.heading = normalizeAngle(this.heading + diff * Math.min(1, turnSpeed * dt));
+      this.heading = normalizeAngle(this.heading + diff * Math.min(1, effectiveTurnSpeed * dt));
 
       const step = Math.min(dist, speed * dt);
       this.x = clamp(this.x + (dx / dist) * step, minX, maxX);
       this.y = clamp(this.y + (dy / dist) * step, minY, maxY);
+      this.keepClearOfAcidSpider(acidSpider, boundsWidth, boundsHeight, minX, maxX, minY, maxY);
     }
 
     const deltaAngle = Math.abs(normalizeAngle(this.heading - prevHeading));
@@ -1423,7 +1628,6 @@ class Spider {
         leg.arcSide = cfg.side * 5;
         airborneCount += 1;
       } else if (consumingFrontLegs && i < 2 && !leg.stepping) {
-        // Плавное, медленное перебирание передними лапками у челюстей при «выпивании» светлячка
         leg.stepping = true;
         leg.stepProgress = 0;
         leg.startX = leg.footX;
@@ -1509,6 +1713,7 @@ class Spider {
       return;
     }
     const fallback = this.previousState === 'scared' ? 'home' : this.previousState;
+    this.calmReturnBlend = 1.0;
     this.enterState(fallback, boundsWidth, boundsHeight);
     if (this.state === 'home' && t.caution > 0.65) {
       this.autonomyMode = 'inspect_home_web';
@@ -1550,6 +1755,7 @@ class Spider {
     if (this.frightSubstate === 'retreat_home') {
       const distHome = this.moveToward(this.homeX, this.homeY, 155 + t.caution * 45, dt, boundsWidth, boundsHeight, 10.5);
       if (distHome <= 10 && this.stateTimer <= 0) {
+        this.calmReturnBlend = 1.0;
         this.enterState('home', boundsWidth, boundsHeight, { mode: 'rest' });
       }
       return;
@@ -1559,6 +1765,7 @@ class Spider {
       const distEdge = this.moveToward(this.targetX, this.targetY, 195 + t.fearfulness * 65, dt, boundsWidth, boundsHeight, 12, true);
       if (distEdge <= 8 && this.stateTimer <= 0) {
         this.scareRecoverTimer = 0.4 + t.caution * 0.35;
+        this.calmReturnBlend = 1.0;
         this.enterState('return_home', boundsWidth, boundsHeight);
       }
       return;
@@ -1574,6 +1781,7 @@ class Spider {
         const approachSpeed = (34 + t.curiosity * 34) * (1.05 - t.caution * 0.35);
         const distNow = this.moveToward(cursorX, cursorY, approachSpeed, dt, boundsWidth, boundsHeight, 5.5);
         if (distNow <= 42 + t.caution * 34) {
+          this.calmReturnBlend = 1.0;
           this.enterState('home', boundsWidth, boundsHeight, { mode: 'rest' });
         }
         return;
@@ -1601,16 +1809,17 @@ class Spider {
     }
   }
 
-  updateHomeState(dt, boundsWidth, boundsHeight) {
+  updateHomeState(dt, boundsWidth, boundsHeight, acidSpider = null) {
     const t = this.temperament;
     const rhythm = this.getRhythmFactor();
+    const calmSpeedScale = 1 - this.calmReturnBlend * 0.45;
     this.stateTimer -= dt;
 
     if (this.autonomyMode === 'inspect_home_web') {
       const wp = this.inspectWaypoints[this.inspectIndex];
       if (wp) {
-        const inspectSpeed = (24 + t.activity * 14 - t.caution * 5) * (1 + rhythm * 0.1);
-        const dist = this.moveToward(wp.x, wp.y, inspectSpeed, dt, boundsWidth, boundsHeight, 5.2);
+        const inspectSpeed = (24 + t.activity * 14 - t.caution * 5) * (1 + rhythm * 0.1) * calmSpeedScale;
+        const dist = this.moveToward(wp.x, wp.y, inspectSpeed, dt, boundsWidth, boundsHeight, 5.2, false, acidSpider);
         if (dist <= 6 && this.inspectIndex < this.inspectWaypoints.length - 1) {
           this.inspectIndex += 1;
         }
@@ -1637,7 +1846,7 @@ class Spider {
     const orbitAngle = this.time * (0.45 + t.activity * 0.25);
     const desiredX = this.homeX + Math.cos(orbitAngle) * Math.max(2, orbitRadius);
     const desiredY = this.homeY + Math.sin(orbitAngle) * Math.max(2, orbitRadius);
-    this.moveToward(desiredX, desiredY, 22 + t.activity * 10, dt, boundsWidth, boundsHeight, 5.0);
+    this.moveToward(desiredX, desiredY, (22 + t.activity * 10) * calmSpeedScale, dt, boundsWidth, boundsHeight, 5.0, false, acidSpider);
 
     if (this.stateTimer <= 0) {
       this.recordActionOutcome('rest', true, boundsWidth, boundsHeight);
@@ -1645,14 +1854,15 @@ class Spider {
     }
   }
 
-  updateExploreState(dt, boundsWidth, boundsHeight) {
+  updateExploreState(dt, boundsWidth, boundsHeight, acidSpider = null) {
     const t = this.temperament;
     const rhythm = this.getRhythmFactor();
+    const calmSpeedScale = 1 - this.calmReturnBlend * 0.42;
     this.stateTimer -= dt;
 
     if (this.autonomyMode === 'prowl_home') {
-      const prowlSpeed = (46 + t.activity * 22) * (1.05 - t.caution * 0.16) * (1 + rhythm * 0.12);
-      const dist = this.moveToward(this.targetX, this.targetY, prowlSpeed, dt, boundsWidth, boundsHeight, 6.2);
+      const prowlSpeed = (46 + t.activity * 22) * (1.05 - t.caution * 0.16) * (1 + rhythm * 0.12) * calmSpeedScale;
+      const dist = this.moveToward(this.targetX, this.targetY, prowlSpeed, dt, boundsWidth, boundsHeight, 6.2, false, acidSpider);
       if (dist <= 6) {
         if (this.inspectingOldWeb) {
           this.inspectingOldWeb = false;
@@ -1699,8 +1909,8 @@ class Spider {
       return;
     }
 
-    const roamSpeed = (64 + t.activity * 30) * (1.06 - t.caution * 0.14) * (1 + rhythm * 0.14);
-    const dist = this.moveToward(this.targetX, this.targetY, roamSpeed, dt, boundsWidth, boundsHeight, 7.2);
+    const roamSpeed = (64 + t.activity * 30) * (1.06 - t.caution * 0.14) * (1 + rhythm * 0.14) * calmSpeedScale;
+    const dist = this.moveToward(this.targetX, this.targetY, roamSpeed, dt, boundsWidth, boundsHeight, 7.2, false, acidSpider);
 
     if (dist <= 6) {
       if (this.weaveAfterTravel && this.roamIndex >= this.roamWaypoints.length - 1) {
@@ -1728,8 +1938,13 @@ class Spider {
 
   update(dt, cursorX, cursorY, boundsWidth, boundsHeight, context = {}) {
     const t = this.temperament;
+    const acidSpider = context.acidSpider || null;
     const oldX = this.x;
     const oldY = this.y;
+
+    if (this.state !== 'scared' && this.calmReturnBlend > 0) {
+      this.calmReturnBlend = Math.max(0, this.calmReturnBlend - dt * 1.15);
+    }
 
     this.preferences.activityRhythm.phase = normalizeAngle(
       this.preferences.activityRhythm.phase + dt * this.preferences.activityRhythm.speed
@@ -1771,11 +1986,17 @@ class Spider {
       this.cursorSpeed > 310 * (1.2 - t.fearfulness * 0.5);
 
     if (this.state !== 'scared' && (distToCursor <= this.scareEnterRadius || fastCursorThreat || approachingThreat)) {
-      this.enterState('scared', boundsWidth, boundsHeight, {
-        threatX: cursorX,
-        threatY: cursorY,
-        approachingThreat
-      });
+      this.enterState(
+        'scared',
+        boundsWidth,
+        boundsHeight,
+        {
+          threatX: cursorX,
+          threatY: cursorY,
+          approachingThreat
+        },
+        context
+      );
     }
 
     if (this.state === 'home' && this.autonomyMode !== 'long_idle' && this.curiousCooldown <= 0 && t.curiosity >= 0.42) {
@@ -1794,7 +2015,7 @@ class Spider {
     } else {
       this.updateFireflyCommunication(dt, boundsWidth, boundsHeight, context);
 
-      const activitySpeedFactor = 0.82 + t.activity * 0.34 + rhythm * 0.08;
+      const activitySpeedFactor = (0.82 + t.activity * 0.34 + rhythm * 0.08) * (1 - this.calmReturnBlend * 0.25);
       const speedMultiplier =
         this.state === 'scared'
           ? 2.2 + t.fearfulness * 0.4
@@ -1808,9 +2029,9 @@ class Spider {
       if (this.state === 'scared') {
         this.updateScaredState(dt, hasCursor, cursorX, cursorY, distToCursor, boundsWidth, boundsHeight);
       } else if (this.state === 'home') {
-        this.updateHomeState(dt, boundsWidth, boundsHeight);
+        this.updateHomeState(dt, boundsWidth, boundsHeight, acidSpider);
       } else if (this.state === 'explore') {
-        this.updateExploreState(dt, boundsWidth, boundsHeight);
+        this.updateExploreState(dt, boundsWidth, boundsHeight, acidSpider);
       } else if (this.state === 'weave') {
         this.stateTimer -= dt;
         const weaveStep = (0.12 + t.activity * 0.06 + t.patience * 0.04) * (1 + rhythm * 0.1);
@@ -1818,7 +2039,7 @@ class Spider {
 
         const wp = this.customWeb.waypoints[this.customWeb.waypointIndex];
         if (wp) {
-          const dist = this.moveToward(wp.x, wp.y, 34 + t.activity * 12, dt, boundsWidth, boundsHeight, 6.8);
+          const dist = this.moveToward(wp.x, wp.y, 34 + t.activity * 12, dt, boundsWidth, boundsHeight, 6.8, false, acidSpider);
           if (dist <= 6 && this.customWeb.waypointIndex < this.customWeb.waypoints.length - 1) {
             this.customWeb.waypointIndex += 1;
           }
@@ -1833,8 +2054,8 @@ class Spider {
           }
         }
       } else if (this.state === 'return_home') {
-        const returnSpeed = (72 + t.activity * 24 + t.caution * 14) * (1 + rhythm * 0.1);
-        const dist = this.moveToward(this.homeX, this.homeY, returnSpeed, dt, boundsWidth, boundsHeight, 7.5);
+        const returnSpeed = (72 + t.activity * 24 + t.caution * 14) * (1 + rhythm * 0.1) * (1 - this.calmReturnBlend * 0.3);
+        const dist = this.moveToward(this.homeX, this.homeY, returnSpeed, dt, boundsWidth, boundsHeight, 7.5, false, acidSpider);
         if (dist <= 8) {
           const mode = Math.random() < 0.45 ? 'inspect_home_web' : 'rest';
           this.enterState('home', boundsWidth, boundsHeight, { mode });
@@ -1853,7 +2074,8 @@ class Spider {
   }
 
   drawCornerWeb(ctx) {
-    const { x: ox, y: oy, reach, raysCount, ringsCount, rayJitter, raySag } = this.cornerWeb;
+    const { x: ox, y: oy, reach, raysCount, ringsCount, rayJitter, raySag, rayMotion } = this.cornerWeb;
+    const waveTime = performance.now() * 0.001;
     const rayAngles = [];
 
     ctx.save();
@@ -1862,16 +2084,20 @@ class Spider {
     for (let i = 0; i < raysCount; i += 1) {
       const baseT = i / Math.max(1, raysCount - 1);
       const jitter = rayJitter[i % rayJitter.length] || 0;
-      const angle = clamp(baseT * (Math.PI * 0.5) + jitter, 0.02, Math.PI * 0.5 - 0.02);
+      const mot = rayMotion?.[i] || { phase: i * 0.8, freq: 1.0, amp: 0.65 };
+      const subtleAngleWave = Math.sin(waveTime * mot.freq + mot.phase) * 0.008;
+      const angle = clamp(baseT * (Math.PI * 0.5) + jitter + subtleAngleWave, 0.02, Math.PI * 0.5 - 0.02);
       const lenScale = i === 0 || i === raysCount - 1 ? 1.12 : 0.94 + ((i * 17) % 11) * 0.015;
       const len = reach * lenScale;
-      rayAngles.push({ angle, len });
+      rayAngles.push({ angle, len, mot });
 
       const ex = ox + Math.cos(angle) * len;
       const ey = oy + Math.sin(angle) * len;
       const sag = raySag[i % raySag.length] || 6;
-      const cx = (ox + ex) * 0.5 - Math.sin(angle) * (sag * 0.35);
-      const cy = (oy + ey) * 0.5 + sag;
+      const tremorX = Math.sin(waveTime * mot.freq + mot.phase) * mot.amp;
+      const tremorY = Math.cos(waveTime * (mot.freq * 0.85) + mot.phase) * mot.amp;
+      const cx = (ox + ex) * 0.5 - Math.sin(angle) * (sag * 0.35) + tremorX;
+      const cy = (oy + ey) * 0.5 + sag + tremorY;
 
       ctx.strokeStyle = 'rgba(235, 238, 246, 0.35)';
       ctx.lineWidth = 0.85;
@@ -1886,7 +2112,7 @@ class Spider {
         ctx.lineWidth = 0.72;
         ctx.beginPath();
         ctx.moveTo(ex * 0.55, ey * 0.55);
-        ctx.quadraticCurveTo(topAnchorX * 0.85, 6, topAnchorX, 0);
+        ctx.quadraticCurveTo(topAnchorX * 0.85 + tremorX * 0.5, 6 + tremorY * 0.5, topAnchorX, 0);
         ctx.stroke();
       }
       if (i === 4 || i === 6) {
@@ -1895,7 +2121,7 @@ class Spider {
         ctx.lineWidth = 0.72;
         ctx.beginPath();
         ctx.moveTo(ex * 0.55, ey * 0.55);
-        ctx.quadraticCurveTo(6, leftAnchorY * 0.85, 0, leftAnchorY);
+        ctx.quadraticCurveTo(6 + tremorX * 0.5, leftAnchorY * 0.85 + tremorY * 0.5, 0, leftAnchorY);
         ctx.stroke();
       }
     }
@@ -1908,8 +2134,8 @@ class Spider {
       for (let i = 0; i < rayAngles.length - 1; i += 1) {
         const r1 = rayAngles[i];
         const r2 = rayAngles[i + 1];
-        const wave1 = 1 + Math.sin(r * 1.9 + i * 1.3) * 0.05;
-        const wave2 = 1 + Math.sin(r * 1.9 + (i + 1) * 1.3) * 0.05;
+        const wave1 = 1 + Math.sin(r * 1.9 + i * 1.3 + waveTime * 0.85) * 0.035;
+        const wave2 = 1 + Math.sin(r * 1.9 + (i + 1) * 1.3 + waveTime * 0.85) * 0.035;
 
         const d1 = r1.len * ringFrac * wave1;
         const d2 = r2.len * ringFrac * wave2;
@@ -1922,9 +2148,10 @@ class Spider {
         const isBrokenHang = (r === 2 && i === 1) || (r === 3 && i === 4) || (r === 4 && i === 5);
         if (isBrokenHang) {
           const hangDrop = 16 + r * 5.5;
-          const endX = x1 + Math.sin(r1.angle) * 3.5;
+          const swayHang = Math.sin(waveTime * (1.0 + i * 0.15) + r) * 1.1;
+          const endX = x1 + Math.sin(r1.angle) * 3.5 + swayHang;
           const endY = y1 + hangDrop;
-          const ctrlX = x1 + Math.sin(r1.angle) * 2.0;
+          const ctrlX = x1 + Math.sin(r1.angle) * 2.0 + swayHang * 0.7;
           const ctrlY = y1 + hangDrop * 0.55;
 
           ctx.strokeStyle = 'rgba(235, 238, 246, 0.28)';
@@ -1938,8 +2165,10 @@ class Spider {
 
         const midA = (r1.angle + r2.angle) * 0.5;
         const midD = ((d1 + d2) * 0.5) * 1.03;
-        const cx = ox + Math.cos(midA) * midD;
-        const cy = oy + Math.sin(midA) * midD + 3.5 + r * 0.9;
+        const ringTremorX = Math.sin(waveTime * 0.95 + r + i) * 0.55;
+        const ringTremorY = Math.cos(waveTime * 0.8 + r + i) * 0.55;
+        const cx = ox + Math.cos(midA) * midD + ringTremorX;
+        const cy = oy + Math.sin(midA) * midD + 3.5 + r * 0.9 + ringTremorY;
 
         ctx.beginPath();
         ctx.moveTo(x1, y1);
@@ -1962,12 +2191,19 @@ class Spider {
     const w = this.customWeb;
     if (!w.active || w.progress <= 0) return;
 
+    const waveTime = performance.now() * 0.001;
     ctx.save();
     ctx.lineCap = 'round';
 
-    for (const seg of w.segments) {
+    for (let idx = 0; idx < w.segments.length; idx += 1) {
+      const seg = w.segments[idx];
       if (w.progress <= seg.appearAt) continue;
       const localT = clamp((w.progress - seg.appearAt) / 0.22, 0, 1);
+      const sPhase = seg.swayPhase ?? idx * 0.7;
+      const sFreq = seg.swayFreq ?? 1.25;
+      const sAmp = seg.swayAmp ?? 0.8;
+      const swayX = Math.sin(waveTime * sFreq + sPhase) * sAmp;
+      const swayY = Math.cos(waveTime * (sFreq * 0.82) + sPhase) * sAmp;
 
       ctx.strokeStyle = `rgba(235, 235, 245, ${seg.alpha * localT})`;
       ctx.lineWidth = seg.width;
@@ -1975,9 +2211,11 @@ class Spider {
       if (seg.type === 'line') {
         const ex = seg.x1 + (seg.x2 - seg.x1) * localT;
         const ey = seg.y1 + (seg.y2 - seg.y1) * localT;
+        const mx = (seg.x1 + ex) * 0.5 + swayX;
+        const my = (seg.y1 + ey) * 0.5 + swayY;
         ctx.beginPath();
         ctx.moveTo(seg.x1, seg.y1);
-        ctx.lineTo(ex, ey);
+        ctx.quadraticCurveTo(mx, my, ex, ey);
         ctx.stroke();
       } else if (seg.type === 'curve') {
         const steps = 12;
@@ -1986,8 +2224,9 @@ class Spider {
         for (let s = 0; s <= maxStep; s += 1) {
           const t = s / steps;
           const inv = 1 - t;
-          const px = inv * inv * seg.x1 + 2 * inv * t * seg.cx + t * t * seg.x2;
-          const py = inv * inv * seg.y1 + 2 * inv * t * seg.cy + t * t * seg.y2;
+          const bendWeight = 4 * t * inv;
+          const px = inv * inv * seg.x1 + 2 * inv * t * seg.cx + t * t * seg.x2 + swayX * bendWeight;
+          const py = inv * inv * seg.y1 + 2 * inv * t * seg.cy + t * t * seg.y2 + swayY * bendWeight;
           if (s === 0) {
             ctx.moveTo(px, py);
           } else {

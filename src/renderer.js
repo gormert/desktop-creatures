@@ -242,6 +242,7 @@ function loop(now) {
         c.update(dt, cursorX, cursorY, canvas.width, canvas.height, {
           damageMarks,
           gentleSpider: activeGentleSpider,
+          acidSpider: activeAcidSpider,
           fireflies: activeFireflies,
           moths: activeMoths,
           createdWebs
