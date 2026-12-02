@@ -48,6 +48,7 @@ let desiredMothCount = 1;
 let activeCreatures = [];
 const damageMarks = [];
 
+let wasAcidSpiderChecked = chkAcidSpider.checked;
 let openMenu = null;
 let isPanelCollapsed = false;
 let isPaused = false;
@@ -63,6 +64,44 @@ function syncSteppers() {
   mothCountLabel.textContent = String(desiredMothCount);
   btnMothMinus.disabled = desiredMothCount <= 1;
   btnMothPlus.disabled = desiredMothCount >= MAX_MOTHS;
+}
+
+function collectCreatedWebs(activeGentleSpider, activeAcidSpider) {
+  const createdWebs = [];
+
+  if (activeAcidSpider && Array.isArray(activeAcidSpider.webs)) {
+    for (const w of activeAcidSpider.webs) {
+      if (w && w.progress > 0.35 && typeof w.centerX === 'number' && typeof w.centerY === 'number') {
+        createdWebs.push({
+          x: w.centerX,
+          y: w.centerY,
+          radius: w.radius ?? 98,
+          isHomeCornerWeb: false,
+          owner: 'realistic_spider'
+        });
+      }
+    }
+  }
+
+  // Домашняя паутина Домовика (cornerWeb) для моли закрыта; учитываем только созданные сети Домовика при наличии
+  if (activeGentleSpider && Array.isArray(activeGentleSpider.createdWebs)) {
+    for (const gw of activeGentleSpider.createdWebs) {
+      if (!gw || gw === activeGentleSpider.cornerWeb || gw.isHomeCornerWeb) continue;
+      const wx = gw.x ?? gw.centerX;
+      const wy = gw.y ?? gw.centerY;
+      if (typeof wx === 'number' && typeof wy === 'number') {
+        createdWebs.push({
+          x: wx,
+          y: wy,
+          radius: gw.radius ?? gw.reach ?? 90,
+          isHomeCornerWeb: false,
+          owner: 'gentle_spider'
+        });
+      }
+    }
+  }
+
+  return createdWebs;
 }
 
 function rebuildActiveCreatures() {
@@ -82,6 +121,13 @@ function rebuildActiveCreatures() {
   activeCreatures = list;
   syncSteppers();
   resizeCanvas();
+
+  if (chkAcidSpider.checked && !wasAcidSpiderChecked && typeof acidSpider.respawnForSession === 'function') {
+    acidSpider.respawnForSession(canvas.width, canvas.height, {
+      gentleSpider: chkGentleSpider.checked ? gentleSpider : null
+    });
+  }
+  wasAcidSpiderChecked = chkAcidSpider.checked;
 }
 
 function syncUI() {
@@ -185,13 +231,20 @@ function loop(now) {
       const activeFireflies = chkFirefly.checked
         ? firefliesPool.slice(0, desiredFireflyCount)
         : [];
+      const activeMoths = chkMoth.checked
+        ? mothsPool.slice(0, desiredMothCount)
+        : [];
       const activeGentleSpider = chkGentleSpider.checked ? gentleSpider : null;
+      const activeAcidSpider = chkAcidSpider.checked ? acidSpider : null;
+      const createdWebs = collectCreatedWebs(activeGentleSpider, activeAcidSpider);
 
       for (const c of activeCreatures) {
         c.update(dt, cursorX, cursorY, canvas.width, canvas.height, {
           damageMarks,
           gentleSpider: activeGentleSpider,
-          fireflies: activeFireflies
+          fireflies: activeFireflies,
+          moths: activeMoths,
+          createdWebs
         });
       }
     }
@@ -230,11 +283,11 @@ canvas.addEventListener('click', () => {
   for (const c of activeCreatures) {
     if (typeof c.isPointNear === 'function' && c.isPointNear(cursorX, cursorY)) {
       if (c.id === 'moth' && chkAcidSpider.checked && typeof acidSpider.attackMoth === 'function') {
-        acidSpider.attackMoth(c);
+        acidSpider.attackMoth(c, true);
         break;
       } else if (typeof c.toggleClicked === 'function') {
         c.toggleClicked();
-        if (c.id === 'spider') {
+        if (c.id === 'spider' || c.id === 'realistic_spider') {
           break;
         }
       }
@@ -320,6 +373,12 @@ btnClearWeb.addEventListener('click', () => {
       c.clearWebs();
     }
   }
+  acidSpider.cursorReaction = 'threat';
+  acidSpider.cursorReactionTimer = 0;
+  acidSpider.provocationSurgeTimer = 0;
+  acidSpider.irritationPulse = 0;
+  acidSpider.threatDisplayTimer = 0;
+
   for (const f of firefliesPool) {
     f.isTangled = false;
     f.tangledAge = 0;

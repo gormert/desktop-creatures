@@ -9,13 +9,35 @@ function randomBetween(min, max) {
 let nextMothUid = 1;
 
 class Moth {
-  constructor(boundsWidth = 1280, boundsHeight = 720) {
+  constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
     this.id = 'moth';
-    this.uid = nextMothUid++;
-    this.margin = 65;
-    this.hitRadius = 24;
+    this.uid = options.uid ?? nextMothUid++;
+    this.margin = options.margin ?? 65;
+    this.hitRadius = options.hitRadius ?? 24;
     this.fearRadius = 95;
     this.reset(boundsWidth, boundsHeight, true);
+  }
+
+  buildCocoonPattern() {
+    const strandCount = 4 + Math.floor(Math.random() * 4);
+    const tilt = randomBetween(-0.42, 0.42);
+    const bulge = randomBetween(0.88, 1.18);
+    const phase = randomBetween(0, Math.PI * 2);
+    const freq = randomBetween(1.4, 2.5);
+    const strands = Array.from({ length: strandCount }, (_, idx) => {
+      const ratio = strandCount > 1 ? -0.75 + (idx / (strandCount - 1)) * 1.5 : 0;
+      return {
+        offsetRatio: clamp(ratio + randomBetween(-0.09, 0.09), -0.85, 0.85),
+        phase: randomBetween(0, Math.PI * 2),
+        freq: randomBetween(1.3, 2.4),
+        amp: randomBetween(1.1, 2.1),
+        sag: randomBetween(0.6, 2.8),
+        alpha: randomBetween(0.36, 0.66),
+        width: randomBetween(0.65, 1.0)
+      };
+    });
+
+    return { phase, freq, tilt, bulge, strands };
   }
 
   reset(boundsWidth, boundsHeight, randomPos = true) {
@@ -33,14 +55,35 @@ class Moth {
     this.wingFold = 0;
     this.colorPhase = randomBetween(0, Math.PI * 2);
 
+    this.maxHoles = Math.floor(randomBetween(6, 10));
+    this.holesMade = 0;
+    this.willChewOnLanding = true;
+    this.chewCooldown = 0;
+
+    this.tangledInWeb = null;
+    this.tangleTimer = 0;
+    this.tangleAnchorX = null;
+    this.tangleAnchorY = null;
+
     this.fearTimer = 0;
     this.damageTimer = randomBetween(4.2, 7.0);
     this.pauseTimer = 0;
+
+    const pattern = this.buildCocoonPattern();
+    this.cocoonPhase = pattern.phase;
+    this.cocoonFreq = pattern.freq;
+    this.cocoonTilt = pattern.tilt;
+    this.cocoonBulge = pattern.bulge;
+    this.cocoonStrands = pattern.strands;
 
     // 'flutter' | 'piercing' | 'targeted' | 'cocooned' | 'eliminated'
     this.state = 'flutter';
     this.opacity = 1;
     this.cocoonProgress = 0;
+  }
+
+  canMakeHole() {
+    return this.holesMade < this.maxHoles;
   }
 
   resize(width, height) {
@@ -49,10 +92,12 @@ class Moth {
   }
 
   isPointNear(px, py) {
+    if (this.state === 'cocooned' || this.state === 'eliminated') return false;
     return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
   }
 
   toggleClicked() {
+    if (this.state === 'cocooned' || this.state === 'eliminated') return;
     this.angle += Math.PI * 0.5;
   }
 
@@ -68,6 +113,19 @@ class Moth {
     this.state = 'cocooned';
     this.cocoonProgress = 0;
     this.fearTimer = 0;
+    this.tangledInWeb = null;
+    this.tangleTimer = 0;
+    this.tangleAnchorX = null;
+    this.tangleAnchorY = null;
+    this.holesMade = 0;
+
+    const pattern = this.buildCocoonPattern();
+    this.cocoonPhase = pattern.phase;
+    this.cocoonFreq = pattern.freq;
+    this.cocoonTilt = pattern.tilt;
+    this.cocoonBulge = pattern.bulge;
+    this.cocoonStrands = pattern.strands;
+
     if (Array.isArray(damageMarks)) {
       this.clearOwnedMarks(damageMarks);
     }
@@ -76,7 +134,8 @@ class Moth {
   clearOwnedMarks(damageMarks) {
     if (!Array.isArray(damageMarks)) return;
     for (let i = damageMarks.length - 1; i >= 0; i -= 1) {
-      if (damageMarks[i].ownerId === this.uid) {
+      const m = damageMarks[i];
+      if (m && (m.mothUid === this.uid || m.ownerId === this.uid)) {
         damageMarks.splice(i, 1);
       }
     }
@@ -99,6 +158,7 @@ class Moth {
     }
 
     return {
+      mothUid: this.uid,
       ownerId: this.uid,
       x: this.x,
       y: this.y,
@@ -110,14 +170,48 @@ class Moth {
     };
   }
 
+  avoidGentleCornerWeb(gentleSpider, boundsWidth, boundsHeight, dt) {
+    const cw = gentleSpider?.cornerWeb;
+    if (!cw) return;
+
+    const ox = cw.x ?? 0;
+    const oy = cw.y ?? 0;
+    const safeRadius = (cw.reach ?? 215) + 24;
+    const dx = this.x - ox;
+    const dy = this.y - oy;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist < safeRadius) {
+      const nx = dist > 0.001 ? dx / dist : Math.cos(Math.PI * 0.25);
+      const ny = dist > 0.001 ? dy / dist : Math.sin(Math.PI * 0.25);
+      const awayAngle = Math.atan2(ny, nx);
+
+      this.angle = awayAngle + Math.sin(this.wingPhase * 0.4) * 0.2;
+      this.x = clamp(ox + nx * safeRadius, this.margin, Math.max(this.margin + 10, boundsWidth - this.margin));
+      this.y = clamp(oy + ny * safeRadius, this.margin, Math.max(this.margin + 10, boundsHeight - this.margin));
+      this.x += nx * Math.max(40, this.speed) * 0.35 * dt;
+      this.y += ny * Math.max(40, this.speed) * 0.35 * dt;
+    }
+  }
+
   update(dt, cursorX, cursorY, boundsWidth, boundsHeight, context = {}) {
+    const activeDamageMarks = Array.isArray(context.damageMarks) ? context.damageMarks : null;
+
     if (this.state === 'eliminated') {
+      if (activeDamageMarks) {
+        this.clearOwnedMarks(activeDamageMarks);
+      }
       this.reset(boundsWidth, boundsHeight, true);
       return;
     }
 
     this.colorPhase += dt * 1.6;
-    const activeDamageMarks = Array.isArray(context.damageMarks) ? context.damageMarks : null;
+    if (this.chewCooldown > 0) {
+      this.chewCooldown = Math.max(0, this.chewCooldown - dt);
+    }
+
+    const safeW = Math.max(this.margin + 10, boundsWidth - this.margin);
+    const safeH = Math.max(this.margin + 10, boundsHeight - this.margin);
 
     if (this.state === 'cocooned') {
       if (activeDamageMarks) {
@@ -125,7 +219,34 @@ class Moth {
       }
       this.wingFold = Math.min(1, this.wingFold + dt * 3.5);
       this.wingPhase += dt * 4;
+      this.cocoonPhase += dt * this.cocoonFreq;
       this.cocoonProgress = Math.min(1, this.cocoonProgress + dt * 1.4);
+      return;
+    }
+
+    if (this.tangledInWeb) {
+      this.tangleTimer = Math.max(0, this.tangleTimer - dt);
+      this.wingPhase += dt * 30;
+      this.wingFold = 0.22 + 0.16 * Math.sin(this.wingPhase);
+
+      if (this.tangleAnchorX === null || this.tangleAnchorY === null) {
+        this.tangleAnchorX = this.x;
+        this.tangleAnchorY = this.y;
+      }
+
+      const jitterX = Math.sin(this.wingPhase * 1.9) * 5.5;
+      const jitterY = Math.cos(this.wingPhase * 2.3) * 5.5;
+      this.x = clamp(this.tangleAnchorX + jitterX, this.margin, safeW);
+      this.y = clamp(this.tangleAnchorY + jitterY, this.margin, safeH);
+
+      if (this.tangleTimer <= 0 && this.state !== 'targeted') {
+        this.tangledInWeb = null;
+        this.tangleAnchorX = null;
+        this.tangleAnchorY = null;
+        this.state = 'flutter';
+        this.wingFold = 0;
+        this.damageTimer = randomBetween(4.5, 7.2);
+      }
       return;
     }
 
@@ -133,8 +254,10 @@ class Moth {
       this.wingFold = Math.min(1, this.wingFold + dt * 5.5);
       this.pauseTimer -= dt;
       if (this.pauseTimer <= 0) {
-        if (activeDamageMarks) {
+        if (this.willChewOnLanding && this.canMakeHole() && this.chewCooldown <= 0 && activeDamageMarks) {
           activeDamageMarks.push(this.createScreenMark());
+          this.holesMade += 1;
+          this.chewCooldown = randomBetween(0.9, 1.8);
         }
         this.state = 'flutter';
         this.wingFold = 0;
@@ -158,7 +281,8 @@ class Moth {
     }
 
     const isFeared = this.fearTimer > 0;
-    const targetSpeed = isFeared ? this.baseSpeed * 1.7 : this.baseSpeed;
+    const speedFactor = this.canMakeHole() ? 1.0 : 0.78;
+    const targetSpeed = (isFeared ? this.baseSpeed * 1.7 : this.baseSpeed) * speedFactor;
     this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 8);
 
     this.wingPhase += dt * (isFeared ? 31 : 20);
@@ -166,10 +290,14 @@ class Moth {
     if (this.state === 'flutter') {
       this.damageTimer -= dt * (isFeared ? 0.5 : 1.0);
       if (this.damageTimer <= 0) {
-        this.state = 'piercing';
-        this.fearTimer = 0;
-        this.pauseTimer = 1.0;
-        return;
+        if (this.canMakeHole() && Math.random() < 0.72) {
+          this.state = 'piercing';
+          this.fearTimer = 0;
+          this.willChewOnLanding = Math.random() < 0.55;
+          this.pauseTimer = 1.0;
+          return;
+        }
+        this.damageTimer = randomBetween(4.5, 7.2);
       }
     }
 
@@ -187,18 +315,20 @@ class Moth {
     if (this.x < this.margin) {
       this.x = this.margin;
       this.angle = Math.atan2(Math.sin(this.angle), Math.abs(Math.cos(this.angle)));
-    } else if (this.x > boundsWidth - this.margin) {
-      this.x = boundsWidth - this.margin;
+    } else if (this.x > safeW) {
+      this.x = safeW;
       this.angle = Math.atan2(Math.sin(this.angle), -Math.abs(Math.cos(this.angle)));
     }
 
     if (this.y < this.margin) {
       this.y = this.margin;
       this.angle = Math.atan2(Math.abs(Math.sin(this.angle)), Math.cos(this.angle));
-    } else if (this.y > boundsHeight - this.margin) {
-      this.y = boundsHeight - this.margin;
+    } else if (this.y > safeH) {
+      this.y = safeH;
       this.angle = Math.atan2(-Math.abs(Math.sin(this.angle)), Math.cos(this.angle));
     }
+
+    this.avoidGentleCornerWeb(context.gentleSpider, boundsWidth, boundsHeight, dt);
   }
 
   draw(ctx) {
@@ -220,24 +350,33 @@ class Moth {
     ctx.fill();
 
     if (this.state === 'cocooned') {
-      const rX = s * (0.52 + 0.14 * this.cocoonProgress);
+      const rX = s * (0.52 + 0.14 * this.cocoonProgress) * this.cocoonBulge;
       const rY = s * (0.82 + 0.22 * this.cocoonProgress);
-      ctx.fillStyle = 'rgba(225, 224, 232, 0.86)';
-      ctx.strokeStyle = 'rgba(130, 124, 150, 0.75)';
+
+      ctx.save();
+      ctx.rotate(this.cocoonTilt);
+
+      ctx.fillStyle = 'rgba(225, 224, 232, 0.88)';
+      ctx.strokeStyle = 'rgba(130, 124, 150, 0.78)';
       ctx.lineWidth = 1.1;
       ctx.beginPath();
       ctx.ellipse(0, 0, rX, rY, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(155, 145, 180, 0.5)';
-      ctx.lineWidth = 0.8;
-      for (let k = -2; k <= 2; k += 1) {
+      ctx.lineCap = 'round';
+      for (const st of this.cocoonStrands) {
+        const py = st.offsetRatio * rY;
+        const microSway = Math.sin(this.cocoonPhase * (st.freq / Math.max(0.5, this.cocoonFreq)) + st.phase) * st.amp;
+        ctx.strokeStyle = `rgba(175, 166, 204, ${st.alpha})`;
+        ctx.lineWidth = st.width;
         ctx.beginPath();
-        ctx.moveTo(-rX * 0.8, k * (rY * 0.28));
-        ctx.quadraticCurveTo(0, k * (rY * 0.28) + 2, rX * 0.8, k * (rY * 0.28));
+        ctx.moveTo(-rX * 0.85, py);
+        ctx.quadraticCurveTo(microSway * 0.6, py + st.sag + microSway, rX * 0.85, py - microSway * 0.2);
         ctx.stroke();
       }
+
+      ctx.restore();
       ctx.restore();
       return;
     }
