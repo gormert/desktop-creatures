@@ -77,16 +77,29 @@ function collectCreatedWebs(activeGentleSpider, activeAcidSpider) {
           y: w.centerY,
           radius: w.radius ?? 98,
           isHomeCornerWeb: false,
-          owner: 'realistic_spider'
+          owner: 'realistic_spider',
+          ref: w
         });
       }
     }
   }
 
-  // Домашняя паутина Домовика (cornerWeb) для моли закрыта; учитываем только созданные сети Домовика при наличии
+  // Домашняя паутина Домовика (cornerWeb) для моли закрыта; учитываем созданную сеть Домовика (customWeb)
+  const cw = activeGentleSpider?.customWeb;
+  if (cw && cw.active && cw.progress > 0.35 && typeof cw.centerX === 'number' && typeof cw.centerY === 'number') {
+    createdWebs.push({
+      x: cw.centerX,
+      y: cw.centerY,
+      radius: 68 * (cw.scale ?? 1),
+      isHomeCornerWeb: false,
+      owner: 'gentle_spider',
+      ref: cw
+    });
+  }
+
   if (activeGentleSpider && Array.isArray(activeGentleSpider.createdWebs)) {
     for (const gw of activeGentleSpider.createdWebs) {
-      if (!gw || gw === activeGentleSpider.cornerWeb || gw.isHomeCornerWeb) continue;
+      if (!gw || gw === activeGentleSpider.cornerWeb || gw === cw || gw.isHomeCornerWeb) continue;
       const wx = gw.x ?? gw.centerX;
       const wy = gw.y ?? gw.centerY;
       if (typeof wx === 'number' && typeof wy === 'number') {
@@ -95,7 +108,8 @@ function collectCreatedWebs(activeGentleSpider, activeAcidSpider) {
           y: wy,
           radius: gw.radius ?? gw.reach ?? 90,
           isHomeCornerWeb: false,
-          owner: 'gentle_spider'
+          owner: 'gentle_spider',
+          ref: gw
         });
       }
     }
@@ -204,11 +218,56 @@ function drawDamageMarks() {
   ctx.restore();
 }
 
+function drawCreatureWithoutWebs(creature) {
+  const origDrawWeb = typeof creature.drawWeb === 'function' ? creature.drawWeb : null;
+  const origDrawCocoons = typeof creature.drawCocoonsAndWebs === 'function' ? creature.drawCocoonsAndWebs : null;
+
+  if (origDrawWeb) creature.drawWeb = () => {};
+  if (origDrawCocoons) creature.drawCocoonsAndWebs = () => {};
+
+  try {
+    creature.draw(ctx);
+  } finally {
+    if (origDrawWeb) creature.drawWeb = origDrawWeb;
+    if (origDrawCocoons) creature.drawCocoonsAndWebs = origDrawCocoons;
+  }
+}
+
 function render() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   drawDamageMarks();
+
+  if (chkGentleSpider.checked && typeof gentleSpider.drawWeb === 'function') {
+    gentleSpider.drawWeb(ctx);
+  }
+  if (chkAcidSpider.checked) {
+    if (typeof acidSpider.drawWeb === 'function') {
+      acidSpider.drawWeb(ctx);
+    }
+    if (typeof acidSpider.drawCocoonsAndWebs === 'function') {
+      acidSpider.drawCocoonsAndWebs(ctx);
+    }
+  }
+
+  // 1. Мотыльки (включая кокон) — под пауками
   for (const c of activeCreatures) {
-    c.draw(ctx);
+    if (c.id === 'moth') {
+      drawCreatureWithoutWebs(c);
+    }
+  }
+
+  // 2. Пауки — поверх мотыльков/коконов и паутин
+  for (const c of activeCreatures) {
+    if (c.id === 'spider' || c.id === 'realistic_spider') {
+      drawCreatureWithoutWebs(c);
+    }
+  }
+
+  // 3. Светлячки — поверх пауков
+  for (const c of activeCreatures) {
+    if (c.id === 'firefly') {
+      drawCreatureWithoutWebs(c);
+    }
   }
 }
 

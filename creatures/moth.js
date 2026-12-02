@@ -6,6 +6,41 @@ function randomBetween(min, max) {
   return min + Math.random() * (max - min);
 }
 
+function closestPointOnSegment(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 0.0001) {
+    return { x: x1, y: y1, dist: Math.hypot(px - x1, py - y1) };
+  }
+  const t = clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0, 1);
+  const cx = x1 + t * dx;
+  const cy = y1 + t * dy;
+  return { x: cx, y: cy, dist: Math.hypot(px - cx, py - cy) };
+}
+
+function closestPointOnQuadCurve(px, py, x1, y1, cx, cy, x2, y2) {
+  let bestX = x1;
+  let bestY = y1;
+  let bestDist = Infinity;
+  const steps = 10;
+
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const inv = 1 - t;
+    const qx = inv * inv * x1 + 2 * inv * t * cx + t * t * x2;
+    const qy = inv * inv * y1 + 2 * inv * t * cy + t * t * y2;
+    const d = Math.hypot(px - qx, py - qy);
+    if (d < bestDist) {
+      bestDist = d;
+      bestX = qx;
+      bestY = qy;
+    }
+  }
+
+  return { x: bestX, y: bestY, dist: bestDist };
+}
+
 let nextMothUid = 1;
 
 class Moth {
@@ -107,6 +142,75 @@ class Moth {
       this.pauseTimer = 0;
       this.fearTimer = 0;
     }
+  }
+
+  findClosestWebThreadPoint(webEntry) {
+    const raw = webEntry?.ref || webEntry;
+    if (!raw) return { x: this.x, y: this.y };
+
+    let best = null;
+    const progress = typeof raw.progress === 'number' ? raw.progress : 1;
+
+    if (Array.isArray(raw.segments)) {
+      for (const seg of raw.segments) {
+        if (!seg || progress <= (seg.appearAt ?? 0)) continue;
+        const cand =
+          seg.type === 'curve'
+            ? closestPointOnQuadCurve(this.x, this.y, seg.x1, seg.y1, seg.cx, seg.cy, seg.x2, seg.y2)
+            : closestPointOnSegment(this.x, this.y, seg.x1, seg.y1, seg.x2, seg.y2);
+        if (!best || cand.dist < best.dist) {
+          best = cand;
+        }
+      }
+    } else if (Array.isArray(raw.threads)) {
+      for (const th of raw.threads) {
+        if (!th || progress <= (th.appearAt ?? 0)) continue;
+        const cand = closestPointOnQuadCurve(this.x, this.y, th.x1, th.y1, th.cx, th.cy, th.x2, th.y2);
+        if (!best || cand.dist < best.dist) {
+          best = cand;
+        }
+      }
+    }
+
+    if (best) {
+      return { x: best.x, y: best.y };
+    }
+
+    const cx = webEntry.x ?? raw.centerX ?? this.x;
+    const cy = webEntry.y ?? raw.centerY ?? this.y;
+    const r = Math.min(webEntry.radius ?? raw.radius ?? 70, Math.max(18, Math.hypot(this.x - cx, this.y - cy)));
+    const ang = Math.atan2(this.y - cy, this.x - cx);
+    return {
+      x: cx + Math.cos(ang) * r,
+      y: cy + Math.sin(ang) * r
+    };
+  }
+
+  checkCreatedWebsEntanglement(createdWebs, dt) {
+    if (!Array.isArray(createdWebs) || createdWebs.length === 0) return false;
+    if (this.tangledInWeb || this.state === 'targeted' || this.state === 'cocooned') return false;
+
+    for (const w of createdWebs) {
+      if (!w || w.isHomeCornerWeb) continue;
+      const wx = w.x ?? w.ref?.centerX;
+      const wy = w.y ?? w.ref?.centerY;
+      const rad = w.radius ?? w.ref?.radius ?? 85;
+      if (typeof wx !== 'number' || typeof wy !== 'number') continue;
+
+      const d = Math.hypot(this.x - wx, this.y - wy);
+      const chancePerSec = w.owner === 'gentle_spider' ? 2.1 : 1.85;
+      if (d <= rad && Math.random() < dt * chancePerSec) {
+        const threadPt = this.findClosestWebThreadPoint(w);
+        this.tangledInWeb = w.ref || w;
+        this.tangleTimer = 3.8;
+        this.tangleAnchorX = threadPt.x;
+        this.tangleAnchorY = threadPt.y;
+        this.x = threadPt.x;
+        this.y = threadPt.y;
+        return true;
+      }
+    }
+    return false;
   }
 
   startCocoon(damageMarks = null) {
@@ -226,7 +330,7 @@ class Moth {
 
     if (this.tangledInWeb) {
       this.tangleTimer = Math.max(0, this.tangleTimer - dt);
-      this.wingPhase += dt * 30;
+      this.wingPhase += dt * 34;
       this.wingFold = 0.22 + 0.16 * Math.sin(this.wingPhase);
 
       if (this.tangleAnchorX === null || this.tangleAnchorY === null) {
@@ -234,8 +338,8 @@ class Moth {
         this.tangleAnchorY = this.y;
       }
 
-      const jitterX = Math.sin(this.wingPhase * 1.9) * 5.5;
-      const jitterY = Math.cos(this.wingPhase * 2.3) * 5.5;
+      const jitterX = Math.sin(this.wingPhase * 2.1) * 2.1;
+      const jitterY = Math.cos(this.wingPhase * 2.5) * 2.1;
       this.x = clamp(this.tangleAnchorX + jitterX, this.margin, safeW);
       this.y = clamp(this.tangleAnchorY + jitterY, this.margin, safeH);
 
@@ -329,6 +433,7 @@ class Moth {
     }
 
     this.avoidGentleCornerWeb(context.gentleSpider, boundsWidth, boundsHeight, dt);
+    this.checkCreatedWebsEntanglement(context.createdWebs, dt);
   }
 
   draw(ctx) {

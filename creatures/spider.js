@@ -49,13 +49,11 @@ const DEFAULT_TEMPERAMENT = {
 };
 
 const WEB_STYLES = [
-  'corner_fan',
-  'stretched_hammock',
-  'tangled_orb',
-  'chaotic_bramble',
-  'drifting_cobweb',
-  'sail_snare',
-  'cross_hammock'
+  'trapezoid_snare',
+  'pentagon_star',
+  'narrow_sheaf',
+  'corner_pocket',
+  'tattered_web'
 ];
 
 class Spider {
@@ -74,20 +72,18 @@ class Spider {
     this.scareEnterRadius = options.scareEnterRadius ?? this.computeScareEnterRadius();
     this.scareExitRadius = options.scareExitRadius ?? this.computeScareExitRadius();
 
-    // Живая угловая паутина в верхнем левом углу (0, 0) с еле заметными колебаниями
-    const cornerRaysCount = 8;
+    // Угловая паутина от (0, 0) с прежним масштабом, вогнутыми дугами, свисами и колебаниями
+    const cornerRaysCount = 10;
     this.cornerWeb = {
       x: 0,
       y: 0,
       reach: 215,
       raysCount: cornerRaysCount,
       ringsCount: 5,
-      rayJitter: [0.02, -0.04, 0.03, -0.02, 0.05, -0.03, 0.02, -0.02],
-      raySag: [4, 7, 10, 12, 11, 8, 5, 3],
       rayMotion: Array.from({ length: cornerRaysCount }, (_, i) => ({
         phase: randomBetween(0, Math.PI * 2),
-        freq: randomBetween(0.75, 1.45),
-        amp: randomBetween(0.45, 1.05) + (i % 3) * 0.12
+        freq: randomBetween(0.7, 1.35),
+        amp: randomBetween(0.45, 1.0) + (i % 3) * 0.1
       }))
     };
 
@@ -131,7 +127,7 @@ class Spider {
 
     this.customWeb = {
       active: false,
-      style: 'tangled_orb',
+      style: 'trapezoid_snare',
       centerX: 420,
       centerY: 220,
       scale: 1,
@@ -271,7 +267,7 @@ class Spider {
     }
 
     if (this.customWeb && this.customWeb.active && this.customWeb.progress > 0.1) {
-      const customR = 88 * (this.customWeb.scale ?? 1);
+      const customR = 92 * (this.customWeb.scale ?? 1);
       if (Math.hypot(this.x - this.customWeb.centerX, this.y - this.customWeb.centerY) <= customR) {
         return true;
       }
@@ -1100,10 +1096,10 @@ class Spider {
     const segments = [];
     const cosA = Math.cos(rotation);
     const sinA = Math.sin(rotation);
-    const jx = () => randomBetween(-5.5, 5.5);
-    const jy = () => randomBetween(-5.5, 5.5);
+    const jx = () => randomBetween(-6.5, 6.5);
+    const jy = () => randomBetween(-6.5, 6.5);
 
-    const addLine = (x1, y1, x2, y2, appearAt, alpha = 0.42, width = 0.9) => {
+    const addLine = (x1, y1, x2, y2, appearAt, alpha = 0.44, width = 0.92) => {
       const p1 = this.rotPoint(ox, oy, x1 + jx() * 0.45, y1 + jy() * 0.45, cosA, sinA, scale);
       const p2 = this.rotPoint(ox, oy, x2 + jx() * 0.45, y2 + jy() * 0.45, cosA, sinA, scale);
       segments.push({
@@ -1113,15 +1109,15 @@ class Spider {
         x2: p2.x,
         y2: p2.y,
         appearAt: clamp(appearAt + randomBetween(-0.025, 0.025), 0, 0.92),
-        alpha: clamp(alpha * randomBetween(0.86, 1.15), 0.14, 0.58),
-        width: clamp(width * randomBetween(0.88, 1.15), 0.55, 1.05),
+        alpha: clamp(alpha * randomBetween(0.85, 1.15), 0.16, 0.6),
+        width: clamp(width * randomBetween(0.88, 1.16), 0.55, 1.08),
         swayPhase: randomBetween(0, Math.PI * 2),
-        swayFreq: randomBetween(0.95, 1.95),
+        swayFreq: randomBetween(0.9, 1.9),
         swayAmp: randomBetween(0.45, 1.25)
       });
     };
 
-    const addCurve = (x1, y1, cx, cy, x2, y2, appearAt, alpha = 0.36, width = 0.85) => {
+    const addCurve = (x1, y1, cx, cy, x2, y2, appearAt, alpha = 0.38, width = 0.85) => {
       const p1 = this.rotPoint(ox, oy, x1 + jx() * 0.4, y1 + jy() * 0.4, cosA, sinA, scale);
       const c = this.rotPoint(ox, oy, cx + jx(), cy + jy(), cosA, sinA, scale);
       const p2 = this.rotPoint(ox, oy, x2 + jx() * 0.4, y2 + jy() * 0.4, cosA, sinA, scale);
@@ -1134,278 +1130,183 @@ class Spider {
         x2: p2.x,
         y2: p2.y,
         appearAt: clamp(appearAt + randomBetween(-0.025, 0.025), 0, 0.92),
-        alpha: clamp(alpha * randomBetween(0.86, 1.15), 0.14, 0.58),
-        width: clamp(width * randomBetween(0.88, 1.15), 0.55, 1.05),
+        alpha: clamp(alpha * randomBetween(0.85, 1.15), 0.16, 0.6),
+        width: clamp(width * randomBetween(0.88, 1.16), 0.55, 1.08),
         swayPhase: randomBetween(0, Math.PI * 2),
-        swayFreq: randomBetween(0.95, 1.95),
+        swayFreq: randomBetween(0.9, 1.9),
         swayAmp: randomBetween(0.5, 1.35)
       });
     };
 
-    if (style === 'corner_fan') {
-      const anchorA = { x: -78 + jx(), y: -38 + jy() };
-      const anchorB = { x: 84 + jx(), y: -22 + jy() };
-      const anchorC = { x: -12 + jx(), y: 76 + jy() };
-      const hub = { x: -6 + jx() * 0.6, y: -4 + jy() * 0.6 };
+    if (style === 'trapezoid_snare') {
+      const tl = { x: -84 + jx(), y: -44 + jy() };
+      const tr = { x: 96 + jx() * 1.4, y: -34 + jy() };
+      const br = { x: 34 + jx(), y: 58 + jy() };
+      const bl = { x: -72 + jx(), y: 66 + jy() };
+      const hub = { x: -34 + jx() * 0.6, y: -6 + jy() * 0.6 };
 
-      addLine(anchorA.x, anchorA.y, anchorB.x, anchorB.y, 0.05, 0.46, 0.95);
-      addLine(anchorB.x, anchorB.y, anchorC.x, anchorC.y, 0.12, 0.44, 0.95);
-      addLine(anchorC.x, anchorC.y, anchorA.x, anchorA.y, 0.18, 0.44, 0.95);
+      addLine(tl.x, tl.y, tr.x, tr.y, 0.04, 0.48, 0.95);
+      addLine(tr.x, tr.y, br.x, br.y, 0.12, 0.44, 0.9);
+      addLine(br.x, br.y, bl.x, bl.y, 0.18, 0.45, 0.92);
+      addLine(bl.x, bl.y, tl.x, tl.y, 0.24, 0.46, 0.92);
 
-      const corners = [anchorA, anchorB, anchorC];
-      corners.forEach((pt, idx) => {
-        addLine(hub.x, hub.y, pt.x, pt.y, 0.22 + idx * 0.08, 0.4, 0.85);
-        addLine(pt.x, pt.y, pt.x * 1.16, pt.y * 1.16 + 10, 0.3 + idx * 0.06, 0.28, 0.75);
+      const perimeter = [tl, tr, br, bl];
+      perimeter.forEach((pt, idx) => {
+        addLine(hub.x, hub.y, pt.x, pt.y, 0.28 + idx * 0.07, 0.4, 0.85);
       });
 
-      for (let i = 1; i <= 5; i += 1) {
-        const t = i / 6;
-        const pABx = anchorA.x + (anchorB.x - anchorA.x) * t;
-        const pABy = anchorA.y + (anchorB.y - anchorA.y) * t;
-        const pACx = anchorA.x + (anchorC.x - anchorA.x) * t;
-        const pACy = anchorA.y + (anchorC.y - anchorA.y) * t;
-        const pBCx = anchorB.x + (anchorC.x - anchorB.x) * t;
-        const pBCy = anchorB.y + (anchorC.y - anchorB.y) * t;
+      const steps = 6;
+      for (let i = 1; i < steps; i += 1) {
+        const f = i / steps;
+        const topX = tl.x + (tr.x - tl.x) * f;
+        const topY = tl.y + (tr.y - tl.y) * f;
+        const botX = bl.x + (br.x - bl.x) * f;
+        const botY = bl.y + (br.y - bl.y) * f;
+        addCurve(topX, topY, (topX + botX) * 0.5 + randomBetween(-6, 6), (topY + botY) * 0.5 + 8, botX, botY, 0.38 + f * 0.36, 0.32, 0.78);
 
-        addCurve(pABx, pABy, (pABx + pACx) * 0.5 - 6, (pABy + pACy) * 0.5 + 9, pACx, pACy, 0.35 + t * 0.35, 0.32, 0.8);
-        addCurve(pABx, pABy, (pABx + pBCx) * 0.5 + 5, (pABy + pBCy) * 0.5 + 10, pBCx, pBCy, 0.4 + t * 0.35, 0.3, 0.8);
-
-        if (i === 2 || i === 4 || i === 5) {
-          addLine(pBCx, pBCy, pBCx + randomBetween(-5, 5), pBCy + randomBetween(14, 28), 0.65 + t * 0.2, 0.26, 0.7);
-        }
-      }
-    } else if (style === 'stretched_hammock') {
-      const leftTip = { x: -98 + jx(), y: -18 + jy() };
-      const rightTip = { x: 98 + jx(), y: 12 + jy() };
-      const spineSteps = 8;
-      const topPts = [];
-      const botPts = [];
-
-      addCurve(leftTip.x, leftTip.y, randomBetween(-8, 8), -29 + jy(), rightTip.x, rightTip.y, 0.05, 0.48, 0.95);
-      addCurve(leftTip.x, leftTip.y, -10 + jx(), 28 + jy(), rightTip.x, rightTip.y, 0.14, 0.42, 0.85);
-      addCurve(leftTip.x, leftTip.y, 6 + jx(), 4 + jy(), rightTip.x, rightTip.y, 0.2, 0.34, 0.78);
-
-      for (let i = 0; i <= spineSteps; i += 1) {
-        const t = i / spineSteps;
-        const x = leftTip.x + (rightTip.x - leftTip.x) * t;
-        const topY = -18 + Math.sin(t * Math.PI) * -14 + 30 * t + randomBetween(-3, 3);
-        const botY = topY + randomBetween(20, 38) * Math.sin(Math.max(0.28, t * Math.PI));
-        topPts.push({ x, y: topY });
-        botPts.push({ x: x + randomBetween(-7, 7), y: botY });
-
-        addLine(x, topY, botPts[i].x, botPts[i].y, 0.22 + t * 0.42, 0.34, 0.8);
-
-        if (i < spineSteps) {
-          const nextT = (i + 1) / spineSteps;
-          const nx = leftTip.x + (rightTip.x - leftTip.x) * nextT;
-          const nTopY = -18 + Math.sin(nextT * Math.PI) * -14 + 30 * nextT;
-          const nBotY = nTopY + randomBetween(20, 36) * Math.sin(Math.max(0.28, nextT * Math.PI));
-          addCurve(x, (topY + botPts[i].y) * 0.5, (x + nx) * 0.5, (topY + botPts[i].y) * 0.5 + 8, nx, nTopY + 12, 0.36 + t * 0.4, 0.3, 0.75);
-          addLine(x, botPts[i].y, nx, nBotY, 0.42 + t * 0.38, 0.28, 0.72);
-          if (i % 2 === 0) {
-            addLine(x, topY, nx, nBotY, 0.48 + t * 0.35, 0.24, 0.68);
-          }
-        }
+        const leftX = tl.x + (bl.x - tl.x) * f;
+        const leftY = tl.y + (bl.y - tl.y) * f;
+        const rightX = tr.x + (br.x - tr.x) * f;
+        const rightY = tr.y + (br.y - tr.y) * f;
+        addCurve(leftX, leftY, (leftX + rightX) * 0.5, (leftY + rightY) * 0.5 + 9, rightX, rightY, 0.44 + f * 0.36, 0.3, 0.78);
 
         if (i % 2 === 1) {
-          addLine(botPts[i].x, botPts[i].y, botPts[i].x + randomBetween(-5, 5), botPts[i].y + randomBetween(12, 26), 0.65 + t * 0.25, 0.25, 0.7);
+          addLine(botX, botY, botX + randomBetween(-5, 5), botY + randomBetween(14, 30), 0.72 + f * 0.18, 0.28, 0.72);
         }
       }
-    } else if (style === 'chaotic_bramble') {
-      const nodes = [];
-      const nodeCount = 11;
-      for (let i = 0; i < nodeCount; i += 1) {
-        const ang = (Math.PI * 2 * i) / nodeCount + randomBetween(-0.35, 0.35);
-        const rad = randomBetween(22, 88);
-        nodes.push({
-          x: Math.cos(ang) * rad + randomBetween(-12, 12),
-          y: Math.sin(ang) * rad + randomBetween(-10, 14)
+      addLine(bl.x, bl.y, bl.x - 10, bl.y + randomBetween(20, 36), 0.82, 0.26, 0.7);
+    } else if (style === 'pentagon_star') {
+      const count = 5;
+      const verts = [];
+      for (let i = 0; i < count; i += 1) {
+        const a = -Math.PI * 0.5 + (Math.PI * 2 * i) / count + randomBetween(-0.18, 0.18);
+        const r = randomBetween(76, 104);
+        verts.push({
+          x: Math.cos(a) * r + jx(),
+          y: Math.sin(a) * r + jy()
         });
       }
 
-      for (let i = 0; i < nodes.length; i += 1) {
-        const a = nodes[i];
-        const b = nodes[(i + 1 + (i % 2)) % nodes.length];
-        const sag = randomBetween(6, 18);
-        addCurve(
-          a.x, a.y,
-          (a.x + b.x) * 0.5 + randomBetween(-10, 10),
-          (a.y + b.y) * 0.5 + sag,
-          b.x, b.y,
-          0.05 + (i / nodeCount) * 0.55,
-          randomBetween(0.28, 0.46),
-          randomBetween(0.7, 1.0)
-        );
+      const center = { x: jx() * 0.5, y: jy() * 0.5 };
+      for (let i = 0; i < count; i += 1) {
+        const v1 = verts[i];
+        const v2 = verts[(i + 1) % count];
+        const midX = (v1.x + v2.x) * 0.5;
+        const midY = (v1.y + v2.y) * 0.5;
+        const pullIn = 0.82;
+        const ctrlX = center.x + (midX - center.x) * pullIn;
+        const ctrlY = center.y + (midY - center.y) * pullIn + 4;
 
-        if (i % 2 === 0) {
-          const dropLen = randomBetween(18, 42);
-          addCurve(
-            b.x, b.y,
-            b.x + randomBetween(-7, 7), b.y + dropLen * 0.55,
-            b.x + randomBetween(-5, 5), b.y + dropLen,
-            0.45 + (i / nodeCount) * 0.45,
-            0.26,
-            0.75
-          );
-        }
-      }
-    } else if (style === 'drifting_cobweb') {
-      const offX = randomBetween(-14, 14);
-      const offY = randomBetween(-10, 12);
-      const strands = 9;
-      const ring1Pts = [];
-      const ring2Pts = [];
+        addCurve(v1.x, v1.y, ctrlX, ctrlY, v2.x, v2.y, 0.06 + i * 0.06, 0.46, 0.92);
+        addLine(center.x, center.y, v1.x, v1.y, 0.24 + i * 0.06, 0.42, 0.86);
+        addLine(center.x, center.y, midX, midY, 0.36 + i * 0.05, 0.32, 0.76);
 
-      for (let s = 0; s < strands; s += 1) {
-        const baseAng = (Math.PI * 2 * s) / strands + randomBetween(-0.22, 0.22);
-        const r1 = randomBetween(18, 38);
-        const r2 = randomBetween(50, 88);
-
-        const p1x = offX + Math.cos(baseAng) * r1;
-        const p1y = offY + Math.sin(baseAng) * r1;
-        const p2x = offX + Math.cos(baseAng + 0.24) * r2;
-        const p2y = offY + Math.sin(baseAng + 0.24) * r2;
-        ring1Pts.push({ x: p1x, y: p1y });
-        ring2Pts.push({ x: p2x, y: p2y });
-
-        addCurve(
-          offX, offY,
-          (offX + p1x) * 0.5 + randomBetween(-8, 8),
-          (offY + p1y) * 0.5 + randomBetween(4, 12),
-          p1x, p1y,
-          0.05 + (s / strands) * 0.3,
-          0.38,
-          0.82
-        );
-
-        addCurve(
-          p1x, p1y,
-          (p1x + p2x) * 0.5 + randomBetween(-10, 10),
-          (p1y + p2y) * 0.5 + randomBetween(8, 18),
-          p2x, p2y,
-          0.3 + (s / strands) * 0.4,
-          0.34,
-          0.78
-        );
-
-        if (s % 2 === 1) {
-          const hang = randomBetween(16, 36);
-          addCurve(
-            p2x, p2y,
-            p2x + randomBetween(-6, 6), p2y + hang * 0.5,
-            p2x + randomBetween(-4, 4), p2y + hang,
-            0.6 + (s / strands) * 0.28,
-            0.25,
-            0.72
-          );
+        if (i >= 1 && i <= 3) {
+          addLine(v1.x, v1.y, v1.x + randomBetween(-6, 6), v1.y + randomBetween(14, 28), 0.72 + i * 0.06, 0.26, 0.72);
         }
       }
 
-      for (let s = 0; s < strands; s += 1) {
-        const n = (s + 1) % strands;
-        addCurve(
-          ring1Pts[s].x, ring1Pts[s].y,
-          (ring1Pts[s].x + ring1Pts[n].x) * 0.5 + randomBetween(-5, 5),
-          (ring1Pts[s].y + ring1Pts[n].y) * 0.5 + 5,
-          ring1Pts[n].x, ring1Pts[n].y,
-          0.42 + (s / strands) * 0.25,
-          0.28,
-          0.72
-        );
-        if (s % 2 === 0) {
-          addCurve(
-            ring2Pts[s].x, ring2Pts[s].y,
-            (ring2Pts[s].x + ring2Pts[n].x) * 0.5 + randomBetween(-7, 7),
-            (ring2Pts[s].y + ring2Pts[n].y) * 0.5 + 8,
-            ring2Pts[n].x, ring2Pts[n].y,
-            0.62 + (s / strands) * 0.25,
-            0.25,
-            0.7
-          );
+      const rings = 4;
+      for (let r = 1; r <= rings; r += 1) {
+        const frac = r / (rings + 0.4);
+        for (let i = 0; i < count; i += 1) {
+          const a1 = verts[i];
+          const a2 = verts[(i + 1) % count];
+          const x1 = center.x + (a1.x - center.x) * frac;
+          const y1 = center.y + (a1.y - center.y) * frac;
+          const x2 = center.x + (a2.x - center.x) * frac;
+          const y2 = center.y + (a2.y - center.y) * frac;
+          const cx = center.x + ((x1 + x2) * 0.5 - center.x) * 0.92;
+          const cy = center.y + ((y1 + y2) * 0.5 - center.y) * 0.92 + 3;
+          addCurve(x1, y1, cx, cy, x2, y2, 0.42 + frac * 0.45, 0.34, 0.78);
         }
       }
-    } else if (style === 'sail_snare') {
-      const apex = { x: -86 + jx(), y: -42 + jy() };
-      const topEdge = { x: 88 + jx(), y: -16 + jy() };
-      const botEdge = { x: 64 + jx(), y: 66 + jy() };
-      const ribs = 6;
-
-      addLine(apex.x, apex.y, topEdge.x, topEdge.y, 0.05, 0.45, 0.9);
-      addLine(apex.x, apex.y, botEdge.x, botEdge.y, 0.12, 0.45, 0.9);
-      addCurve(topEdge.x, topEdge.y, (topEdge.x + botEdge.x) * 0.5 + 14, (topEdge.y + botEdge.y) * 0.5, botEdge.x, botEdge.y, 0.2, 0.42, 0.88);
-
-      const ribPoints = [];
-      for (let i = 1; i <= ribs; i += 1) {
-        const f = i / (ribs + 1);
-        const tx = apex.x + (topEdge.x - apex.x) * f;
-        const ty = apex.y + (topEdge.y - apex.y) * f;
-        const bx = apex.x + (botEdge.x - apex.x) * f;
-        const by = apex.y + (botEdge.y - apex.y) * f;
-        ribPoints.push({ tx, ty, bx, by });
-        addCurve(tx, ty, (tx + bx) * 0.5 + randomBetween(-4, 5), (ty + by) * 0.5 + 6, bx, by, 0.25 + f * 0.45, 0.34, 0.78);
-      }
-
-      for (let i = 0; i < ribPoints.length - 1; i += 1) {
-        const a = ribPoints[i];
-        const b = ribPoints[i + 1];
-        addLine((a.tx + a.bx) * 0.5, (a.ty + a.by) * 0.5, (b.tx + b.bx) * 0.5, (b.ty + b.by) * 0.5, 0.55 + i * 0.06, 0.28, 0.72);
-      }
-    } else if (style === 'cross_hammock') {
-      const pts = [
-        { x: -82 + jx(), y: -44 + jy() },
-        { x: 12 + jx(), y: -56 + jy() },
-        { x: 86 + jx(), y: -24 + jy() },
-        { x: 74 + jx(), y: 52 + jy() },
-        { x: -16 + jx(), y: 64 + jy() },
-        { x: -86 + jx(), y: 32 + jy() }
+    } else if (style === 'narrow_sheaf') {
+      const hub = { x: -16 + jx() * 0.5, y: -12 + jy() * 0.5 };
+      const tips = [
+        { x: -12 + jx(), y: -92 + jy() },
+        { x: 18 + jx(), y: -88 + jy() },
+        { x: 56 + jx(), y: -44 + jy() },
+        { x: 88 + jx(), y: 54 + jy() },
+        { x: 24 + jx(), y: 78 + jy() },
+        { x: -64 + jx(), y: 36 + jy() },
+        { x: -46 + jx(), y: -38 + jy() }
       ];
 
-      for (let i = 0; i < pts.length; i += 1) {
-        const p1 = pts[i];
-        const p2 = pts[(i + 1) % pts.length];
-        addCurve(p1.x, p1.y, (p1.x + p2.x) * 0.5 + jx() * 0.5, (p1.y + p2.y) * 0.5 + 6, p2.x, p2.y, 0.06 + i * 0.08, 0.42, 0.85);
-        const opp = pts[(i + 3) % pts.length];
-        addLine(p1.x, p1.y, opp.x, opp.y, 0.42 + i * 0.07, 0.28, 0.74);
-        if (i % 2 === 0) {
-          addLine(p1.x, p1.y, p1.x + randomBetween(-4, 4), p1.y + randomBetween(14, 28), 0.72 + i * 0.05, 0.24, 0.68);
+      tips.forEach((pt, idx) => {
+        addLine(hub.x, hub.y, pt.x, pt.y, 0.05 + idx * 0.07, 0.44, 0.88);
+      });
+
+      for (let i = 0; i < tips.length - 1; i += 1) {
+        const p1 = tips[i];
+        const p2 = tips[i + 1];
+        addCurve(p1.x, p1.y, (p1.x + p2.x) * 0.5 - 5, (p1.y + p2.y) * 0.5 + 6, p2.x, p2.y, 0.36 + i * 0.07, 0.35, 0.8);
+      }
+
+      for (let ring = 1; ring <= 4; ring += 1) {
+        const f = ring / 4.6;
+        for (let i = 0; i < tips.length - 1; i += 1) {
+          const p1 = { x: hub.x + (tips[i].x - hub.x) * f, y: hub.y + (tips[i].y - hub.y) * f };
+          const p2 = { x: hub.x + (tips[i + 1].x - hub.x) * f, y: hub.y + (tips[i + 1].y - hub.y) * f };
+          addCurve(p1.x, p1.y, (p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5 + 5, p2.x, p2.y, 0.45 + f * 0.4, 0.32, 0.76);
+        }
+      }
+
+      addCurve(tips[5].x, tips[5].y, tips[5].x - 4, tips[5].y + 18, tips[5].x + 2, tips[5].y + 34, 0.75, 0.28, 0.72);
+    } else if (style === 'corner_pocket') {
+      const apex = { x: 14 + jx(), y: -38 + jy() };
+      const leftBeam = { x: -94 + jx(), y: 38 + jy() };
+      const rightBeam = { x: 92 + jx(), y: 42 + jy() };
+      const botTip = { x: -6 + jx(), y: 84 + jy() };
+
+      addLine(apex.x, apex.y, leftBeam.x, leftBeam.y, 0.05, 0.46, 0.92);
+      addLine(apex.x, apex.y, rightBeam.x, rightBeam.y, 0.1, 0.46, 0.92);
+      addLine(apex.x, apex.y, botTip.x, botTip.y, 0.16, 0.44, 0.9);
+      addCurve(leftBeam.x, leftBeam.y, -10 + jx(), 56 + jy(), botTip.x, botTip.y, 0.22, 0.38, 0.82);
+      addCurve(botTip.x, botTip.y, 44 + jx(), 58 + jy(), rightBeam.x, rightBeam.y, 0.28, 0.38, 0.82);
+
+      const cols = 7;
+      for (let i = 1; i < cols; i += 1) {
+        const f = i / cols;
+        const lx = apex.x + (leftBeam.x - apex.x) * f;
+        const ly = apex.y + (leftBeam.y - apex.y) * f;
+        const bx = apex.x + (botTip.x - apex.x) * f;
+        const by = apex.y + (botTip.y - apex.y) * f;
+        const rx = apex.x + (rightBeam.x - apex.x) * f;
+        const ry = apex.y + (rightBeam.y - apex.y) * f;
+
+        addCurve(lx, ly, (lx + bx) * 0.5, (ly + by) * 0.5 + 7, bx, by, 0.35 + f * 0.42, 0.32, 0.76);
+        addCurve(bx, by, (bx + rx) * 0.5, (by + ry) * 0.5 + 7, rx, ry, 0.4 + f * 0.42, 0.32, 0.76);
+
+        if (i === 2 || i === 5) {
+          addCurve(bx, by, bx + randomBetween(-5, 5), by + 16, bx + randomBetween(-4, 4), by + 32, 0.74 + f * 0.15, 0.26, 0.7);
         }
       }
     } else {
-      const rays = 8;
-      const rings = 4;
-      const rayLengths = [];
-
-      for (let r = 0; r < rays; r += 1) {
-        const angle = (Math.PI * 2 * r) / rays + randomBetween(-0.14, 0.14);
-        const len = randomBetween(54, 88);
-        rayLengths.push({ angle, len });
-        const ex = Math.cos(angle) * len;
-        const ey = Math.sin(angle) * len;
-        addLine(0, 0, ex, ey, 0.06 + (r / rays) * 0.28, 0.42, 0.88);
+      const nodes = [];
+      const count = 9;
+      for (let i = 0; i < count; i += 1) {
+        const a = (Math.PI * 2 * i) / count + randomBetween(-0.28, 0.28);
+        const r = randomBetween(36, 92);
+        nodes.push({
+          x: Math.cos(a) * r + jx(),
+          y: Math.sin(a) * r + jy()
+        });
       }
 
-      for (let ring = 1; ring <= rings; ring += 1) {
-        const frac = ring / rings;
-        for (let r = 0; r < rays; r += 1) {
-          const nextR = (r + 1) % rays;
-          const a1 = rayLengths[r].angle;
-          const a2 = rayLengths[nextR].angle;
-          const d1 = rayLengths[r].len * frac * randomBetween(0.88, 1.08);
-          const d2 = rayLengths[nextR].len * frac * randomBetween(0.88, 1.08);
+      const hub = { x: jx() * 0.7, y: jy() * 0.7 };
+      for (let i = 0; i < count; i += 1) {
+        const cur = nodes[i];
+        const nxt = nodes[(i + 1) % count];
+        addLine(hub.x, hub.y, cur.x, cur.y, 0.05 + i * 0.06, 0.4, 0.84);
+        addCurve(cur.x, cur.y, (cur.x + nxt.x) * 0.5 + randomBetween(-8, 8), (cur.y + nxt.y) * 0.5 + 8, nxt.x, nxt.y, 0.25 + i * 0.06, 0.38, 0.82);
 
-          const isGap = (ring === 2 && (r === 1 || r === 5)) || (ring === 3 && r === 3);
-          if (isGap) continue;
-
-          const x1 = Math.cos(a1) * d1;
-          const y1 = Math.sin(a1) * d1;
-          const x2 = Math.cos(a2) * d2;
-          const y2 = Math.sin(a2) * d2;
-          const midA = (a1 + a2) * 0.5;
-          const midD = ((d1 + d2) * 0.5) * 1.05;
-          const cx = Math.cos(midA) * midD;
-          const cy = Math.sin(midA) * midD + 4 * frac;
-
-          addCurve(x1, y1, cx, cy, x2, y2, 0.32 + frac * 0.5 + (r / rays) * 0.12, 0.34, 0.8);
+        if (i % 2 === 0) {
+          const opp = nodes[(i + 3) % count];
+          addLine(cur.x, cur.y, opp.x, opp.y, 0.5 + i * 0.05, 0.26, 0.72);
+        }
+        if (i % 3 === 1) {
+          addCurve(cur.x, cur.y, cur.x + randomBetween(-5, 5), cur.y + 15, cur.x + randomBetween(-4, 4), cur.y + 30, 0.72 + i * 0.04, 0.25, 0.7);
         }
       }
     }
@@ -1420,8 +1321,8 @@ class Spider {
 
     const centerX = clamp(preset?.x ?? this.x, this.webMargin, Math.max(this.webMargin + 10, boundsWidth - this.webMargin));
     const centerY = clamp(preset?.y ?? this.y, this.webMargin, safeH);
-    const scale = preset?.scale ?? randomBetween(0.82, 1.0 + t.patience * 0.18);
-    const rotation = preset?.rotation ?? randomBetween(-0.45, 0.45);
+    const scale = preset?.scale ?? randomBetween(0.84, 1.04 + t.patience * 0.16);
+    const rotation = preset?.rotation ?? randomBetween(-0.42, 0.42);
 
     this.customWeb.active = true;
     this.customWeb.style = chosenStyle;
@@ -1437,7 +1338,7 @@ class Spider {
     const wps = [];
     for (let i = 0; i < 6; i += 1) {
       const a = rotation + (Math.PI * 2 * i) / 6;
-      const rad = 42 * scale;
+      const rad = 44 * scale;
       wps.push({
         x: clamp(centerX + Math.cos(a) * rad, this.margin, boundsWidth - this.margin),
         y: clamp(centerY + Math.sin(a) * rad, this.margin, heightSafe(boundsHeight, this.margin))
@@ -1870,7 +1771,7 @@ class Spider {
             revisitWeb: {
               x: this.targetX,
               y: this.targetY,
-              style: this.lastWebStyle || 'chaotic_bramble',
+              style: this.lastWebStyle || 'trapezoid_snare',
               scale: 0.92,
               rotation: randomBetween(-0.35, 0.35)
             }
@@ -2074,112 +1975,95 @@ class Spider {
   }
 
   drawCornerWeb(ctx) {
-    const { x: ox, y: oy, reach, raysCount, ringsCount, rayJitter, raySag, rayMotion } = this.cornerWeb;
+    const { x: ox, y: oy, reach, raysCount, ringsCount, rayMotion } = this.cornerWeb;
     const waveTime = performance.now() * 0.001;
-    const rayAngles = [];
+    const rayTips = [];
 
     ctx.save();
     ctx.lineCap = 'round';
 
     for (let i = 0; i < raysCount; i += 1) {
-      const baseT = i / Math.max(1, raysCount - 1);
-      const jitter = rayJitter[i % rayJitter.length] || 0;
-      const mot = rayMotion?.[i] || { phase: i * 0.8, freq: 1.0, amp: 0.65 };
-      const subtleAngleWave = Math.sin(waveTime * mot.freq + mot.phase) * 0.008;
-      const angle = clamp(baseT * (Math.PI * 0.5) + jitter + subtleAngleWave, 0.02, Math.PI * 0.5 - 0.02);
-      const lenScale = i === 0 || i === raysCount - 1 ? 1.12 : 0.94 + ((i * 17) % 11) * 0.015;
-      const len = reach * lenScale;
-      rayAngles.push({ angle, len, mot });
+      const t = i / Math.max(1, raysCount - 1);
+      const mot = rayMotion?.[i] || { phase: i * 0.7, freq: 0.95, amp: 0.6 };
+      const angle = t * (Math.PI * 0.5) + Math.sin(t * Math.PI) * 0.05;
+      const lenMod = 0.84 + Math.sin(i * 1.9 + 0.4) * 0.16 + (i === 0 || i === raysCount - 1 ? 0.12 : 0);
+      const len = reach * lenMod;
 
-      const ex = ox + Math.cos(angle) * len;
-      const ey = oy + Math.sin(angle) * len;
-      const sag = raySag[i % raySag.length] || 6;
-      const tremorX = Math.sin(waveTime * mot.freq + mot.phase) * mot.amp;
-      const tremorY = Math.cos(waveTime * (mot.freq * 0.85) + mot.phase) * mot.amp;
-      const cx = (ox + ex) * 0.5 - Math.sin(angle) * (sag * 0.35) + tremorX;
-      const cy = (oy + ey) * 0.5 + sag + tremorY;
+      const swayX = Math.sin(waveTime * mot.freq + mot.phase) * mot.amp;
+      const swayY = Math.cos(waveTime * (mot.freq * 0.82) + mot.phase) * mot.amp;
 
-      ctx.strokeStyle = 'rgba(235, 238, 246, 0.35)';
-      ctx.lineWidth = 0.85;
+      const ex = ox + Math.cos(angle) * len + swayX;
+      const ey = oy + Math.sin(angle) * len + swayY;
+      const cx = (ox + ex) * 0.5 - Math.sin(angle) * 3 + swayX * 0.55;
+      const cy = (oy + ey) * 0.5 + 5 + swayY * 0.55;
+
+      rayTips.push({ x: ex, y: ey, angle, len });
+
+      ctx.strokeStyle = 'rgba(235, 238, 246, 0.36)';
+      ctx.lineWidth = i % 2 === 0 ? 0.92 : 0.78;
       ctx.beginPath();
       ctx.moveTo(ox, oy);
       ctx.quadraticCurveTo(cx, cy, ex, ey);
       ctx.stroke();
 
       if (i === 1 || i === 3) {
-        const topAnchorX = clamp(ex * 0.72, 18, reach * 0.9);
+        const topX = clamp(ex * 0.72, 18, reach * 0.9);
         ctx.strokeStyle = 'rgba(235, 238, 246, 0.24)';
         ctx.lineWidth = 0.72;
         ctx.beginPath();
         ctx.moveTo(ex * 0.55, ey * 0.55);
-        ctx.quadraticCurveTo(topAnchorX * 0.85 + tremorX * 0.5, 6 + tremorY * 0.5, topAnchorX, 0);
+        ctx.quadraticCurveTo((ex + topX) * 0.5, 6 + swayY * 0.4, topX, 0);
         ctx.stroke();
       }
-      if (i === 4 || i === 6) {
-        const leftAnchorY = clamp(ey * 0.72, 18, reach * 0.9);
+      if (i === 5 || i === 7) {
+        const leftY = clamp(ey * 0.72, 18, reach * 0.9);
         ctx.strokeStyle = 'rgba(235, 238, 246, 0.24)';
         ctx.lineWidth = 0.72;
         ctx.beginPath();
         ctx.moveTo(ex * 0.55, ey * 0.55);
-        ctx.quadraticCurveTo(6 + tremorX * 0.5, leftAnchorY * 0.85 + tremorY * 0.5, 0, leftAnchorY);
+        ctx.quadraticCurveTo(6 + swayX * 0.4, (ey + leftY) * 0.5, 0, leftY);
         ctx.stroke();
       }
     }
 
     for (let r = 1; r <= ringsCount; r += 1) {
-      const ringFrac = r / (ringsCount + 0.35);
-      ctx.strokeStyle = `rgba(235, 238, 246, ${0.17 + 0.04 * r})`;
-      ctx.lineWidth = 0.78;
+      const frac = r / (ringsCount + 0.35);
+      ctx.strokeStyle = `rgba(235, 238, 246, ${0.18 + 0.045 * r})`;
+      ctx.lineWidth = r === ringsCount ? 0.9 : 0.78;
 
-      for (let i = 0; i < rayAngles.length - 1; i += 1) {
-        const r1 = rayAngles[i];
-        const r2 = rayAngles[i + 1];
-        const wave1 = 1 + Math.sin(r * 1.9 + i * 1.3 + waveTime * 0.85) * 0.035;
-        const wave2 = 1 + Math.sin(r * 1.9 + (i + 1) * 1.3 + waveTime * 0.85) * 0.035;
+      for (let i = 0; i < rayTips.length - 1; i += 1) {
+        const t1 = rayTips[i];
+        const t2 = rayTips[i + 1];
+        const w1 = 1 + Math.sin(waveTime * 0.85 + r * 1.6 + i) * 0.032;
+        const w2 = 1 + Math.sin(waveTime * 0.85 + r * 1.6 + i + 1) * 0.032;
 
-        const d1 = r1.len * ringFrac * wave1;
-        const d2 = r2.len * ringFrac * wave2;
+        const x1 = ox + (t1.x - ox) * frac * w1;
+        const y1 = oy + (t1.y - oy) * frac * w1;
+        const x2 = ox + (t2.x - ox) * frac * w2;
+        const y2 = oy + (t2.y - oy) * frac * w2;
 
-        const x1 = ox + Math.cos(r1.angle) * d1;
-        const y1 = oy + Math.sin(r1.angle) * d1;
-        const x2 = ox + Math.cos(r2.angle) * d2;
-        const y2 = oy + Math.sin(r2.angle) * d2;
-
-        const isBrokenHang = (r === 2 && i === 1) || (r === 3 && i === 4) || (r === 4 && i === 5);
-        if (isBrokenHang) {
-          const hangDrop = 16 + r * 5.5;
-          const swayHang = Math.sin(waveTime * (1.0 + i * 0.15) + r) * 1.1;
-          const endX = x1 + Math.sin(r1.angle) * 3.5 + swayHang;
-          const endY = y1 + hangDrop;
-          const ctrlX = x1 + Math.sin(r1.angle) * 2.0 + swayHang * 0.7;
-          const ctrlY = y1 + hangDrop * 0.55;
-
-          ctx.strokeStyle = 'rgba(235, 238, 246, 0.28)';
-          ctx.lineWidth = 0.75;
-          ctx.beginPath();
-          ctx.moveTo(x1, y1);
-          ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
-          ctx.stroke();
-          continue;
-        }
-
-        const midA = (r1.angle + r2.angle) * 0.5;
-        const midD = ((d1 + d2) * 0.5) * 1.03;
-        const ringTremorX = Math.sin(waveTime * 0.95 + r + i) * 0.55;
-        const ringTremorY = Math.cos(waveTime * 0.8 + r + i) * 0.55;
-        const cx = ox + Math.cos(midA) * midD + ringTremorX;
-        const cy = oy + Math.sin(midA) * midD + 3.5 + r * 0.9 + ringTremorY;
+        const midX = (x1 + x2) * 0.5;
+        const midY = (y1 + y2) * 0.5;
+        const inwardPull = r === ringsCount ? -0.12 : 0.07;
+        const cx = midX + (midX - ox) * inwardPull + Math.sin(waveTime * 0.9 + r + i) * 0.55;
+        const cy = midY + (midY - oy) * inwardPull + 3.5 + r * 0.7 + Math.cos(waveTime * 0.8 + r + i) * 0.55;
 
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.quadraticCurveTo(cx, cy, x2, y2);
         ctx.stroke();
 
-        if ((r + i) % 3 === 0) {
-          ctx.fillStyle = 'rgba(242, 246, 255, 0.32)';
+        if (r >= 3 && i >= 3 && i <= 8 && (r + i) % 2 === 0) {
+          const dropLen = 15 + ((r * 5 + i * 4) % 22);
+          const swayDrop = Math.sin(waveTime * (1.0 + i * 0.18) + r) * 1.1;
+          ctx.strokeStyle = 'rgba(235, 238, 246, 0.27)';
+          ctx.lineWidth = 0.74;
           ctx.beginPath();
-          ctx.arc(x1, y1, 1.05, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.moveTo(x1, y1);
+          ctx.quadraticCurveTo(x1 + swayDrop * 0.6, y1 + dropLen * 0.55, x1 + swayDrop, y1 + dropLen);
+          ctx.stroke();
+          ctx.strokeStyle = `rgba(235, 238, 246, ${0.18 + 0.045 * r})`;
+          ctx.lineWidth = r === ringsCount ? 0.9 : 0.78;
         }
       }
     }

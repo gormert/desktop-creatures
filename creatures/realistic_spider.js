@@ -468,7 +468,7 @@ class RealisticSpider {
       for (const cw of context.createdWebs) {
         if (!cw || cw.isHomeCornerWeb) continue;
         if (typeof cw.x === 'number' && typeof cw.y === 'number') {
-          list.push({ x: cw.x, y: cw.y, radius: cw.radius ?? 92, ref: cw });
+          list.push({ x: cw.x, y: cw.y, radius: cw.radius ?? 92, ref: cw.ref || cw });
         }
       }
     }
@@ -501,11 +501,16 @@ class RealisticSpider {
       if (!moth.tangledInWeb && moth.state !== 'targeted' && snareWebs.length > 0) {
         for (const web of snareWebs) {
           const dWeb = Math.hypot(moth.x - web.x, moth.y - web.y);
-          if (dWeb <= web.radius && Math.random() < dt * 1.85) {
+          if (dWeb <= web.radius && Math.random() < dt * 2.1) {
+            const anchorPt = typeof moth.findClosestWebThreadPoint === 'function'
+              ? moth.findClosestWebThreadPoint(web)
+              : { x: moth.x, y: moth.y };
             moth.tangledInWeb = web.ref;
-            moth.tangleTimer = 3.6;
-            moth.tangleAnchorX = moth.x;
-            moth.tangleAnchorY = moth.y;
+            moth.tangleTimer = 3.8;
+            moth.tangleAnchorX = anchorPt.x;
+            moth.tangleAnchorY = anchorPt.y;
+            moth.x = anchorPt.x;
+            moth.y = anchorPt.y;
             if (!isBusyHunting) {
               this.attackMoth(moth, true);
             }
@@ -514,8 +519,8 @@ class RealisticSpider {
         }
       }
 
-      if (moth.tangledInWeb && !isBusyHunting && this.autoHuntCooldown <= 0) {
-        this.autoHuntCooldown = 1.8;
+      if (moth.tangledInWeb && !isBusyHunting) {
+        this.autoHuntCooldown = 1.6;
         this.attackMoth(moth, true);
         return;
       }
