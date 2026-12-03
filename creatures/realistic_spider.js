@@ -132,6 +132,17 @@ class RealisticSpider {
     this.heading = -Math.PI * 0.75;
     this.turnRateActual = 0;
 
+    // Анимация входа из-за угла/грани, уборки щёткой и выхода за грань экрана
+    this.isEnteringFromEdge = false;
+    this.exitComplete = false;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
+    this.brushCleanupTimer = 0;
+    this.brushPhase = 'approach';
+    this.brushSweepTimer = 0;
+    this.brushTarget = null;
+    this.brushContext = null;
+
     this.legConfigs = [
       { side: -1, hipX: -4.2, hipY: 7.5, forwardPull: 28, spreadOut: 16, seg1: 22, seg2: 21, stepThreshold: 14.5, stepRate: 8.8, phase: 0.2, freq: 3.1, isFront: true },
       { side: 1, hipX: 4.2, hipY: 7.5, forwardPull: 28, spreadOut: 16, seg1: 22, seg2: 21, stepThreshold: 17.5, stepRate: 7.6, phase: 2.1, freq: 2.7, isFront: true },
@@ -204,6 +215,361 @@ class RealisticSpider {
     this.time = randomBetween(0, 10);
 
     this.rollPersonality(options.archetype || null);
+  }
+
+  clearPreyTarget() {
+    if (this.preyMoth) {
+      if (this.preyMoth.state === 'targeted') {
+        this.preyMoth.state = 'flutter';
+      }
+      this.preyMoth = null;
+    }
+    this.huntWindupTimer = 0;
+  }
+
+  resetExitAndCleanupState() {
+    this.exitComplete = false;
+    this.isEnteringFromEdge = false;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
+    this.brushCleanupTimer = 0;
+    this.brushPhase = 'approach';
+    this.brushSweepTimer = 0;
+    this.brushTarget = null;
+    this.brushContext = null;
+    this.lockedSpotX = null;
+    this.lockedSpotY = null;
+    this.cursorReactionTimer = 0;
+    this.clearPreyTarget();
+  }
+
+  isMothValidTarget(moth, activeMoths = null) {
+    if (!moth || typeof moth !== 'object') return false;
+    if (moth.isHidden) return false;
+    if (moth.state === 'cocooned' || moth.state === 'eliminated') return false;
+    if (typeof moth.x !== 'number' || typeof moth.y !== 'number') return false;
+    if (Number.isNaN(moth.x) || Number.isNaN(moth.y)) return false;
+    if (Array.isArray(activeMoths)) {
+      if (activeMoths.length === 0 || !activeMoths.includes(moth)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  snapLegsToCurrentPose() {
+    for (let i = 0; i < this.legConfigs.length; i += 1) {
+      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0, 0, 0);
+      this.legs[i].footX = ideal.x;
+      this.legs[i].footY = ideal.y;
+      this.legs[i].startX = ideal.x;
+      this.legs[i].startY = ideal.y;
+      this.legs[i].goalX = ideal.x;
+      this.legs[i].goalY = ideal.y;
+      this.legs[i].stepping = false;
+      this.legs[i].stepProgress = 0;
+      this.legs[i].liftHeight = 0;
+    }
+  }
+
+  enterFromEdge(boundsWidth = 1280, boundsHeight = 720, corner = 'bottom-right') {
+    const w = Math.max(200, boundsWidth);
+    const h = Math.max(200, boundsHeight);
+    this.resetExitAndCleanupState();
+    this.isEnteringFromEdge = true;
+    this.state = 'prowl';
+    this.previousState = 'prowl';
+
+    const spot = this.getFavoriteCornerTarget(w, h);
+    if (corner === 'top-left') {
+      this.x = -18;
+      this.y = -18;
+    } else if (corner === 'top-right') {
+      this.x = w + 18;
+      this.y = -18;
+    } else if (corner === 'bottom-left') {
+      this.x = -18;
+      this.y = h + 18;
+    } else {
+      this.x = w + 18;
+      this.y = h + 18;
+    }
+
+    this.targetX = spot.x;
+    this.targetY = spot.y;
+    this.heading = Math.atan2(this.targetY - this.y, this.targetX - this.x);
+    this.snapLegsToCurrentPose();
+  }
+
+  beginExitToEdge(boundsWidth = 1280, boundsHeight = 720) {
+    const w = Math.max(200, boundsWidth);
+    const h = Math.max(200, boundsHeight);
+    this.resetExitAndCleanupState();
+    this.isClicked = false;
+    this.state = 'exiting';
+
+    const candidates = [
+      { x: w + 34, y: h + 34 },
+      { x: w + 34, y: clamp(this.y, 20, h - 20) },
+      { x: clamp(this.x, 20, w - 20), y: h + 34 },
+      { x: -34, y: clamp(this.y, 20, h - 20) },
+      { x: clamp(this.x, 20, w - 20), y: -34 }
+    ];
+
+    let best = candidates[0];
+    let bestDist = Infinity;
+    for (const c of candidates) {
+      const d = Math.hypot(c.x - this.x, c.y - this.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = c;
+      }
+    }
+
+    this.exitTargetX = best.x;
+    this.exitTargetY = best.y;
+    this.heading = Math.atan2(this.exitTargetY - this.y, this.exitTargetX - this.x);
+  }
+
+  releaseMothFromCocoonOrWeb(moth) {
+    if (!moth) return;
+    moth.tangledInWeb = null;
+    moth.tangleTimer = 0;
+    moth.tangleAnchorX = null;
+    moth.tangleAnchorY = null;
+    moth.cocoonProgress = 0;
+    moth.opacity = 1;
+    if (moth.state === 'cocooned' || moth.state === 'eliminated' || moth.state === 'targeted') {
+      moth.state = 'flutter';
+    }
+  }
+
+  beginBrushCleanupAndExit(boundsWidth = 1280, boundsHeight = 720, context = {}) {
+    const hasCocoons = Array.isArray(this.cocoons) && this.cocoons.some((c) => c && c.alpha > 0.01);
+    const hasWebs = Array.isArray(this.webs) && this.webs.some((w) => w && w.progress > 0);
+
+    if (!hasCocoons && !hasWebs) {
+      this.releaseTangledCreaturesFromWeb(null, context.moths || null, context.fireflies || null);
+      this.beginExitToEdge(boundsWidth, boundsHeight);
+      return;
+    }
+
+    this.resetExitAndCleanupState();
+    this.isClicked = false;
+    this.pendingWeb = null;
+    this.pendingWebTimer = 0;
+    this.inspectingWeb = null;
+    this.brushContext = context;
+    this.brushCleanupTimer = 5.5;
+    this.brushPhase = 'approach';
+    this.brushSweepTimer = 0;
+    this.brushTarget = null;
+    this.state = 'brush_cleanup';
+  }
+
+  pickNextBrushTarget() {
+    if (Array.isArray(this.cocoons) && this.cocoons.length > 0) {
+      let bestC = null;
+      let bestD = Infinity;
+      for (const c of this.cocoons) {
+        if (!c || c.alpha <= 0.01) continue;
+        const d = Math.hypot(c.x - this.x, c.y - this.y);
+        if (d < bestD) {
+          bestD = d;
+          bestC = c;
+        }
+      }
+      if (bestC) {
+        return { kind: 'cocoon', ref: bestC, x: bestC.x, y: bestC.y };
+      }
+    }
+
+    if (Array.isArray(this.webs) && this.webs.length > 0) {
+      let bestW = null;
+      let bestD = Infinity;
+      for (const w of this.webs) {
+        if (!w || w.progress <= 0) continue;
+        const anchor = Array.isArray(w.waypoints) && w.waypoints.length > 0 ? w.waypoints[0] : { x: w.centerX, y: w.centerY };
+        const tx = anchor.x ?? w.centerX;
+        const ty = anchor.y ?? w.centerY;
+        const d = Math.hypot(tx - this.x, ty - this.y);
+        if (d < bestD) {
+          bestD = d;
+          bestW = w;
+        }
+      }
+      if (bestW) {
+        return { kind: 'web', ref: bestW, x: bestW.centerX, y: bestW.centerY };
+      }
+    }
+
+    return null;
+  }
+
+  finishBrushTarget(target, boundsWidth, boundsHeight) {
+    if (!target) return;
+    const moths = this.brushContext?.moths || null;
+    const fireflies = this.brushContext?.fireflies || null;
+
+    if (target.kind === 'cocoon') {
+      const idx = this.cocoons.indexOf(target.ref);
+      if (idx !== -1) {
+        const c = this.cocoons[idx];
+        if (c.moth) {
+          this.releaseMothFromCocoonOrWeb(c.moth);
+          if (typeof c.moth.reset === 'function') {
+            c.moth.reset(boundsWidth, boundsHeight, true);
+          }
+        }
+        this.cocoons.splice(idx, 1);
+      }
+      if (this.activeCocoon === target.ref) {
+        this.activeCocoon = null;
+      }
+    } else if (target.kind === 'web') {
+      const idx = this.webs.indexOf(target.ref);
+      if (idx !== -1) {
+        this.webs.splice(idx, 1);
+      }
+      if (this.activeWeb === target.ref) {
+        this.activeWeb = this.webs[this.webs.length - 1] || null;
+      }
+      this.releaseTangledCreaturesFromWeb(target.ref, moths, fireflies);
+    }
+  }
+
+  updateBrushCleanup(dt, boundsWidth, boundsHeight) {
+    this.brushCleanupTimer = Math.max(0, this.brushCleanupTimer - dt);
+
+    const remainingCocoons = Array.isArray(this.cocoons) && this.cocoons.some((c) => c && c.alpha > 0.01);
+    const remainingWebs = Array.isArray(this.webs) && this.webs.some((w) => w && w.progress > 0);
+
+    if ((!remainingCocoons && !remainingWebs) || this.brushCleanupTimer <= 0) {
+      for (const c of this.cocoons) {
+        if (c && c.moth) {
+          this.releaseMothFromCocoonOrWeb(c.moth);
+        }
+      }
+      this.cocoons = [];
+      this.activeCocoon = null;
+      this.webs = [];
+      this.activeWeb = null;
+      this.releaseTangledCreaturesFromWeb(null, this.brushContext?.moths || null, this.brushContext?.fireflies || null);
+      this.beginExitToEdge(boundsWidth, boundsHeight);
+      return false;
+    }
+
+    if (!this.brushTarget) {
+      this.brushTarget = this.pickNextBrushTarget();
+      this.brushPhase = 'approach';
+      this.brushSweepTimer = 0;
+    }
+
+    if (!this.brushTarget) {
+      this.beginExitToEdge(boundsWidth, boundsHeight);
+      return false;
+    }
+
+    if (this.brushTarget.kind === 'cocoon') {
+      if (!this.cocoons.includes(this.brushTarget.ref) || this.brushTarget.ref.alpha <= 0.01) {
+        this.brushTarget = null;
+        this.brushPhase = 'approach';
+        return true;
+      }
+      this.brushTarget.x = this.brushTarget.ref.x;
+      this.brushTarget.y = this.brushTarget.ref.y;
+    } else if (this.brushTarget.kind === 'web') {
+      if (!this.webs.includes(this.brushTarget.ref) || this.brushTarget.ref.progress <= 0) {
+        this.brushTarget = null;
+        this.brushPhase = 'approach';
+        return true;
+      }
+      this.brushTarget.x = this.brushTarget.ref.centerX;
+      this.brushTarget.y = this.brushTarget.ref.centerY;
+    }
+
+    if (this.brushPhase === 'approach') {
+      const dist = this.moveToward(
+        this.brushTarget.x,
+        this.brushTarget.y,
+        135,
+        dt,
+        boundsWidth,
+        boundsHeight,
+        10.5,
+        this.brushContext || {}
+      );
+      this.weightShift = Math.sin(this.time * 5.5) * 0.22;
+      if (dist <= 28) {
+        this.brushPhase = 'sweep';
+        this.brushSweepTimer = 0.65;
+      }
+      return true;
+    }
+
+    this.brushSweepTimer = Math.max(0, this.brushSweepTimer - dt);
+    const sweepProgress = 1 - clamp(this.brushSweepTimer / 0.65, 0, 1);
+    const sweepOsc = Math.sin(this.time * 18);
+    this.weightShift = sweepOsc * 0.42;
+    this.turnTowardAngle(
+      Math.atan2(this.brushTarget.y - this.y, this.brushTarget.x - this.x) + sweepOsc * 0.35,
+      12,
+      dt
+    );
+
+    if (this.brushTarget.kind === 'cocoon') {
+      const c = this.brushTarget.ref;
+      c.wrapping = false;
+      c.fading = false;
+      c.alpha = Math.max(0, (1 - sweepProgress) * 0.95);
+      c.weaveProgress = Math.max(0, (1 - sweepProgress) * c.weaveProgress);
+      if (c.moth) {
+        c.moth.cocoonProgress = c.weaveProgress;
+        c.moth.opacity = clamp(0.35 + sweepProgress * 0.65, 0.35, 1);
+      }
+    } else if (this.brushTarget.kind === 'web') {
+      const w = this.brushTarget.ref;
+      w.progress = Math.max(0, w.progress - dt * 1.85);
+    }
+
+    if (this.brushSweepTimer <= 0) {
+      this.finishBrushTarget(this.brushTarget, boundsWidth, boundsHeight);
+      this.brushTarget = null;
+      this.brushPhase = 'approach';
+    }
+
+    return true;
+  }
+
+  releaseTangledCreaturesFromWeb(webRef = null, moths = null, fireflies = null) {
+    if (Array.isArray(moths)) {
+      for (const m of moths) {
+        if (!m || m.state === 'cocooned' || m.state === 'eliminated') continue;
+        if (webRef && m.tangledInWeb !== webRef) continue;
+        if (!webRef && !m.tangledInWeb && m.state !== 'targeted') continue;
+        m.tangledInWeb = null;
+        m.tangleTimer = 0;
+        m.tangleAnchorX = null;
+        m.tangleAnchorY = null;
+        if (m.state === 'targeted' && (!webRef || this.preyMoth === m)) {
+          m.state = 'flutter';
+          if (this.preyMoth === m) {
+            this.preyMoth = null;
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(fireflies)) {
+      for (const f of fireflies) {
+        if (!f || f.isHidden || f.isConsumed || !f.isTangled) continue;
+        if (f.tangledWebType && f.tangledWebType !== 'hunter') continue;
+        if (webRef && f.tangledWebRef && f.tangledWebRef !== webRef) continue;
+        if (typeof f.releaseFromWeb === 'function') {
+          f.releaseFromWeb();
+        }
+      }
+    }
   }
 
   rollPersonality(forcedArchetype = null) {
@@ -286,7 +652,9 @@ class RealisticSpider {
     };
   }
 
-  constrainPosition(boundsWidth, boundsHeight, context = {}) {
+  constrainPosition(boundsWidth, boundsHeight, context = {}, allowEdge = false) {
+    if (allowEdge || this.state === 'exiting' || this.state === 'brush_cleanup' || this.isEnteringFromEdge) return;
+
     const safeH = heightSafe(boundsHeight, this.margin);
     const maxW = Math.max(this.margin + 10, boundsWidth - this.margin);
     this.x = clamp(this.x, this.margin, maxW);
@@ -359,10 +727,12 @@ class RealisticSpider {
   }
 
   respawnForSession(boundsWidth, boundsHeight, context = {}) {
-    this.rollPersonality();
+    this.releaseTangledCreaturesFromWeb(null, context?.moths || null, context?.fireflies || null);
+    this.resetExitAndCleanupState();
     this.isClicked = false;
-    this.preyMoth = null;
-    this.huntWindupTimer = 0;
+    this.webs = [];
+    this.activeWeb = null;
+    this.cocoons = [];
     this.activeCocoon = null;
     this.pendingWeb = null;
     this.pendingWebTimer = 0;
@@ -370,8 +740,6 @@ class RealisticSpider {
     this.inspectingWeb = null;
     this.webInspectTimer = 0;
     this.autoHuntCooldown = 0;
-    this.lockedSpotX = null;
-    this.lockedSpotY = null;
     this.ambushStillTimer = 0;
     this.impulseCooldown = randomBetween(1.2, 3.0);
     this.impulseBurstTimer = 0;
@@ -381,7 +749,6 @@ class RealisticSpider {
     this.curiosityGreenBlend = 0;
     this.ambushYellowBlend = 0;
     this.cursorReaction = 'threat';
-    this.cursorReactionTimer = 0;
     this.provocationSurgeTimer = 0;
     this.provocationCooldown = 0;
     this.irritationPhase = 0;
@@ -389,28 +756,8 @@ class RealisticSpider {
     this.abdomenSway = 0;
     this.time = randomBetween(0, 12);
 
-    const spot = this.getFavoriteCornerTarget(boundsWidth, boundsHeight);
-    this.x = spot.x;
-    this.y = spot.y;
-    this.targetX = spot.x;
-    this.targetY = spot.y;
-    this.heading = randomBetween(-Math.PI, Math.PI);
-    this.constrainPosition(boundsWidth, boundsHeight, context);
-
-    for (let i = 0; i < this.legConfigs.length; i += 1) {
-      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0, 0, 0);
-      this.legs[i].footX = ideal.x;
-      this.legs[i].footY = ideal.y;
-      this.legs[i].startX = ideal.x;
-      this.legs[i].startY = ideal.y;
-      this.legs[i].goalX = ideal.x;
-      this.legs[i].goalY = ideal.y;
-      this.legs[i].stepping = false;
-      this.legs[i].stepProgress = 0;
-      this.legs[i].liftHeight = 0;
-    }
-
-    this.enterState('prowl', boundsWidth, boundsHeight);
+    this.enterFromEdge(boundsWidth, boundsHeight, 'bottom-right');
+    this.enterState('prowl', boundsWidth, boundsHeight, null, null, context);
   }
 
   localToWorld(lx, ly, cx, cy, heading) {
@@ -430,10 +777,14 @@ class RealisticSpider {
     return this.localToWorld(lx, ly, cx, cy, heading);
   }
 
-  attackMoth(moth, activeStyle = false) {
-    if (!moth || moth.state === 'cocooned' || moth.state === 'eliminated') return;
+  attackMoth(moth, activeStyle = false, activeMoths = null) {
+    if (this.state === 'exiting' || this.state === 'brush_cleanup' || this.exitComplete) return;
+    if (!this.isMothValidTarget(moth, activeMoths)) return;
     if (this.state === 'weave') {
       this.rememberInterruptedWeb();
+    }
+    if (this.preyMoth && this.preyMoth !== moth && this.preyMoth.state === 'targeted') {
+      this.preyMoth.state = 'flutter';
     }
     this.preyMoth = moth;
     this.scoutPauseTimer = 0;
@@ -476,6 +827,13 @@ class RealisticSpider {
   }
 
   evaluateMoths(moths, damageMarks, dt, context = {}) {
+    if (this.preyMoth && !this.isMothValidTarget(this.preyMoth, moths)) {
+      this.clearPreyTarget();
+      if (this.state === 'hunt_moth') {
+        this.state = 'prowl';
+      }
+    }
+
     if (!Array.isArray(moths) || moths.length === 0) return;
     if (this.autoHuntCooldown > 0) {
       this.autoHuntCooldown = Math.max(0, this.autoHuntCooldown - dt);
@@ -496,7 +854,7 @@ class RealisticSpider {
     const isBusyHunting = this.state === 'hunt_moth' || this.state === 'wrap_cocoon';
 
     for (const moth of moths) {
-      if (!moth || moth.state === 'cocooned' || moth.state === 'eliminated') continue;
+      if (!this.isMothValidTarget(moth, moths)) continue;
 
       if (!moth.tangledInWeb && moth.state !== 'targeted' && snareWebs.length > 0) {
         for (const web of snareWebs) {
@@ -512,7 +870,7 @@ class RealisticSpider {
             moth.x = anchorPt.x;
             moth.y = anchorPt.y;
             if (!isBusyHunting) {
-              this.attackMoth(moth, true);
+              this.attackMoth(moth, true, moths);
             }
             break;
           }
@@ -521,14 +879,14 @@ class RealisticSpider {
 
       if (moth.tangledInWeb && !isBusyHunting) {
         this.autoHuntCooldown = 1.6;
-        this.attackMoth(moth, true);
+        this.attackMoth(moth, true, moths);
         return;
       }
 
       const holeCount = marksByMoth.get(moth.uid) || 0;
       if (holeCount > AUTO_HUNT_HOLE_THRESHOLD && !isBusyHunting && this.autoHuntCooldown <= 0) {
         this.autoHuntCooldown = 2.5;
-        this.attackMoth(moth, true);
+        this.attackMoth(moth, true, moths);
         return;
       }
 
@@ -538,14 +896,15 @@ class RealisticSpider {
         const huntChancePerSec = 0.045 + tr.aggression * 0.15 + tr.impulsivity * 0.09;
         if (distToMoth <= noticeRadius && Math.random() < dt * huntChancePerSec) {
           this.autoHuntCooldown = 3.0;
-          this.attackMoth(moth, tr.aggression >= 0.6 || tr.impulsivity >= 0.65);
+          this.attackMoth(moth, tr.aggression >= 0.6 || tr.impulsivity >= 0.65, moths);
           return;
         }
       }
     }
   }
 
-  clearWebs() {
+  clearWebs(moths = null, fireflies = null) {
+    this.releaseTangledCreaturesFromWeb(null, moths, fireflies);
     this.webs = [];
     this.activeWeb = null;
     this.pendingWeb = null;
@@ -553,26 +912,17 @@ class RealisticSpider {
     this.resumingPendingWeb = false;
     this.inspectingWeb = null;
     this.webInspectTimer = 0;
+    this.brushTarget = null;
 
     for (const c of this.cocoons) {
       if (c.moth) {
-        c.moth.state = 'eliminated';
-        c.moth.opacity = 0;
-        c.moth.cocoonProgress = 0;
+        this.releaseMothFromCocoonOrWeb(c.moth);
       }
     }
     this.cocoons = [];
     this.activeCocoon = null;
 
-    if (this.preyMoth) {
-      if (this.preyMoth.state === 'cocooned') {
-        this.preyMoth.state = 'eliminated';
-        this.preyMoth.opacity = 0;
-      } else if (this.preyMoth.state === 'targeted') {
-        this.preyMoth.state = 'flutter';
-      }
-      this.preyMoth = null;
-    }
+    this.clearPreyTarget();
 
     if (this.state === 'weave' || this.state === 'hunt_moth' || this.state === 'wrap_cocoon') {
       this.enterState('prowl', window.innerWidth, window.innerHeight);
@@ -580,6 +930,8 @@ class RealisticSpider {
   }
 
   resize(width, height) {
+    if (this.state === 'exiting' || this.state === 'brush_cleanup' || this.isEnteringFromEdge) return;
+
     const safeH = heightSafe(height, this.margin);
     const maxW = Math.max(this.margin + 10, width - this.margin);
     const prevX = this.x;
@@ -641,14 +993,19 @@ class RealisticSpider {
   }
 
   isPointNear(px, py) {
+    if (this.state === 'exiting' || this.state === 'brush_cleanup' || this.exitComplete || this.isEnteringFromEdge) return false;
     return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
   }
 
   toggleClicked() {
+    if (this.state === 'exiting' || this.state === 'brush_cleanup' || this.exitComplete) return;
     this.isClicked = !this.isClicked;
     if (this.isClicked) {
       if (this.state === 'weave') {
         this.rememberInterruptedWeb();
+      }
+      if (this.state === 'hunt_moth') {
+        this.clearPreyTarget();
       }
       this.threatDisplayTimer = 2.4;
       this.cursorReaction = 'threat';
@@ -729,7 +1086,7 @@ class RealisticSpider {
     };
   }
 
-  buildPredatorWeb(boundsWidth, boundsHeight) {
+  buildPredatorWeb(boundsWidth, boundsHeight, context = {}) {
     const safeH = heightSafe(boundsHeight, this.margin);
     const maxW = Math.max(this.margin + 20, boundsWidth - this.margin);
     const cx = clamp(this.x + randomBetween(-8, 8), this.margin, maxW);
@@ -1170,6 +1527,7 @@ class RealisticSpider {
 
     if (this.webs.length >= MAX_HUNTER_WEBS) {
       const removed = this.webs.shift();
+      this.releaseTangledCreaturesFromWeb(removed, context.moths || null, context.fireflies || null);
       if (removed === this.pendingWeb) {
         this.pendingWeb = null;
         this.pendingWebTimer = 0;
@@ -1190,7 +1548,7 @@ class RealisticSpider {
     this.lockedSpotY = clamp(cy + Math.sin(awayAngle) * this.standoffDistance, this.margin, safeH);
   }
 
-  enterState(nextState, boundsWidth, boundsHeight, cursorX = null, cursorY = null) {
+  enterState(nextState, boundsWidth, boundsHeight, cursorX = null, cursorY = null, context = {}) {
     if (
       this.state === 'weave' &&
       nextState !== 'weave'
@@ -1199,10 +1557,20 @@ class RealisticSpider {
     }
 
     if (
+      this.state === 'hunt_moth' &&
+      nextState !== 'hunt_moth' &&
+      nextState !== 'wrap_cocoon'
+    ) {
+      this.clearPreyTarget();
+    }
+
+    if (
       nextState !== 'approach_cursor' &&
       nextState !== 'grab_stance' &&
       nextState !== 'hunt_moth' &&
-      nextState !== 'wrap_cocoon'
+      nextState !== 'wrap_cocoon' &&
+      nextState !== 'brush_cleanup' &&
+      nextState !== 'exiting'
     ) {
       this.previousState = nextState;
       this.lockedSpotX = null;
@@ -1235,7 +1603,7 @@ class RealisticSpider {
         this.resumingPendingWeb = false;
       } else {
         this.resumingPendingWeb = false;
-        this.buildPredatorWeb(boundsWidth, boundsHeight);
+        this.buildPredatorWeb(boundsWidth, boundsHeight, context);
       }
     } else if (nextState === 'approach_cursor') {
       this.ambushStillTimer = 0;
@@ -1268,9 +1636,11 @@ class RealisticSpider {
     this.turnRateActual = dt > 0 ? deltaAngle / dt : 0;
   }
 
-  moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 9.0, context = {}) {
-    const safeH = heightSafe(boundsHeight, this.margin);
-    const maxW = Math.max(this.margin + 10, boundsWidth - this.margin);
+  moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 9.0, context = {}, allowEdge = false) {
+    const minX = allowEdge ? -40 : this.margin;
+    const minY = allowEdge ? -40 : this.margin;
+    const maxX = allowEdge ? Math.max(40, boundsWidth + 40) : Math.max(this.margin + 10, boundsWidth - this.margin);
+    const maxY = allowEdge ? Math.max(40, boundsHeight + 40) : heightSafe(boundsHeight, this.margin);
     const dx = destX - this.x;
     const dy = destY - this.y;
     const dist = Math.hypot(dx, dy);
@@ -1280,9 +1650,9 @@ class RealisticSpider {
       this.turnTowardAngle(desiredHeading, turnSpeed, dt);
 
       const step = Math.min(dist, speed * dt);
-      this.x = clamp(this.x + (dx / dist) * step, this.margin, maxW);
-      this.y = clamp(this.y + (dy / dist) * step, this.margin, safeH);
-      this.constrainPosition(boundsWidth, boundsHeight, context);
+      this.x = clamp(this.x + (dx / dist) * step, minX, maxX);
+      this.y = clamp(this.y + (dy / dist) * step, minY, maxY);
+      this.constrainPosition(boundsWidth, boundsHeight, context, allowEdge);
     } else {
       this.turnRateActual = 0;
     }
@@ -1290,7 +1660,7 @@ class RealisticSpider {
     return dist;
   }
 
-  updateLegPhysics(dt, speedMag, isGrabStance = false, isAmbushStill = false, isFreezeStill = false, isBurstMove = false) {
+  updateLegPhysics(dt, speedMag, isGrabStance = false, isAmbushStill = false, isFreezeStill = false, isBurstMove = false, isBrushSweeping = false) {
     if (isFreezeStill) {
       for (const leg of this.legs) {
         leg.stepping = false;
@@ -1300,13 +1670,32 @@ class RealisticSpider {
       return;
     }
 
-    const burstFactor = isBurstMove || this.turnRateActual > 2.2 ? 1.55 : 1.0;
+    const burstFactor = isBrushSweeping ? 1.85 : isBurstMove || this.turnRateActual > 2.2 ? 1.55 : 1.0;
     const speedFactor = (isGrabStance ? 0.9 : clamp(0.75 + speedMag / 140, 0.75, 1.45)) * burstFactor;
     let airborneCount = this.legs.filter((l) => l.stepping).length;
 
     for (let i = 0; i < this.legConfigs.length; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
+
+      if (isBrushSweeping && cfg.isFront && !leg.stepping && Math.random() < dt * 11) {
+        leg.stepping = true;
+        leg.stepProgress = 0;
+        leg.startX = leg.footX;
+        leg.startY = leg.footY;
+        const sweepSide = Math.sin(this.time * 18 + i) * 16;
+        const brushGoal = this.localToWorld(
+          cfg.hipX + cfg.side * (cfg.spreadOut + 6) + sweepSide,
+          cfg.hipY + cfg.forwardPull + 12,
+          this.x,
+          this.y,
+          this.heading
+        );
+        leg.goalX = brushGoal.x;
+        leg.goalY = brushGoal.y;
+        leg.arcSide = cfg.side * 6.5;
+        airborneCount += 1;
+      }
 
       const driftAmp = isAmbushStill ? 0.35 : speedMag > 3 ? 3.8 : 2.0;
       const individualDrift =
@@ -1334,7 +1723,7 @@ class RealisticSpider {
 
         leg.footX = leg.startX + (leg.goalX - leg.startX) * smooth + perpX;
         leg.footY = leg.startY + (leg.goalY - leg.startY) * smooth + perpY;
-        leg.liftHeight = Math.sin(t * Math.PI) * (isGrabStance && cfg.isFront ? 6.2 : isAmbushStill ? 1.4 : 4.6);
+        leg.liftHeight = Math.sin(t * Math.PI) * (isBrushSweeping && cfg.isFront ? 8.5 : isGrabStance && cfg.isFront ? 6.2 : isAmbushStill ? 1.4 : 4.6);
 
         if (leg.stepProgress >= 1) {
           leg.stepping = false;
@@ -1425,7 +1814,7 @@ class RealisticSpider {
         }
       }
     }
-    if (this.preyMoth && this.preyMoth.state !== 'cocooned') {
+    if (this.isMothValidTarget(this.preyMoth, context.moths)) {
       const d = Math.hypot(this.preyMoth.x - this.x, this.preyMoth.y - this.y);
       if (d < bestDist) {
         bestDist = d;
@@ -1436,6 +1825,42 @@ class RealisticSpider {
   }
 
   update(dt, cursorX, cursorY, boundsWidth, boundsHeight, context = {}) {
+    if (this.exitComplete) return;
+
+    if (this.state === 'brush_cleanup') {
+      this.brushContext = context;
+      const oldX = this.x;
+      const oldY = this.y;
+      this.time += dt * 1.5;
+      const stillCleaning = this.updateBrushCleanup(dt, boundsWidth, boundsHeight);
+      if (stillCleaning) {
+        const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+        const isSweeping = this.brushPhase === 'sweep';
+        this.updateLegPhysics(dt, speedMag, false, false, false, isSweeping, isSweeping);
+      }
+      return;
+    }
+
+    if (this.state === 'exiting') {
+      const dist = this.moveToward(
+        this.exitTargetX ?? boundsWidth + 34,
+        this.exitTargetY ?? boundsHeight + 34,
+        135,
+        dt,
+        boundsWidth,
+        boundsHeight,
+        10.0,
+        context,
+        true
+      );
+      this.time += dt * 1.55;
+      this.updateLegPhysics(dt, 135, false, false, false, true, false);
+      if (dist <= 6 || this.x < -28 || this.y < -28 || this.x > boundsWidth + 28 || this.y > boundsHeight + 28) {
+        this.exitComplete = true;
+      }
+      return;
+    }
+
     if (Array.isArray(context.damageMarks)) {
       this.lastDamageMarks = context.damageMarks;
     }
@@ -1448,7 +1873,9 @@ class RealisticSpider {
       }
     }
 
-    this.evaluateMoths(context.moths, context.damageMarks, dt, context);
+    if (!this.isEnteringFromEdge) {
+      this.evaluateMoths(context.moths, context.damageMarks, dt, context);
+    }
 
     const tr = this.temperament;
     const oldX = this.x;
@@ -1464,6 +1891,7 @@ class RealisticSpider {
     if (this.huntWindupTimer > 0) this.huntWindupTimer = Math.max(0, this.huntWindupTimer - dt);
 
     const inCursorZone =
+      !this.isEnteringFromEdge &&
       (this.state === 'approach_cursor' || this.state === 'grab_stance') &&
       (this.isClicked || (hasValidCursor && distToCursor < this.deaggroRadius));
 
@@ -1473,18 +1901,19 @@ class RealisticSpider {
 
     const threatRadius = this.aggroRadius * (0.85 + tr.aggression * 0.2 + tr.vigilance * 0.12);
     if (
+      !this.isEnteringFromEdge &&
       (this.state === 'prowl' || this.state === 'weave') &&
       hasValidCursor &&
       distToCursor <= threatRadius
     ) {
       this.chooseCursorReaction();
       if (this.cursorReaction === 'freeze') {
-        this.enterState('grab_stance', boundsWidth, boundsHeight, cursorX, cursorY);
+        this.enterState('grab_stance', boundsWidth, boundsHeight, cursorX, cursorY, context);
       } else if (this.cursorReaction === 'threat' && tr.aggression >= 0.65 && Math.random() < tr.aggression * 0.65) {
         this.threatDisplayTimer = 1.3 + tr.aggression * 1.1;
-        this.enterState('grab_stance', boundsWidth, boundsHeight, cursorX, cursorY);
+        this.enterState('grab_stance', boundsWidth, boundsHeight, cursorX, cursorY, context);
       } else {
-        this.enterState('approach_cursor', boundsWidth, boundsHeight, cursorX, cursorY);
+        this.enterState('approach_cursor', boundsWidth, boundsHeight, cursorX, cursorY, context);
       }
     } else if (
       (this.state === 'approach_cursor' || this.state === 'grab_stance') &&
@@ -1492,7 +1921,7 @@ class RealisticSpider {
       this.threatDisplayTimer <= 0 &&
       (!hasValidCursor || distToCursor >= this.deaggroRadius || this.cursorReactionTimer <= 0)
     ) {
-      this.enterState(this.previousState || 'prowl', boundsWidth, boundsHeight);
+      this.enterState(this.previousState || 'prowl', boundsWidth, boundsHeight, null, null, context);
     }
 
     const targetIrritationPulse =
@@ -1551,10 +1980,9 @@ class RealisticSpider {
     this.abdomenSway *= Math.pow(0.15, dt);
 
     if (this.state === 'hunt_moth') {
-      if (!this.preyMoth || this.preyMoth.state === 'cocooned' || this.preyMoth.state === 'eliminated') {
-        this.preyMoth = null;
-        this.huntWindupTimer = 0;
-        this.enterState('prowl', boundsWidth, boundsHeight);
+      if (!this.isMothValidTarget(this.preyMoth, context.moths)) {
+        this.clearPreyTarget();
+        this.enterState('prowl', boundsWidth, boundsHeight, null, null, context);
       } else if (this.huntWindupTimer > 0) {
         isAmbushStill = true;
         this.turnTowardAngle(Math.atan2(this.preyMoth.y - this.y, this.preyMoth.x - this.x), 11, dt);
@@ -1578,6 +2006,10 @@ class RealisticSpider {
         this.weightShift = Math.sin(this.time * (5.5 + tr.impulsivity * 2.5)) * 0.26;
         if (distToMoth <= 24) {
           const frontSpot = this.localToWorld(0, 18, this.x, this.y, this.heading);
+          this.preyMoth.tangledInWeb = null;
+          this.preyMoth.tangleTimer = 0;
+          this.preyMoth.tangleAnchorX = null;
+          this.preyMoth.tangleAnchorY = null;
           this.preyMoth.startCocoon(this.lastDamageMarks);
           const newCocoon = {
             x: clamp(frontSpot.x, this.margin * 0.5, boundsWidth - this.margin * 0.5),
@@ -1611,7 +2043,7 @@ class RealisticSpider {
           dt
         );
       } else {
-        this.enterState('prowl', boundsWidth, boundsHeight);
+        this.enterState('prowl', boundsWidth, boundsHeight, null, null, context);
       }
     } else if (this.state === 'approach_cursor' || this.state === 'grab_stance') {
       if (this.cursorReaction === 'freeze') {
@@ -1677,7 +2109,7 @@ class RealisticSpider {
             this.x = spotX;
             this.y = spotY;
             this.constrainPosition(boundsWidth, boundsHeight, context);
-            this.enterState('grab_stance', boundsWidth, boundsHeight, cursorX, cursorY);
+            this.enterState('grab_stance', boundsWidth, boundsHeight, cursorX, cursorY, context);
           }
         } else {
           isGrabStance = true;
@@ -1696,95 +2128,105 @@ class RealisticSpider {
         }
       }
     } else if (this.state === 'prowl') {
-      this.stateTimer -= dt;
-
-      if (this.webInspectTimer > 0) {
-        this.webInspectTimer = Math.max(0, this.webInspectTimer - dt);
-        this.weightShift = Math.sin(this.time * 3.4) * 0.22;
-        if (this.inspectingWeb) {
-          this.turnTowardAngle(
-            Math.atan2(this.inspectingWeb.centerY - this.y, this.inspectingWeb.centerX - this.x),
-            6.5,
-            dt
-          );
-        }
-      } else if (this.scoutPauseTimer > 0) {
-        this.scoutPauseTimer = Math.max(0, this.scoutPauseTimer - dt);
-        this.weightShift = Math.sin(this.time * 2.0) * 0.12;
-        const movingObj = this.findNearestMovingObject(context);
-        if (movingObj) {
-          this.turnTowardAngle(Math.atan2(movingObj.y - this.y, movingObj.x - this.x), 6.5, dt);
-        }
-      } else if (this.ambushStillTimer > 0) {
-        isAmbushStill = true;
-        this.ambushStillTimer = Math.max(0, this.ambushStillTimer - dt);
-        this.weightShift = Math.sin(this.time * 1.1) * 0.05;
-        if (hasValidCursor && tr.vigilance >= 0.5 && distToCursor < 150) {
-          this.turnTowardAngle(Math.atan2(cursorY - this.y, cursorX - this.x), 4.2, dt);
+      if (this.isEnteringFromEdge) {
+        const distEnter = this.moveToward(this.targetX, this.targetY, 102, dt, boundsWidth, boundsHeight, 8.5, context, true);
+        this.weightShift = Math.sin(this.time * 3.2) * 0.18;
+        if (distEnter <= 7) {
+          this.isEnteringFromEdge = false;
+          this.constrainPosition(boundsWidth, boundsHeight, context);
+          this.pickNextTarget(boundsWidth, boundsHeight);
         }
       } else {
-        if (
-          !this.resumingPendingWeb &&
-          tr.impulsivity >= 0.6 &&
-          this.impulseCooldown <= 0 &&
-          Math.random() < dt * (0.4 + tr.impulsivity * 0.8)
-        ) {
-          this.impulseCooldown = randomBetween(1.6, 3.4);
-          this.impulseBurstTimer = 0.5;
-          this.pickNextTarget(boundsWidth, boundsHeight);
-          this.turnTowardAngle(Math.atan2(this.targetY - this.y, this.targetX - this.x), 11, dt);
-        }
+        this.stateTimer -= dt;
 
-        if (!this.resumingPendingWeb && tr.curiosity >= 0.65 && Math.random() < dt * (0.2 + tr.curiosity * 0.35)) {
+        if (this.webInspectTimer > 0) {
+          this.webInspectTimer = Math.max(0, this.webInspectTimer - dt);
+          this.weightShift = Math.sin(this.time * 3.4) * 0.22;
+          if (this.inspectingWeb) {
+            this.turnTowardAngle(
+              Math.atan2(this.inspectingWeb.centerY - this.y, this.inspectingWeb.centerX - this.x),
+              6.5,
+              dt
+            );
+          }
+        } else if (this.scoutPauseTimer > 0) {
+          this.scoutPauseTimer = Math.max(0, this.scoutPauseTimer - dt);
+          this.weightShift = Math.sin(this.time * 2.0) * 0.12;
           const movingObj = this.findNearestMovingObject(context);
           if (movingObj) {
-            this.scoutPauseTimer = randomBetween(0.7, 1.4);
+            this.turnTowardAngle(Math.atan2(movingObj.y - this.y, movingObj.x - this.x), 6.5, dt);
           }
-        }
+        } else if (this.ambushStillTimer > 0) {
+          isAmbushStill = true;
+          this.ambushStillTimer = Math.max(0, this.ambushStillTimer - dt);
+          this.weightShift = Math.sin(this.time * 1.1) * 0.05;
+          if (hasValidCursor && tr.vigilance >= 0.5 && distToCursor < 150) {
+            this.turnTowardAngle(Math.atan2(cursorY - this.y, cursorX - this.x), 4.2, dt);
+          }
+        } else {
+          if (
+            !this.resumingPendingWeb &&
+            tr.impulsivity >= 0.6 &&
+            this.impulseCooldown <= 0 &&
+            Math.random() < dt * (0.4 + tr.impulsivity * 0.8)
+          ) {
+            this.impulseCooldown = randomBetween(1.6, 3.4);
+            this.impulseBurstTimer = 0.5;
+            this.pickNextTarget(boundsWidth, boundsHeight);
+            this.turnTowardAngle(Math.atan2(this.targetY - this.y, this.targetX - this.x), 11, dt);
+          }
 
-        if (tr.vigilance >= 0.6 && hasValidCursor && distToCursor < 155) {
-          this.turnTowardAngle(Math.atan2(cursorY - this.y, cursorX - this.x), 5.5, dt);
-        }
-
-        this.weightShift = Math.sin(this.time * 2.5) * 0.2;
-        const baseProwlSpeed = 96 * (0.85 + tr.impulsivity * 0.35 - tr.ambush * 0.25) * impulseBoost;
-        const dist = this.moveToward(this.targetX, this.targetY, baseProwlSpeed, dt, boundsWidth, boundsHeight, 9.0, context);
-
-        if (dist <= 9) {
-          if (this.resumingPendingWeb && this.hasValidPendingWeb()) {
-            this.enterState('weave', boundsWidth, boundsHeight);
-          } else if (this.inspectingWeb) {
-            this.inspectingWeb = null;
-            this.webInspectTimer = clamp(
-              randomBetween(0.65, 1.35) * (0.85 + tr.vigilance * 0.35 + tr.ambush * 0.25 - tr.impulsivity * 0.25),
-              0.35,
-              2.2
-            );
-          } else {
-            const webCount = this.webs.length;
-            const weaveChance =
-              webCount >= MAX_HUNTER_WEBS
-                ? 0.08
-                : clamp(0.34 + tr.vigilance * 0.22 - tr.impulsivity * 0.1, 0.16, 0.65);
-            this.enterState(Math.random() < weaveChance ? 'weave' : 'prowl', boundsWidth, boundsHeight);
-            if (this.state === 'prowl') {
-              this.pickNextTarget(boundsWidth, boundsHeight);
-              this.stateTimer = randomBetween(2.0, 4.2) * (1 + tr.ambush * 0.7 - tr.impulsivity * 0.3);
+          if (!this.resumingPendingWeb && tr.curiosity >= 0.65 && Math.random() < dt * (0.2 + tr.curiosity * 0.35)) {
+            const movingObj = this.findNearestMovingObject(context);
+            if (movingObj) {
+              this.scoutPauseTimer = randomBetween(0.7, 1.4);
             }
           }
-        } else if (this.stateTimer <= 0) {
-          if (this.resumingPendingWeb && this.hasValidPendingWeb()) {
-            this.enterState('weave', boundsWidth, boundsHeight);
-          } else {
-            this.resumingPendingWeb = false;
-            const weaveChance =
-              this.webs.length >= MAX_HUNTER_WEBS
-                ? 0.08
-                : clamp(0.32 + tr.vigilance * 0.22 - tr.impulsivity * 0.1, 0.15, 0.65);
-            this.enterState(Math.random() < weaveChance ? 'weave' : 'prowl', boundsWidth, boundsHeight);
-            if (this.state === 'prowl') {
-              this.pickNextTarget(boundsWidth, boundsHeight);
-              this.stateTimer = randomBetween(2.0, 4.2) * (1 + tr.ambush * 0.7 - tr.impulsivity * 0.3);
+
+          if (tr.vigilance >= 0.6 && hasValidCursor && distToCursor < 155) {
+            this.turnTowardAngle(Math.atan2(cursorY - this.y, cursorX - this.x), 5.5, dt);
+          }
+
+          this.weightShift = Math.sin(this.time * 2.5) * 0.2;
+          const baseProwlSpeed = 96 * (0.85 + tr.impulsivity * 0.35 - tr.ambush * 0.25) * impulseBoost;
+          const dist = this.moveToward(this.targetX, this.targetY, baseProwlSpeed, dt, boundsWidth, boundsHeight, 9.0, context);
+
+          if (dist <= 9) {
+            if (this.resumingPendingWeb && this.hasValidPendingWeb()) {
+              this.enterState('weave', boundsWidth, boundsHeight, null, null, context);
+            } else if (this.inspectingWeb) {
+              this.inspectingWeb = null;
+              this.webInspectTimer = clamp(
+                randomBetween(0.65, 1.35) * (0.85 + tr.vigilance * 0.35 + tr.ambush * 0.25 - tr.impulsivity * 0.25),
+                0.35,
+                2.2
+              );
+            } else {
+              const webCount = this.webs.length;
+              const weaveChance =
+                webCount >= MAX_HUNTER_WEBS
+                  ? 0.08
+                  : clamp(0.34 + tr.vigilance * 0.22 - tr.impulsivity * 0.1, 0.16, 0.65);
+              this.enterState(Math.random() < weaveChance ? 'weave' : 'prowl', boundsWidth, boundsHeight, null, null, context);
+              if (this.state === 'prowl') {
+                this.pickNextTarget(boundsWidth, boundsHeight);
+                this.stateTimer = randomBetween(2.0, 4.2) * (1 + tr.ambush * 0.7 - tr.impulsivity * 0.3);
+              }
+            }
+          } else if (this.stateTimer <= 0) {
+            if (this.resumingPendingWeb && this.hasValidPendingWeb()) {
+              this.enterState('weave', boundsWidth, boundsHeight, null, null, context);
+            } else {
+              this.resumingPendingWeb = false;
+              const weaveChance =
+                this.webs.length >= MAX_HUNTER_WEBS
+                  ? 0.08
+                  : clamp(0.32 + tr.vigilance * 0.22 - tr.impulsivity * 0.1, 0.15, 0.65);
+              this.enterState(Math.random() < weaveChance ? 'weave' : 'prowl', boundsWidth, boundsHeight, null, null, context);
+              if (this.state === 'prowl') {
+                this.pickNextTarget(boundsWidth, boundsHeight);
+                this.stateTimer = randomBetween(2.0, 4.2) * (1 + tr.ambush * 0.7 - tr.impulsivity * 0.3);
+              }
             }
           }
         }
@@ -1808,21 +2250,22 @@ class RealisticSpider {
             this.pendingWeb = null;
             this.pendingWebTimer = 0;
           }
-          this.enterState('prowl', boundsWidth, boundsHeight);
+          this.enterState('prowl', boundsWidth, boundsHeight, null, null, context);
         }
       } else {
-        this.enterState('prowl', boundsWidth, boundsHeight);
+        this.enterState('prowl', boundsWidth, boundsHeight, null, null, context);
       }
     }
 
-    this.constrainPosition(boundsWidth, boundsHeight, context);
+    this.constrainPosition(boundsWidth, boundsHeight, context, this.isEnteringFromEdge);
     this.updateCocoons(dt, boundsWidth, boundsHeight);
 
     const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
-    this.updateLegPhysics(dt, speedMag, isGrabStance, isAmbushStill, isFreezeStill, isBurstMove);
+    this.updateLegPhysics(dt, speedMag, isGrabStance, isAmbushStill, isFreezeStill, isBurstMove, false);
   }
 
   drawCocoonsAndWebs(ctx) {
+    if (this.state === 'exiting' || this.exitComplete) return;
     const waveTime = performance.now() * 0.001;
 
     for (let idx = 0; idx < this.cocoons.length; idx += 1) {
@@ -1914,6 +2357,7 @@ class RealisticSpider {
   }
 
   drawWeb(ctx) {
+    if (this.state === 'exiting' || this.exitComplete) return;
     if (!Array.isArray(this.webs) || this.webs.length === 0) return;
 
     ctx.save();
@@ -1983,6 +2427,7 @@ class RealisticSpider {
   }
 
   draw(ctx) {
+    if (this.exitComplete) return;
     this.drawWeb(ctx);
     this.drawCocoonsAndWebs(ctx);
 

@@ -4,6 +4,20 @@
   <meta charset="UTF-8">
   <title>Desktop Creatures</title>
   <style>
+    :root {
+      --panel-grad: linear-gradient(180deg, rgba(31, 33, 39, 0.96) 0%, rgba(16, 17, 21, 0.98) 100%);
+      --popover-grad: linear-gradient(180deg, rgba(28, 30, 36, 0.98) 0%, rgba(13, 14, 18, 0.99) 100%);
+      --btn-grad: linear-gradient(180deg, rgba(44, 47, 55, 0.9) 0%, rgba(25, 27, 33, 0.95) 100%);
+      --btn-grad-hover: linear-gradient(180deg, rgba(58, 62, 72, 0.95) 0%, rgba(33, 36, 44, 0.98) 100%);
+      --border-subtle: rgba(165, 170, 182, 0.16);
+      --text-main: #e6e8ee;
+      --text-muted: rgba(190, 195, 208, 0.62);
+      --acid-yellow: #d9ff1a;
+      --acid-soft: rgba(217, 255, 26, 0.14);
+      --acid-border: rgba(217, 255, 26, 0.68);
+      --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
     html, body {
       margin: 0;
       padding: 0;
@@ -11,195 +25,374 @@
       height: 100%;
       background: transparent;
       overflow: hidden;
-      font-family: sans-serif;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
       user-select: none;
     }
+
     canvas {
       display: block;
       width: 100%;
       height: 100%;
     }
+
     .panel-wrap {
       position: fixed;
-      right: 16px;
-      bottom: 16px;
+      right: 0;
+      bottom: 14px;
       display: flex;
       flex-direction: column;
       align-items: flex-end;
-      gap: 8px;
     }
-    .menu-popover {
-      display: none;
-      flex-direction: column;
-      gap: 6px;
-      min-width: 196px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      background: rgba(20, 22, 28, 0.9);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      color: #f2f2f7;
-      font-size: 12px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-    }
-    .menu-popover.open {
+
+    .bar-row {
       display: flex;
+      align-items: center;
+      justify-content: flex-end;
     }
+
+    .main-panel-dock {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 8px 5px 5px;
+      border-radius: 10px 0 0 10px;
+      background: var(--panel-grad);
+      border: 1px solid var(--border-subtle);
+      border-right: none;
+      box-shadow: -4px 6px 20px rgba(0, 0, 0, 0.58);
+      transform: translateX(0);
+      transition:
+        transform 0.3s var(--ease-smooth),
+        box-shadow 0.25s var(--ease-smooth);
+    }
+
+    .panel-wrap.collapsed .main-panel-dock {
+      transform: translateX(calc(100% - 20px));
+    }
+
+    /* Лаконичное выпадающее меню строго над активной кнопкой внутри дока */
+    .menu-popover {
+      position: absolute;
+      bottom: calc(100% + 8px);
+      left: var(--popover-left, 24px);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 184px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--popover-grad);
+      border: 1px solid var(--acid-border);
+      color: var(--text-main);
+      font-size: 12px;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.72);
+      opacity: 0;
+      transform: translateY(4px);
+      pointer-events: none;
+      visibility: hidden;
+      transition:
+        opacity 0.16s var(--ease-smooth),
+        transform 0.18s var(--ease-smooth),
+        visibility 0.16s linear;
+    }
+
+    .menu-popover.open {
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+      visibility: visible;
+    }
+
+    .menu-popover::after {
+      content: '';
+      position: absolute;
+      bottom: -5px;
+      left: var(--arrow-left, 36px);
+      width: 9px;
+      height: 9px;
+      background: #101115;
+      border-right: 1px solid var(--acid-border);
+      border-bottom: 1px solid var(--acid-border);
+      transform: rotate(45deg);
+    }
+
+    .panel-wrap.collapsed .menu-popover {
+      opacity: 0;
+      transform: translateY(4px);
+      pointer-events: none;
+      visibility: hidden;
+    }
+
     .menu-title {
       font-size: 11px;
-      opacity: 0.7;
+      color: var(--text-muted);
       margin-bottom: 2px;
     }
+
     .menu-item {
       display: flex;
       align-items: center;
       gap: 8px;
       cursor: pointer;
-      padding: 3px 4px;
+      padding: 3px 6px;
       border-radius: 5px;
+      transition: background 0.15s var(--ease-smooth), color 0.15s var(--ease-smooth);
     }
+
     .menu-item:hover {
-      background: rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.06);
     }
+
     .menu-item input[type="checkbox"] {
       cursor: pointer;
-      accent-color: #84ef12;
+      accent-color: var(--acid-yellow);
       margin: 0;
     }
+
     .moth-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
     }
+
     .stepper {
       display: flex;
       align-items: center;
       gap: 4px;
     }
+
     .stepper button {
       width: 20px;
       height: 20px;
       padding: 0;
-      border-radius: 4px;
-      background: rgba(255, 255, 255, 0.1);
-      color: #f2f2f7;
-      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 5px;
+      background: var(--btn-grad);
+      color: var(--text-main);
+      border: 1px solid var(--border-subtle);
       font-size: 12px;
       line-height: 1;
       cursor: pointer;
+      transition: background 0.15s var(--ease-smooth), border-color 0.15s var(--ease-smooth), transform 0.12s var(--ease-smooth);
     }
+
     .stepper button:hover:not(:disabled) {
-      background: rgba(255, 255, 255, 0.22);
+      background: var(--btn-grad-hover);
+      border-color: var(--acid-border);
+      color: var(--acid-yellow);
     }
+
+    .stepper button:active:not(:disabled) {
+      transform: scale(0.92);
+    }
+
     .stepper button:disabled {
-      opacity: 0.35;
+      opacity: 0.32;
       cursor: default;
     }
+
     .stepper span {
       min-width: 14px;
       text-align: center;
       font-size: 11px;
-      opacity: 0.9;
+      color: var(--text-main);
     }
-    .bar-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      transition: transform 0.22s ease;
-    }
-    .panel-wrap.collapsed .menu-popover {
-      display: none;
-    }
-    .panel-wrap.collapsed .bar-row {
-      transform: translateX(calc(100% - 28px));
-    }
+
     .toggle-arrow {
-      width: 28px;
-      height: 32px;
-      border-radius: 8px;
-      background: rgba(20, 22, 28, 0.84);
-      color: #f2f2f7;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      font-size: 14px;
+      margin-left: -10px;
+      margin-right: 3px;
+      width: 20px;
+      height: 28px;
+      padding: 0;
+      border-radius: 6px 0 0 6px;
+      background: transparent;
+      color: var(--text-muted);
+      border: none;
+      box-shadow: none;
+      font-size: 16px;
       line-height: 1;
       cursor: pointer;
-      display: flex;
+      display: inline-flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
+      transition:
+        color 0.18s var(--ease-smooth),
+        transform 0.18s var(--ease-smooth);
     }
+
     .toggle-arrow:hover {
-      background: rgba(255, 255, 255, 0.18);
+      color: var(--acid-yellow);
+      background: transparent;
+      border: none;
+      transform: translateX(-1px);
     }
+
+    .toggle-arrow:active {
+      transform: scale(0.9);
+    }
+
+    .brush-dock-btn {
+      margin-right: 4px;
+      width: 30px;
+      height: 26px;
+      border-radius: 6px;
+      background: var(--btn-grad);
+      color: var(--text-main);
+      border: 1px solid var(--border-subtle);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition:
+        background 0.18s var(--ease-smooth),
+        border-color 0.18s var(--ease-smooth),
+        color 0.18s var(--ease-smooth),
+        transform 0.14s var(--ease-smooth);
+    }
+
+    .brush-dock-btn:hover {
+      background: var(--btn-grad-hover);
+      border-color: var(--acid-border);
+      color: var(--acid-yellow);
+    }
+
+    .brush-dock-btn:active {
+      transform: scale(0.93);
+    }
+
     .controls {
       display: flex;
-      gap: 8px;
-      padding: 8px 10px;
-      border-radius: 10px;
-      background: rgba(20, 22, 28, 0.82);
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      align-items: center;
+      gap: 5px;
     }
+
     .controls button {
-      background: rgba(255, 255, 255, 0.08);
-      color: #f2f2f7;
-      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: var(--btn-grad);
+      color: var(--text-main);
+      border: 1px solid var(--border-subtle);
       border-radius: 6px;
-      padding: 5px 10px;
-      font-size: 12px;
+      padding: 4px 9px;
+      height: 26px;
+      font-size: 11.5px;
+      letter-spacing: 0.01em;
       cursor: pointer;
       white-space: nowrap;
+      transition:
+        background 0.18s var(--ease-smooth),
+        border-color 0.18s var(--ease-smooth),
+        color 0.18s var(--ease-smooth),
+        transform 0.13s var(--ease-smooth),
+        box-shadow 0.18s var(--ease-smooth);
     }
+
     .controls button:hover {
-      background: rgba(255, 255, 255, 0.18);
+      background: var(--btn-grad-hover);
+      border-color: rgba(217, 255, 26, 0.42);
     }
+
+    .controls button:active {
+      transform: scale(0.95);
+    }
+
     .controls button.active-menu {
-      border-color: rgba(168, 255, 20, 0.65);
-      background: rgba(168, 255, 20, 0.16);
+      border-color: var(--acid-border);
+      background: var(--acid-soft);
+      color: var(--acid-yellow);
+      box-shadow: 0 0 0 1px rgba(217, 255, 26, 0.22);
+    }
+
+    .controls button.pause-symbol-btn {
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      line-height: 1;
+    }
+
+    .controls button.pause-symbol-btn.is-paused {
+      border-color: var(--acid-border);
+      background: var(--acid-soft);
+      color: var(--acid-yellow);
+    }
+
+    .controls button.quit-btn {
+      border-color: rgba(217, 255, 26, 0.28);
+      color: #d7dae2;
+    }
+
+    .controls button.quit-btn:hover {
+      border-color: var(--acid-border);
+      background: var(--acid-soft);
+      color: var(--acid-yellow);
     }
   </style>
 </head>
 <body>
   <canvas id="scene"></canvas>
-  <div class="panel-wrap" id="panel-wrap">
-    <div class="menu-popover" id="spiders-menu">
-      <div class="menu-title">Оберіть павуків:</div>
-      <label class="menu-item">
-        <input type="checkbox" id="chk-gentle-spider" checked>
-        <span>Домовик</span>
-      </label>
-      <label class="menu-item">
-        <input type="checkbox" id="chk-acid-spider" checked>
-        <span>Мисливець</span>
-      </label>
-    </div>
 
-    <div class="menu-popover" id="creatures-menu">
-      <div class="menu-title">Оберіть створіння:</div>
-      <label class="menu-item">
-        <input type="checkbox" id="chk-firefly">
-        <span>Вогники</span>
-      </label>
-      <div class="moth-row">
-        <label class="menu-item">
-          <input type="checkbox" id="chk-moth">
-          <span>Міль</span>
-        </label>
-        <div class="stepper" title="Кількість молі (1–3)">
-          <button id="btn-moth-minus" type="button">−</button>
-          <span id="moth-count-label">1</span>
-          <button id="btn-moth-plus" type="button">+</button>
-        </div>
-      </div>
-    </div>
-
+  <div class="panel-wrap collapsed" id="panel-wrap">
     <div class="bar-row" id="bar-row">
-      <button id="btn-toggle-panel" class="toggle-arrow" type="button" title="Згорнути / розгорнути панель">›</button>
-      <div class="controls" id="controls">
-        <button id="btn-spiders-menu" type="button">Павуки ▾</button>
-        <button id="btn-creatures-menu" type="button">Створіння ▾</button>
-        <button id="btn-pause" type="button">Пауза</button>
-        <button id="btn-clear-web" type="button">Щітка</button>
-        <button id="btn-quit" type="button">Вихід</button>
+      <div class="main-panel-dock" id="main-panel-dock">
+        <div class="menu-popover" id="spiders-menu">
+          <div class="menu-title">Оберіть павуків:</div>
+          <label class="menu-item">
+            <input type="checkbox" id="chk-gentle-spider" checked>
+            <span>Домовик</span>
+          </label>
+          <label class="menu-item">
+            <input type="checkbox" id="chk-acid-spider" checked>
+            <span>Мисливець</span>
+          </label>
+        </div>
+
+        <div class="menu-popover" id="creatures-menu">
+          <div class="menu-title">Оберіть створіння:</div>
+          <div class="moth-row">
+            <label class="menu-item">
+              <input type="checkbox" id="chk-firefly">
+              <span>Вогники</span>
+            </label>
+            <div class="stepper" title="Кількість вогників (1–10)">
+              <button id="btn-firefly-minus" type="button">−</button>
+              <span id="firefly-count-label">8</span>
+              <button id="btn-firefly-plus" type="button">+</button>
+            </div>
+          </div>
+          <div class="moth-row">
+            <label class="menu-item">
+              <input type="checkbox" id="chk-moth">
+              <span>Міль</span>
+            </label>
+            <div class="stepper" title="Кількість молі (1–3)">
+              <button id="btn-moth-minus" type="button">−</button>
+              <span id="moth-count-label">1</span>
+              <button id="btn-moth-plus" type="button">+</button>
+            </div>
+          </div>
+        </div>
+
+        <button id="btn-toggle-panel" class="toggle-arrow" type="button" title="Розгорнути панель" aria-label="Розгорнути панель">‹</button>
+        <button id="btn-clear-web" class="brush-dock-btn" type="button" title="Прибрати павутину мітлою" aria-label="Прибрати павутину мітлою">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M19.5 3.5L12 11" />
+            <path d="M10.2 9.2L14.8 13.8" />
+            <path d="M11 10L5.2 16.2C4.5 17 4.9 18.3 6 18.7L11.4 20.4L16 14" />
+            <path d="M8.8 14.2L7.2 18.6" />
+            <path d="M11.6 15.2L10.3 19.6" />
+          </svg>
+        </button>
+        <div class="controls" id="controls">
+          <button id="btn-spiders-menu" type="button">Павуки</button>
+          <button id="btn-creatures-menu" type="button">Створіння</button>
+          <button id="btn-pause" class="pause-symbol-btn" type="button" title="Пауза / Пуск" aria-label="Пауза">⏸</button>
+          <button id="btn-quit" class="quit-btn" type="button">Вихід</button>
+        </div>
       </div>
     </div>
   </div>

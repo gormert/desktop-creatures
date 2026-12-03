@@ -72,7 +72,7 @@ class Spider {
     this.scareEnterRadius = options.scareEnterRadius ?? this.computeScareEnterRadius();
     this.scareExitRadius = options.scareExitRadius ?? this.computeScareExitRadius();
 
-    // Угловая паутина от (0, 0) с прежним масштабом, вогнутыми дугами, свисами и колебаниями
+    // Угловая паутина от (0, 0) с анимацией роста при появлении и разрушения при уходе
     const cornerRaysCount = 10;
     this.cornerWeb = {
       x: 0,
@@ -80,6 +80,7 @@ class Spider {
       reach: 215,
       raysCount: cornerRaysCount,
       ringsCount: 5,
+      progress: 0,
       rayMotion: Array.from({ length: cornerRaysCount }, (_, i) => ({
         phase: randomBetween(0, Math.PI * 2),
         freq: randomBetween(0.7, 1.35),
@@ -96,6 +97,17 @@ class Spider {
     this.targetY = this.y;
     this.heading = Math.PI * 0.25;
     this.turnRateActual = 0;
+
+    // Анимация входа из-за грани/угла, уборки щёткой и выхода за грань экрана
+    this.isEnteringFromEdge = false;
+    this.exitComplete = false;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
+    this.brushCleanupTimer = 0;
+    this.brushPhase = 'approach';
+    this.brushSweepTimer = 0;
+    this.brushTarget = null;
+    this.brushContext = null;
 
     // Длинные лапки и увеличенный порог шага для редких, плавных переступаний
     this.legConfigs = [
@@ -157,6 +169,11 @@ class Spider {
     this.roamPauseTimer = 0;
     this.weaveAfterTravel = false;
     this.stateTimer = 1.6;
+
+    // Реакция на моль в своей сети (без срыва стройки)
+    this.mothCheckCooldown = 0;
+    this.mothObserveTimer = 0;
+    this.observedCustomMoth = null;
 
     // Два режима коммуникации: false — серый хранитель-освободитель, true — красный хищник
     this.predatorMode = false;
@@ -227,6 +244,452 @@ class Spider {
     };
   }
 
+  clearFireflyTaskState() {
+    this.tangledTargetFirefly = null;
+    this.releaseAnimTimer = 0;
+    this.consumeAnimTimer = 0;
+    this.consumeSpotRecorded = false;
+  }
+
+  resetExitAndCleanupState() {
+    this.exitComplete = false;
+    this.isEnteringFromEdge = false;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
+    this.brushCleanupTimer = 0;
+    this.brushPhase = 'approach';
+    this.brushSweepTimer = 0;
+    this.brushTarget = null;
+    this.brushContext = null;
+    this.mothObserveTimer = 0;
+    this.observedCustomMoth = null;
+    this.clearFireflyTaskState();
+  }
+
+  releaseGentleSpiderCreatures(moths = null, fireflies = null) {
+    if (Array.isArray(moths)) {
+      for (const m of moths) {
+        if (!m || m.state === 'cocooned' || m.state === 'eliminated') continue;
+        const inCustom = m.tangledInWeb === this.customWeb;
+        const inCreated = Array.isArray(this.createdWebs) && this.createdWebs.includes(m.tangledInWeb);
+        if (inCustom || inCreated) {
+          m.tangledInWeb = null;
+          m.tangleTimer = 0;
+          m.tangleAnchorX = null;
+          m.tangleAnchorY = null;
+          if (m.state === 'targeted') {
+            m.state = 'flutter';
+          }
+        }
+      }
+    }
+
+    if (Array.isArray(fireflies)) {
+      for (const f of fireflies) {
+        if (!f || f.isHidden || f.isConsumed || !f.isTangled) continue;
+        if (f.tangledWebType === 'spider') {
+          if (typeof f.releaseFromWeb === 'function') {
+            f.releaseFromWeb();
+          } else {
+            f.isTangled = false;
+            f.tangledAge = 0;
+            f.tangledWebType = null;
+            f.tangledWebRef = null;
+            f.tangleAnchorX = null;
+            f.tangleAnchorY = null;
+          }
+        }
+      }
+    }
+
+    this.observedCustomMoth = null;
+    this.mothObserveTimer = 0;
+    this.clearFireflyTaskState();
+  }
+
+  snapLegsToCurrentPose() {
+    for (let i = 0; i < this.legConfigs.length; i += 1) {
+      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0, 0);
+      this.legs[i].footX = ideal.x;
+      this.legs[i].footY = ideal.y;
+      this.legs[i].startX = ideal.x;
+      this.legs[i].startY = ideal.y;
+      this.legs[i].goalX = ideal.x;
+      this.legs[i].goalY = ideal.y;
+      this.legs[i].stepping = false;
+      this.legs[i].stepProgress = 0;
+      this.legs[i].liftHeight = 0;
+    }
+  }
+
+  enterFromEdge(boundsWidth = 1280, boundsHeight = 720, corner = 'top-left', context = {}) {
+    const w = Math.max(200, boundsWidth);
+    const h = Math.max(200, boundsHeight);
+    this.releaseGentleSpiderCreatures(context?.moths || null, context?.fireflies || null);
+    this.resetExitAndCleanupState();
+    this.isEnteringFromEdge = true;
+    this.mothCheckCooldown = 0;
+    if (this.cornerWeb) {
+      this.cornerWeb.progress = Math.max(0.04, this.cornerWeb.progress ?? 0.04);
+    }
+    this.state = 'home';
+    this.previousState = 'home';
+    this.autonomyMode = 'rest';
+    this.activeActionKey = 'rest';
+
+    if (corner === 'top-right') {
+      this.x = w + 18;
+      this.y = -18;
+      this.targetX = clamp(w - this.homeX, this.margin, w - this.margin);
+      this.targetY = clamp(this.homeY, this.margin, h - this.margin);
+    } else if (corner === 'bottom-left') {
+      this.x = -18;
+      this.y = h + 18;
+      this.targetX = clamp(this.homeX, this.margin, w - this.margin);
+      this.targetY = clamp(h - this.homeY, this.margin, h - this.margin);
+    } else if (corner === 'bottom-right') {
+      this.x = w + 18;
+      this.y = h + 18;
+      this.targetX = clamp(w - this.homeX, this.margin, w - this.margin);
+      this.targetY = clamp(h - this.homeY, this.margin, h - this.margin);
+    } else {
+      // По умолчанию выползает из верхнего левого угла (0, 0) к домашней паутине
+      this.x = -18;
+      this.y = -18;
+      this.targetX = this.homeX;
+      this.targetY = this.homeY;
+    }
+
+    this.heading = Math.atan2(this.targetY - this.y, this.targetX - this.x);
+    this.snapLegsToCurrentPose();
+  }
+
+  beginExitToEdge(boundsWidth = 1280, boundsHeight = 720) {
+    const w = Math.max(200, boundsWidth);
+    const h = Math.max(200, boundsHeight);
+    this.resetExitAndCleanupState();
+    this.state = 'exiting';
+
+    const candidates = [
+      { x: -34, y: -34 },
+      { x: -34, y: clamp(this.y, 20, h - 20) },
+      { x: clamp(this.x, 20, w - 20), y: -34 },
+      { x: w + 34, y: clamp(this.y, 20, h - 20) },
+      { x: clamp(this.x, 20, w - 20), y: h + 34 }
+    ];
+
+    let best = candidates[0];
+    let bestDist = Infinity;
+    for (const c of candidates) {
+      const d = Math.hypot(c.x - this.x, c.y - this.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = c;
+      }
+    }
+
+    this.exitTargetX = best.x;
+    this.exitTargetY = best.y;
+    this.heading = Math.atan2(this.exitTargetY - this.y, this.exitTargetX - this.x);
+  }
+
+  updateCornerWebLifecycle(dt) {
+    if (!this.cornerWeb) return;
+    if (this.state === 'brush_cleanup' || this.state === 'exiting') {
+      this.cornerWeb.progress = Math.max(0, (this.cornerWeb.progress ?? 1) - dt * 1.15);
+    } else if (!this.exitComplete) {
+      const growRate = this.isEnteringFromEdge ? 0.65 : 0.95;
+      this.cornerWeb.progress = Math.min(1, (this.cornerWeb.progress ?? 0) + dt * growRate);
+    }
+  }
+
+  findMothInCustomWeb(moths) {
+    if (!Array.isArray(moths) || !this.customWeb || !this.customWeb.active || this.customWeb.progress <= 0.25) {
+      return null;
+    }
+    for (const m of moths) {
+      if (!m || m.state === 'cocooned' || m.state === 'eliminated') continue;
+      if (m.tangledInWeb === this.customWeb) {
+        return m;
+      }
+    }
+    return null;
+  }
+
+  updateCustomWebMothAttention(dt, boundsWidth, boundsHeight, context = {}) {
+    if (this.mothCheckCooldown > 0) {
+      this.mothCheckCooldown = Math.max(0, this.mothCheckCooldown - dt);
+    }
+    if (this.isEnteringFromEdge || this.state === 'scared' || this.state === 'exiting' || this.state === 'brush_cleanup') {
+      this.mothObserveTimer = 0;
+      this.observedCustomMoth = null;
+      return false;
+    }
+
+    const trappedMoth = this.findMothInCustomWeb(context.moths);
+    if (!trappedMoth) {
+      this.mothObserveTimer = 0;
+      this.observedCustomMoth = null;
+      return false;
+    }
+
+    const t = this.temperament;
+    const hunterActive = Boolean(context.acidSpider && context.acidSpider.state !== 'exiting' && !context.acidSpider.exitComplete);
+
+    // Во время постройки паутины Домовик не сбивается с работы, а лишь изредка бросает взгляд на моль
+    if (this.state === 'weave') {
+      if (this.mothCheckCooldown <= 0 && Math.random() < dt * (0.25 + t.curiosity * 0.35)) {
+        const ang = Math.atan2(trappedMoth.y - this.y, trappedMoth.x - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 2.6));
+        this.mothCheckCooldown = 2.8;
+      }
+      return false;
+    }
+
+    if (this.mothObserveTimer > 0) {
+      this.mothObserveTimer = Math.max(0, this.mothObserveTimer - dt);
+      if (this.observedCustomMoth && this.observedCustomMoth.tangledInWeb === this.customWeb) {
+        const ang = Math.atan2(this.observedCustomMoth.y - this.y, this.observedCustomMoth.x - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 4.2));
+      }
+      if (this.mothObserveTimer <= 0) {
+        const helpReleaseChance = clamp(0.28 + t.curiosity * 0.25 + (hunterActive ? 0 : 0.22) - t.patience * 0.15, 0.1, 0.75);
+        if (this.observedCustomMoth && this.observedCustomMoth.tangledInWeb === this.customWeb && Math.random() < helpReleaseChance) {
+          this.observedCustomMoth.tangledInWeb = null;
+          this.observedCustomMoth.tangleTimer = 0;
+          this.observedCustomMoth.tangleAnchorX = null;
+          this.observedCustomMoth.tangleAnchorY = null;
+          if (this.observedCustomMoth.state === 'targeted') {
+            this.observedCustomMoth.state = 'flutter';
+          }
+        }
+        this.observedCustomMoth = null;
+        this.mothCheckCooldown = 4.2;
+      }
+      return true;
+    }
+
+    if (this.mothCheckCooldown <= 0) {
+      const noticeChance = (hunterActive ? 0.14 : 0.36) + t.curiosity * 0.28 + t.activity * 0.14;
+      if (Math.random() < dt * noticeChance) {
+        this.observedCustomMoth = trappedMoth;
+        const speed = 56 + t.activity * 24;
+        const dist = this.moveToward(
+          trappedMoth.x,
+          trappedMoth.y,
+          speed,
+          dt,
+          boundsWidth,
+          boundsHeight,
+          6.8,
+          false,
+          context.acidSpider || null
+        );
+        if (dist <= 26) {
+          this.mothObserveTimer = 0.75 + t.patience * 0.55;
+        }
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  releaseTangledCreaturesFromWeb(moths = null, fireflies = null, webRef = null) {
+    if (Array.isArray(moths)) {
+      for (const m of moths) {
+        if (!m || m.state === 'cocooned' || m.state === 'eliminated' || !m.tangledInWeb) continue;
+        if (webRef && m.tangledInWeb !== webRef) continue;
+        m.tangledInWeb = null;
+        m.tangleTimer = 0;
+        m.tangleAnchorX = null;
+        m.tangleAnchorY = null;
+        if (m.state === 'targeted') {
+          m.state = 'flutter';
+        }
+      }
+    }
+
+    if (Array.isArray(fireflies)) {
+      for (const f of fireflies) {
+        if (!f || f.isHidden || f.isConsumed || !f.isTangled) continue;
+        if (f.tangledWebType && f.tangledWebType !== 'spider') continue;
+        if (webRef && f.tangledWebRef && f.tangledWebRef !== webRef) continue;
+        if (f === this.tangledTargetFirefly && (this.releaseAnimTimer > 0 || this.consumeAnimTimer > 0)) continue;
+        if (typeof f.releaseFromWeb === 'function') {
+          f.releaseFromWeb();
+        }
+      }
+    }
+  }
+
+  beginBrushCleanupAndExit(boundsWidth = 1280, boundsHeight = 720, context = {}) {
+    const hasCustomWeb = Boolean(this.customWeb && this.customWeb.active && this.customWeb.progress > 0);
+    const hasWovenSpots = Array.isArray(this.wovenSpots) && this.wovenSpots.length > 0;
+
+    if (!hasCustomWeb && !hasWovenSpots) {
+      this.releaseTangledCreaturesFromWeb(context.moths || null, context.fireflies || null);
+      this.wovenSpots = [];
+      this.beginExitToEdge(boundsWidth, boundsHeight);
+      return;
+    }
+
+    this.resetExitAndCleanupState();
+    this.inspectingOldWeb = false;
+    this.weaveAfterTravel = false;
+    this.brushContext = context;
+    this.brushCleanupTimer = 5.0;
+    this.brushPhase = 'approach';
+    this.brushSweepTimer = 0;
+    this.brushTarget = null;
+    this.state = 'brush_cleanup';
+  }
+
+  pickNextBrushTarget() {
+    if (this.customWeb && this.customWeb.active && this.customWeb.progress > 0) {
+      return {
+        kind: 'custom_web',
+        x: this.customWeb.centerX,
+        y: this.customWeb.centerY
+      };
+    }
+
+    if (Array.isArray(this.wovenSpots) && this.wovenSpots.length > 0) {
+      let bestSpot = null;
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < this.wovenSpots.length; i += 1) {
+        const s = this.wovenSpots[i];
+        if (!s) continue;
+        const d = Math.hypot(s.x - this.x, s.y - this.y);
+        if (d < bestDist) {
+          bestDist = d;
+          bestSpot = s;
+          bestIdx = i;
+        }
+      }
+      if (bestSpot) {
+        return {
+          kind: 'woven_spot',
+          index: bestIdx,
+          x: bestSpot.x,
+          y: bestSpot.y
+        };
+      }
+    }
+
+    return null;
+  }
+
+  finishBrushTarget(target) {
+    if (!target) return;
+    const moths = this.brushContext?.moths || null;
+    const fireflies = this.brushContext?.fireflies || null;
+
+    if (target.kind === 'custom_web') {
+      const oldRef = this.customWeb;
+      this.customWeb.active = false;
+      this.customWeb.progress = 0;
+      this.customWeb.segments = [];
+      this.customWeb.waypoints = [];
+      this.customWeb.waypointIndex = 0;
+      this.releaseTangledCreaturesFromWeb(moths, fireflies, oldRef);
+    } else if (target.kind === 'woven_spot') {
+      if (typeof target.index === 'number' && target.index >= 0 && target.index < this.wovenSpots.length) {
+        this.wovenSpots.splice(target.index, 1);
+      } else {
+        this.wovenSpots.shift();
+      }
+      this.releaseTangledCreaturesFromWeb(moths, fireflies);
+    }
+  }
+
+  updateBrushCleanup(dt, boundsWidth, boundsHeight) {
+    this.brushCleanupTimer = Math.max(0, this.brushCleanupTimer - dt);
+
+    const hasCustomWeb = Boolean(this.customWeb && this.customWeb.active && this.customWeb.progress > 0);
+    const hasWovenSpots = Array.isArray(this.wovenSpots) && this.wovenSpots.length > 0;
+
+    if ((!hasCustomWeb && !hasWovenSpots) || this.brushCleanupTimer <= 0) {
+      const oldRef = this.customWeb;
+      this.customWeb.active = false;
+      this.customWeb.progress = 0;
+      this.customWeb.segments = [];
+      this.customWeb.waypoints = [];
+      this.customWeb.waypointIndex = 0;
+      this.wovenSpots = [];
+      this.releaseTangledCreaturesFromWeb(this.brushContext?.moths || null, this.brushContext?.fireflies || null, oldRef);
+      this.beginExitToEdge(boundsWidth, boundsHeight);
+      return false;
+    }
+
+    if (!this.brushTarget) {
+      this.brushTarget = this.pickNextBrushTarget();
+      this.brushPhase = 'approach';
+      this.brushSweepTimer = 0;
+    }
+
+    if (!this.brushTarget) {
+      this.beginExitToEdge(boundsWidth, boundsHeight);
+      return false;
+    }
+
+    if (this.brushTarget.kind === 'custom_web') {
+      if (!this.customWeb.active || this.customWeb.progress <= 0) {
+        this.brushTarget = null;
+        this.brushPhase = 'approach';
+        return true;
+      }
+      this.brushTarget.x = this.customWeb.centerX;
+      this.brushTarget.y = this.customWeb.centerY;
+    } else if (this.brushTarget.kind === 'woven_spot') {
+      if (typeof this.brushTarget.index !== 'number' || !this.wovenSpots[this.brushTarget.index]) {
+        this.brushTarget = null;
+        this.brushPhase = 'approach';
+        return true;
+      }
+      this.brushTarget.x = this.wovenSpots[this.brushTarget.index].x;
+      this.brushTarget.y = this.wovenSpots[this.brushTarget.index].y;
+    }
+
+    if (this.brushPhase === 'approach') {
+      const dist = this.moveToward(
+        this.brushTarget.x,
+        this.brushTarget.y,
+        118,
+        dt,
+        boundsWidth,
+        boundsHeight,
+        9.0,
+        false,
+        null
+      );
+      if (dist <= 30) {
+        this.brushPhase = 'sweep';
+        this.brushSweepTimer = 0.65;
+      }
+      return true;
+    }
+
+    // Фаза сметания «щёткой»
+    this.brushSweepTimer = Math.max(0, this.brushSweepTimer - dt);
+    const sweepOsc = Math.sin(this.time * 15);
+    const desired = Math.atan2(this.brushTarget.y - this.y, this.brushTarget.x - this.x) + sweepOsc * 0.32;
+    this.heading = normalizeAngle(this.heading + normalizeAngle(desired - this.heading) * Math.min(1, dt * 11));
+
+    if (this.brushTarget.kind === 'custom_web' && this.customWeb.active) {
+      this.customWeb.progress = Math.max(0, this.customWeb.progress - dt * 1.85);
+    }
+
+    if (this.brushSweepTimer <= 0) {
+      this.finishBrushTarget(this.brushTarget);
+      this.brushTarget = null;
+      this.brushPhase = 'approach';
+    }
+
+    return true;
+  }
+
   computeScareEnterRadius() {
     const t = this.temperament;
     return 62 + t.fearfulness * 68;
@@ -259,7 +722,7 @@ class Spider {
 
   isInsideAnyWeb(context = {}) {
     const cw = this.cornerWeb;
-    if (cw) {
+    if (cw && (cw.progress ?? 1) > 0.15) {
       const dCorner = Math.hypot(this.x - (cw.x ?? 0), this.y - (cw.y ?? 0));
       if (dCorner <= (cw.reach ?? 215) + 12) {
         return true;
@@ -338,7 +801,7 @@ class Spider {
     const t = this.temperament;
     const fireflies = context.fireflies;
     if (!Array.isArray(fireflies) || fireflies.length === 0) {
-      this.tangledTargetFirefly = null;
+      this.clearFireflyTaskState();
       return;
     }
 
@@ -354,6 +817,7 @@ class Spider {
           this.rememberFavoriteSpot(this.x, this.y, boundsWidth, boundsHeight, 0.9);
         }
         this.tangledTargetFirefly = null;
+        this.consumeSpotRecorded = false;
       }
       return;
     }
@@ -369,8 +833,8 @@ class Spider {
       return;
     }
 
-    if (this.state === 'scared') {
-      this.tangledTargetFirefly = null;
+    if (this.state === 'scared' || this.state === 'exiting' || this.state === 'brush_cleanup') {
+      this.clearFireflyTaskState();
       return;
     }
 
@@ -578,7 +1042,9 @@ class Spider {
     return this.localToWorld(lx, ly, cx, cy, heading);
   }
 
-  clearWebs() {
+  clearWebs(moths = null, fireflies = null) {
+    const oldRef = this.customWeb;
+    this.releaseTangledCreaturesFromWeb(moths, fireflies, oldRef);
     this.customWeb.active = false;
     this.customWeb.progress = 0;
     this.customWeb.segments = [];
@@ -586,10 +1052,10 @@ class Spider {
     this.customWeb.waypointIndex = 0;
     this.wovenSpots = [];
     this.inspectingOldWeb = false;
-    this.tangledTargetFirefly = null;
-    this.releaseAnimTimer = 0;
-    this.consumeAnimTimer = 0;
-    this.consumeSpotRecorded = false;
+    this.brushTarget = null;
+    this.mothObserveTimer = 0;
+    this.observedCustomMoth = null;
+    this.clearFireflyTaskState();
 
     if (this.state === 'weave') {
       this.enterState('return_home', window.innerWidth, window.innerHeight);
@@ -597,6 +1063,8 @@ class Spider {
   }
 
   resize(width, height) {
+    if (this.state === 'exiting' || this.state === 'brush_cleanup' || this.isEnteringFromEdge) return;
+
     const safeH = heightSafe(height, this.margin);
     const maxW = Math.max(this.margin + 10, width - this.margin);
     const nextX = clamp(this.x, this.margin, maxW);
@@ -656,16 +1124,15 @@ class Spider {
   }
 
   isPointNear(px, py) {
+    if (this.state === 'exiting' || this.state === 'brush_cleanup' || this.exitComplete || this.isEnteringFromEdge) return false;
     return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
   }
 
   toggleClicked() {
+    if (this.state === 'exiting' || this.state === 'brush_cleanup' || this.exitComplete) return;
     this.predatorMode = !this.predatorMode;
     this.isClicked = this.predatorMode;
-    this.tangledTargetFirefly = null;
-    this.releaseAnimTimer = 0;
-    this.consumeAnimTimer = 0;
-    this.consumeSpotRecorded = false;
+    this.clearFireflyTaskState();
   }
 
   pickNextTarget(boundsWidth, boundsHeight) {
@@ -788,10 +1255,9 @@ class Spider {
     this.scareRecoverTimer = 0;
     this.calmReturnBlend = 0;
     this.inspectingOldWeb = false;
-    this.tangledTargetFirefly = null;
-    this.releaseAnimTimer = 0;
-    this.consumeAnimTimer = 0;
-    this.consumeSpotRecorded = false;
+    this.mothObserveTimer = 0;
+    this.observedCustomMoth = null;
+    this.clearFireflyTaskState();
     this.lastThreatX = hasCursor ? cursorX : null;
     this.lastThreatY = hasCursor ? cursorY : null;
 
@@ -1314,7 +1780,10 @@ class Spider {
     return segments;
   }
 
-  startWeavingWeb(boundsWidth, boundsHeight, preset = null) {
+  startWeavingWeb(boundsWidth, boundsHeight, preset = null, context = {}) {
+    const oldRef = this.customWeb;
+    this.releaseTangledCreaturesFromWeb(context.moths || null, context.fireflies || null, oldRef);
+
     const t = this.temperament;
     const safeH = heightSafe(boundsHeight, this.webMargin);
     const chosenStyle = preset?.style || this.chooseNextWebStyle();
@@ -1357,7 +1826,7 @@ class Spider {
       this.calmReturnBlend = 1.0;
     }
 
-    if (nextState !== 'scared') {
+    if (nextState !== 'scared' && nextState !== 'exiting' && nextState !== 'brush_cleanup') {
       this.previousState = nextState;
       this.frightSubstate = null;
       this.scareRecoverTimer = 0;
@@ -1432,7 +1901,7 @@ class Spider {
       this.autonomyMode = null;
       this.activeActionKey = 'weave';
       this.homeStreak = 0;
-      this.startWeavingWeb(boundsWidth, boundsHeight, meta.revisitWeb || null);
+      this.startWeavingWeb(boundsWidth, boundsHeight, meta.revisitWeb || null, context);
       this.stateTimer = 4.0 + t.patience * 5.0;
     } else if (nextState === 'return_home') {
       this.autonomyMode = null;
@@ -1451,14 +1920,14 @@ class Spider {
   }
 
   moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 6.8, allowEdge = false, acidSpider = null) {
-    const minX = allowEdge ? 10 : this.margin;
-    const minY = allowEdge ? 10 : this.margin;
-    const maxX = allowEdge ? Math.max(24, boundsWidth - 10) : Math.max(this.margin + 10, boundsWidth - this.margin);
-    const maxY = allowEdge ? Math.max(24, boundsHeight - 10) : heightSafe(boundsHeight, this.margin);
+    const minX = allowEdge ? -40 : this.margin;
+    const minY = allowEdge ? -40 : this.margin;
+    const maxX = allowEdge ? Math.max(40, boundsWidth + 40) : Math.max(this.margin + 10, boundsWidth - this.margin);
+    const maxY = allowEdge ? Math.max(40, boundsHeight + 40) : heightSafe(boundsHeight, this.margin);
 
     let aimX = destX;
     let aimY = destY;
-    if (acidSpider && this.state !== 'scared' && typeof acidSpider.x === 'number' && typeof acidSpider.y === 'number') {
+    if (acidSpider && this.state !== 'scared' && this.state !== 'exiting' && this.state !== 'brush_cleanup' && typeof acidSpider.x === 'number' && typeof acidSpider.y === 'number') {
       const toDestX = destX - this.x;
       const toDestY = destY - this.y;
       const distDest = Math.hypot(toDestX, toDestY);
@@ -1486,7 +1955,9 @@ class Spider {
       const step = Math.min(dist, speed * dt);
       this.x = clamp(this.x + (dx / dist) * step, minX, maxX);
       this.y = clamp(this.y + (dy / dist) * step, minY, maxY);
-      this.keepClearOfAcidSpider(acidSpider, boundsWidth, boundsHeight, minX, maxX, minY, maxY);
+      if (!allowEdge) {
+        this.keepClearOfAcidSpider(acidSpider, boundsWidth, boundsHeight, minX, maxX, minY, maxY);
+      }
     }
 
     const deltaAngle = Math.abs(normalizeAngle(this.heading - prevHeading));
@@ -1494,7 +1965,7 @@ class Spider {
     return dist;
   }
 
-  updateLegPhysics(dt, speedMag) {
+  updateLegPhysics(dt, speedMag, isBrushSweeping = false) {
     if (this.state === 'scared' && this.frightSubstate === 'freeze_brace') {
       for (const leg of this.legs) {
         leg.stepping = false;
@@ -1506,9 +1977,9 @@ class Spider {
 
     const t = this.temperament;
     const rhythm = this.getRhythmFactor();
-    const isCalmIdle = this.state === 'home' && (this.autonomyMode === 'long_idle' || this.autonomyMode === 'rest');
+    const isCalmIdle = this.state === 'home' && !this.isEnteringFromEdge && (this.autonomyMode === 'long_idle' || this.autonomyMode === 'rest');
     const activityBoost = (isCalmIdle ? 0.62 : 0.84) + t.activity * 0.35 + rhythm * 0.08;
-    const speedFactor = clamp((0.65 + speedMag / 150) * activityBoost, 0.45, 1.55);
+    const speedFactor = clamp((0.65 + speedMag / 150) * activityBoost, 0.45, 1.55) * (isBrushSweeping ? 1.75 : 1.0);
     let airborneCount = this.legs.filter((l) => l.stepping).length;
 
     const releasingFrontLegs = this.releaseAnimTimer > 0;
@@ -1518,7 +1989,24 @@ class Spider {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
 
-      if (releasingFrontLegs && i < 2 && !leg.stepping) {
+      if (isBrushSweeping && i < 4 && !leg.stepping && Math.random() < dt * 10) {
+        leg.stepping = true;
+        leg.stepProgress = 0;
+        leg.startX = leg.footX;
+        leg.startY = leg.footY;
+        const sweepSide = Math.sin(this.time * 16 + i) * 15;
+        const brushGoal = this.localToWorld(
+          cfg.hipX + cfg.side * (cfg.spreadOut + 8) + sweepSide,
+          cfg.hipY + cfg.forwardPull + 10,
+          this.x,
+          this.y,
+          this.heading
+        );
+        leg.goalX = brushGoal.x;
+        leg.goalY = brushGoal.y;
+        leg.arcSide = cfg.side * 6.0;
+        airborneCount += 1;
+      } else if (releasingFrontLegs && i < 2 && !leg.stepping) {
         leg.stepping = true;
         leg.stepProgress = 0;
         leg.startX = leg.footX;
@@ -1565,15 +2053,17 @@ class Spider {
         leg.footX = leg.startX + (leg.goalX - leg.startX) * smooth + perpX;
         leg.footY = leg.startY + (leg.goalY - leg.startY) * smooth + perpY;
         leg.liftHeight = Math.sin(p * Math.PI) * (
-          releasingFrontLegs && i < 2
-            ? 9.5
-            : consumingFrontLegs && i < 2
-              ? 3.2
-              : this.state === 'scared'
-                ? 7.2
-                : isCalmIdle
-                  ? 2.2
-                  : 4.5
+          isBrushSweeping && i < 4
+            ? 8.5
+            : releasingFrontLegs && i < 2
+              ? 9.5
+              : consumingFrontLegs && i < 2
+                ? 3.2
+                : this.state === 'scared'
+                  ? 7.2
+                  : isCalmIdle
+                    ? 2.2
+                    : 4.5
         );
 
         if (leg.stepProgress >= 1) {
@@ -1607,10 +2097,10 @@ class Spider {
     }
   }
 
-  finishScaredReaction(boundsWidth, boundsHeight) {
+  finishScaredReaction(boundsWidth, boundsHeight, dt = 0.016) {
     const t = this.temperament;
     if (this.scareRecoverTimer > 0) {
-      this.scareRecoverTimer -= 0.016;
+      this.scareRecoverTimer = Math.max(0, this.scareRecoverTimer - dt);
       return;
     }
     const fallback = this.previousState === 'scared' ? 'home' : this.previousState;
@@ -1648,7 +2138,7 @@ class Spider {
       this.turnRateActual = 0;
 
       if (this.stateTimer <= 0 && distToCursor >= this.scareExitRadius * 0.75) {
-        this.finishScaredReaction(boundsWidth, boundsHeight);
+        this.finishScaredReaction(boundsWidth, boundsHeight, dt);
       }
       return;
     }
@@ -1690,7 +2180,7 @@ class Spider {
 
       const fleeDist = this.moveToward(this.targetX, this.targetY, 165 + t.fearfulness * 55, dt, boundsWidth, boundsHeight, 10);
       if (fleeDist <= 8 && this.stateTimer <= 0 && distToCursor >= this.scareExitRadius) {
-        this.finishScaredReaction(boundsWidth, boundsHeight);
+        this.finishScaredReaction(boundsWidth, boundsHeight, dt);
       }
       return;
     }
@@ -1705,12 +2195,23 @@ class Spider {
       }
       this.scareRecoverTimer = Math.max(0, this.scareRecoverTimer - dt);
       if (this.scareRecoverTimer <= 0) {
-        this.finishScaredReaction(boundsWidth, boundsHeight);
+        this.finishScaredReaction(boundsWidth, boundsHeight, dt);
       }
     }
   }
 
   updateHomeState(dt, boundsWidth, boundsHeight, acidSpider = null) {
+    if (this.isEnteringFromEdge) {
+      const dist = this.moveToward(this.targetX, this.targetY, 82, dt, boundsWidth, boundsHeight, 7.5, true, null);
+      if (dist <= 5) {
+        this.isEnteringFromEdge = false;
+        this.x = this.targetX;
+        this.y = this.targetY;
+        this.stateTimer = 1.5;
+      }
+      return;
+    }
+
     const t = this.temperament;
     const rhythm = this.getRhythmFactor();
     const calmSpeedScale = 1 - this.calmReturnBlend * 0.45;
@@ -1838,6 +2339,44 @@ class Spider {
   }
 
   update(dt, cursorX, cursorY, boundsWidth, boundsHeight, context = {}) {
+    if (this.exitComplete) return;
+
+    this.updateCornerWebLifecycle(dt);
+
+    if (this.state === 'brush_cleanup') {
+      this.brushContext = context;
+      const oldX = this.x;
+      const oldY = this.y;
+      this.time += dt * 1.45;
+      const stillCleaning = this.updateBrushCleanup(dt, boundsWidth, boundsHeight);
+      if (stillCleaning) {
+        const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+        this.updateLegPhysics(dt, speedMag, this.brushPhase === 'sweep');
+      }
+      return;
+    }
+
+    if (this.state === 'exiting') {
+      const dist = this.moveToward(
+        this.exitTargetX ?? -34,
+        this.exitTargetY ?? -34,
+        118,
+        dt,
+        boundsWidth,
+        boundsHeight,
+        9.0,
+        true,
+        null
+      );
+      this.time += dt * 1.45;
+      this.updateLegPhysics(dt, 118, false);
+      this.updateColorTransition(dt, boundsWidth, boundsHeight);
+      if (dist <= 6 || this.x < -28 || this.y < -28 || this.x > boundsWidth + 28 || this.y > boundsHeight + 28) {
+        this.exitComplete = true;
+      }
+      return;
+    }
+
     const t = this.temperament;
     const acidSpider = context.acidSpider || null;
     const oldX = this.x;
@@ -1882,11 +2421,12 @@ class Spider {
 
     const distToCursor = hasCursor ? Math.hypot(cursorX - this.x, cursorY - this.y) : Infinity;
     const fastCursorThreat =
+      !this.isEnteringFromEdge &&
       hasCursor &&
       distToCursor <= this.scareEnterRadius * 1.3 &&
       this.cursorSpeed > 310 * (1.2 - t.fearfulness * 0.5);
 
-    if (this.state !== 'scared' && (distToCursor <= this.scareEnterRadius || fastCursorThreat || approachingThreat)) {
+    if (!this.isEnteringFromEdge && this.state !== 'scared' && (distToCursor <= this.scareEnterRadius || fastCursorThreat || approachingThreat)) {
       this.enterState(
         'scared',
         boundsWidth,
@@ -1900,7 +2440,7 @@ class Spider {
       );
     }
 
-    if (this.state === 'home' && this.autonomyMode !== 'long_idle' && this.curiousCooldown <= 0 && t.curiosity >= 0.42) {
+    if (!this.isEnteringFromEdge && this.state === 'home' && this.autonomyMode !== 'long_idle' && this.curiousCooldown <= 0 && t.curiosity >= 0.42) {
       if (hasCursor && distToCursor > this.scareEnterRadius * 1.15 && distToCursor < 190 + t.curiosity * 90 && this.cursorSpeed < 160) {
         const ang = Math.atan2(cursorY - this.y, cursorX - this.x);
         this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * (2.5 + t.curiosity * 3)));
@@ -1908,58 +2448,65 @@ class Spider {
     }
 
     const handledByFireflyTask =
+      !this.isEnteringFromEdge &&
       this.state !== 'scared' &&
       (this.releaseAnimTimer > 0 || this.consumeAnimTimer > 0 || Boolean(this.findTangledFirefly(context.fireflies)));
 
     if (handledByFireflyTask) {
       this.updateFireflyCommunication(dt, boundsWidth, boundsHeight, context);
     } else {
-      this.updateFireflyCommunication(dt, boundsWidth, boundsHeight, context);
+      if (!this.isEnteringFromEdge) {
+        this.updateFireflyCommunication(dt, boundsWidth, boundsHeight, context);
+      }
+
+      const handledByMothAttention = this.updateCustomWebMothAttention(dt, boundsWidth, boundsHeight, context);
 
       const activitySpeedFactor = (0.82 + t.activity * 0.34 + rhythm * 0.08) * (1 - this.calmReturnBlend * 0.25);
       const speedMultiplier =
         this.state === 'scared'
           ? 2.2 + t.fearfulness * 0.4
-          : this.state === 'explore' || this.state === 'return_home'
+          : this.isEnteringFromEdge || this.state === 'explore' || this.state === 'return_home' || handledByMothAttention
             ? 1.25 * activitySpeedFactor
             : 1.0 * activitySpeedFactor;
 
       this.time += dt * speedMultiplier;
       this.turnRateActual = 0;
 
-      if (this.state === 'scared') {
-        this.updateScaredState(dt, hasCursor, cursorX, cursorY, distToCursor, boundsWidth, boundsHeight);
-      } else if (this.state === 'home') {
-        this.updateHomeState(dt, boundsWidth, boundsHeight, acidSpider);
-      } else if (this.state === 'explore') {
-        this.updateExploreState(dt, boundsWidth, boundsHeight, acidSpider);
-      } else if (this.state === 'weave') {
-        this.stateTimer -= dt;
-        const weaveStep = (0.12 + t.activity * 0.06 + t.patience * 0.04) * (1 + rhythm * 0.1);
-        this.customWeb.progress = Math.min(1, this.customWeb.progress + dt * weaveStep);
+      if (!handledByMothAttention) {
+        if (this.state === 'scared') {
+          this.updateScaredState(dt, hasCursor, cursorX, cursorY, distToCursor, boundsWidth, boundsHeight);
+        } else if (this.state === 'home') {
+          this.updateHomeState(dt, boundsWidth, boundsHeight, acidSpider);
+        } else if (this.state === 'explore') {
+          this.updateExploreState(dt, boundsWidth, boundsHeight, acidSpider);
+        } else if (this.state === 'weave') {
+          this.stateTimer -= dt;
+          const weaveStep = (0.12 + t.activity * 0.06 + t.patience * 0.04) * (1 + rhythm * 0.1);
+          this.customWeb.progress = Math.min(1, this.customWeb.progress + dt * weaveStep);
 
-        const wp = this.customWeb.waypoints[this.customWeb.waypointIndex];
-        if (wp) {
-          const dist = this.moveToward(wp.x, wp.y, 34 + t.activity * 12, dt, boundsWidth, boundsHeight, 6.8, false, acidSpider);
-          if (dist <= 6 && this.customWeb.waypointIndex < this.customWeb.waypoints.length - 1) {
-            this.customWeb.waypointIndex += 1;
+          const wp = this.customWeb.waypoints[this.customWeb.waypointIndex];
+          if (wp) {
+            const dist = this.moveToward(wp.x, wp.y, 34 + t.activity * 12, dt, boundsWidth, boundsHeight, 6.8, false, acidSpider);
+            if (dist <= 6 && this.customWeb.waypointIndex < this.customWeb.waypoints.length - 1) {
+              this.customWeb.waypointIndex += 1;
+            }
           }
-        }
 
-        if (this.customWeb.progress >= 1 || (this.stateTimer <= 0 && t.patience < 0.45)) {
-          this.recordActionOutcome('weave', this.customWeb.progress >= 0.85, boundsWidth, boundsHeight);
-          if (Math.random() < 0.45 + t.curiosity * 0.25) {
-            this.chooseAutonomousAction(boundsWidth, boundsHeight);
-          } else {
-            this.enterState('return_home', boundsWidth, boundsHeight);
+          if (this.customWeb.progress >= 1 || (this.stateTimer <= 0 && t.patience < 0.45)) {
+            this.recordActionOutcome('weave', this.customWeb.progress >= 0.85, boundsWidth, boundsHeight);
+            if (Math.random() < 0.45 + t.curiosity * 0.25) {
+              this.chooseAutonomousAction(boundsWidth, boundsHeight);
+            } else {
+              this.enterState('return_home', boundsWidth, boundsHeight);
+            }
           }
-        }
-      } else if (this.state === 'return_home') {
-        const returnSpeed = (72 + t.activity * 24 + t.caution * 14) * (1 + rhythm * 0.1) * (1 - this.calmReturnBlend * 0.3);
-        const dist = this.moveToward(this.homeX, this.homeY, returnSpeed, dt, boundsWidth, boundsHeight, 7.5, false, acidSpider);
-        if (dist <= 8) {
-          const mode = Math.random() < 0.45 ? 'inspect_home_web' : 'rest';
-          this.enterState('home', boundsWidth, boundsHeight, { mode });
+        } else if (this.state === 'return_home') {
+          const returnSpeed = (72 + t.activity * 24 + t.caution * 14) * (1 + rhythm * 0.1) * (1 - this.calmReturnBlend * 0.3);
+          const dist = this.moveToward(this.homeX, this.homeY, returnSpeed, dt, boundsWidth, boundsHeight, 7.5, false, acidSpider);
+          if (dist <= 8) {
+            const mode = Math.random() < 0.45 ? 'inspect_home_web' : 'rest';
+            this.enterState('home', boundsWidth, boundsHeight, { mode });
+          }
         }
       }
     }
@@ -1970,16 +2517,22 @@ class Spider {
     }
 
     const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
-    this.updateLegPhysics(dt, speedMag);
+    this.updateLegPhysics(dt, speedMag, false);
     this.updateColorTransition(dt, boundsWidth, boundsHeight);
   }
 
   drawCornerWeb(ctx) {
+    if (this.exitComplete) return;
+    const growth = clamp(this.cornerWeb.progress ?? 1, 0, 1);
+    if (growth <= 0.005) return;
+
     const { x: ox, y: oy, reach, raysCount, ringsCount, rayMotion } = this.cornerWeb;
+    const effectiveReach = reach * (0.2 + 0.8 * growth);
     const waveTime = performance.now() * 0.001;
     const rayTips = [];
 
     ctx.save();
+    ctx.globalAlpha = growth;
     ctx.lineCap = 'round';
 
     for (let i = 0; i < raysCount; i += 1) {
@@ -1987,10 +2540,10 @@ class Spider {
       const mot = rayMotion?.[i] || { phase: i * 0.7, freq: 0.95, amp: 0.6 };
       const angle = t * (Math.PI * 0.5) + Math.sin(t * Math.PI) * 0.05;
       const lenMod = 0.84 + Math.sin(i * 1.9 + 0.4) * 0.16 + (i === 0 || i === raysCount - 1 ? 0.12 : 0);
-      const len = reach * lenMod;
+      const len = effectiveReach * lenMod;
 
-      const swayX = Math.sin(waveTime * mot.freq + mot.phase) * mot.amp;
-      const swayY = Math.cos(waveTime * (mot.freq * 0.82) + mot.phase) * mot.amp;
+      const swayX = Math.sin(waveTime * mot.freq + mot.phase) * mot.amp * growth;
+      const swayY = Math.cos(waveTime * (mot.freq * 0.82) + mot.phase) * mot.amp * growth;
 
       const ex = ox + Math.cos(angle) * len + swayX;
       const ey = oy + Math.sin(angle) * len + swayY;
@@ -2006,8 +2559,8 @@ class Spider {
       ctx.quadraticCurveTo(cx, cy, ex, ey);
       ctx.stroke();
 
-      if (i === 1 || i === 3) {
-        const topX = clamp(ex * 0.72, 18, reach * 0.9);
+      if ((i === 1 || i === 3) && growth > 0.25) {
+        const topX = clamp(ex * 0.72, 18 * growth, effectiveReach * 0.9);
         ctx.strokeStyle = 'rgba(235, 238, 246, 0.24)';
         ctx.lineWidth = 0.72;
         ctx.beginPath();
@@ -2015,8 +2568,8 @@ class Spider {
         ctx.quadraticCurveTo((ex + topX) * 0.5, 6 + swayY * 0.4, topX, 0);
         ctx.stroke();
       }
-      if (i === 5 || i === 7) {
-        const leftY = clamp(ey * 0.72, 18, reach * 0.9);
+      if ((i === 5 || i === 7) && growth > 0.25) {
+        const leftY = clamp(ey * 0.72, 18 * growth, effectiveReach * 0.9);
         ctx.strokeStyle = 'rgba(235, 238, 246, 0.24)';
         ctx.lineWidth = 0.72;
         ctx.beginPath();
@@ -2026,7 +2579,8 @@ class Spider {
       }
     }
 
-    for (let r = 1; r <= ringsCount; r += 1) {
+    const visibleRings = Math.max(0, Math.round(ringsCount * growth));
+    for (let r = 1; r <= visibleRings; r += 1) {
       const frac = r / (ringsCount + 0.35);
       ctx.strokeStyle = `rgba(235, 238, 246, ${0.18 + 0.045 * r})`;
       ctx.lineWidth = r === ringsCount ? 0.9 : 0.78;
@@ -2053,8 +2607,8 @@ class Spider {
         ctx.quadraticCurveTo(cx, cy, x2, y2);
         ctx.stroke();
 
-        if (r >= 3 && i >= 3 && i <= 8 && (r + i) % 2 === 0) {
-          const dropLen = 15 + ((r * 5 + i * 4) % 22);
+        if (r >= 3 && i >= 3 && i <= 8 && (r + i) % 2 === 0 && growth > 0.45) {
+          const dropLen = (15 + ((r * 5 + i * 4) % 22)) * growth;
           const swayDrop = Math.sin(waveTime * (1.0 + i * 0.18) + r) * 1.1;
           ctx.strokeStyle = 'rgba(235, 238, 246, 0.27)';
           ctx.lineWidth = 0.74;
@@ -2072,6 +2626,7 @@ class Spider {
   }
 
   drawCustomWeb(ctx) {
+    if (this.exitComplete) return;
     const w = this.customWeb;
     if (!w.active || w.progress <= 0) return;
 
@@ -2144,6 +2699,7 @@ class Spider {
   }
 
   draw(ctx) {
+    if (this.exitComplete) return;
     this.drawWeb(ctx);
 
     const cs = this.colorState;
