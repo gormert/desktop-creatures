@@ -8,6 +8,7 @@ const Moth = require(path.join(__dirname, '..', 'creatures', 'moth.js'));
 const MAX_MOTHS = 3;
 const MIN_FIREFLIES = 1;
 const MAX_FIREFLIES = 10;
+const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
 
 const canvas = document.getElementById('scene');
 const ctx = canvas.getContext('2d');
@@ -36,13 +37,28 @@ const btnMothMinus = document.getElementById('btn-moth-minus');
 const btnMothPlus = document.getElementById('btn-moth-plus');
 const mothCountLabel = document.getElementById('moth-count-label');
 
+function getViewportSize() {
+  return {
+    width: Math.max(200, window.innerWidth || 1280),
+    height: Math.max(200, window.innerHeight || 720)
+  };
+}
+
+const initialViewport = getViewportSize();
 const gentleSpider = new Spider();
-const acidSpider = new RealisticSpider();
+const acidSpider = new RealisticSpider({
+  boundsWidth: initialViewport.width,
+  boundsHeight: initialViewport.height
+});
 const firefliesPool = Array.from({ length: MAX_FIREFLIES }, (_, idx) => {
   const startHue = Math.round((360 / MAX_FIREFLIES) * idx);
-  return new Firefly(window.innerWidth, window.innerHeight, { hue: startHue });
+  return new Firefly(initialViewport.width, initialViewport.height, { hue: startHue });
 });
-const mothsPool = Array.from({ length: MAX_MOTHS }, () => new Moth(window.innerWidth, window.innerHeight));
+const mothsPool = Array.from({ length: MAX_MOTHS }, () => new Moth(initialViewport.width, initialViewport.height));
+
+let viewportWidth = initialViewport.width;
+let viewportHeight = initialViewport.height;
+let currentDpr = 1;
 
 let desiredFireflyCount = 8;
 let desiredMothCount = 1;
@@ -59,23 +75,40 @@ let isInteractiveZone = false;
 let cursorX = -9999;
 let cursorY = -9999;
 
+let nextEcosystemEventId = 1;
+let lastEcosystemEventEmitMs = 0;
+let activeEcosystemEvent = null;
+let activeEcosystemEventExpiresMs = 0;
+const seenTangledMothRefs = new WeakSet();
+let lastKnownCocoonCount = 0;
+
+function isSpiderLeaving(spider, isChecked) {
+  return Boolean(
+    spider &&
+    !isChecked &&
+    !spider.exitComplete &&
+    (spider.state === 'brush_cleanup' || spider.state === 'exiting')
+  );
+}
+
 function isAcidSpiderLeaving() {
-  return !chkAcidSpider.checked && !acidSpider.exitComplete && (acidSpider.state === 'brush_cleanup' || acidSpider.state === 'exiting');
+  return isSpiderLeaving(acidSpider, chkAcidSpider.checked);
 }
 
 function isGentleSpiderLeaving() {
-  return !chkGentleSpider.checked && !gentleSpider.exitComplete && (gentleSpider.state === 'brush_cleanup' || gentleSpider.state === 'exiting');
+  return isSpiderLeaving(gentleSpider, chkGentleSpider.checked);
 }
 
 function resetSingleMoth(moth, options = {}) {
   if (!moth) return;
   const { keepCocooned = false } = options;
-  moth.tangledInWeb = null;
-  moth.tangleTimer = 0;
-  moth.tangleAnchorX = null;
-  moth.tangleAnchorY = null;
-  if ('tangleGraceTimer' in moth) {
-    moth.tangleGraceTimer = 0;
+  if (typeof moth.clearEntanglement === 'function') {
+    moth.clearEntanglement();
+  } else {
+    moth.tangledInWeb = null;
+    moth.tangleTimer = 0;
+    moth.tangleAnchorX = null;
+    moth.tangleAnchorY = null;
   }
   if (!keepCocooned) {
     moth.cocoonProgress = 0;
@@ -92,6 +125,8 @@ function resetSingleFirefly(firefly) {
   if (!firefly) return;
   if (typeof firefly.releaseFromWeb === 'function') {
     firefly.releaseFromWeb();
+  } else if (typeof firefly.clearEntanglementState === 'function') {
+    firefly.clearEntanglementState();
   } else {
     firefly.isTangled = false;
     firefly.tangledAge = 0;
@@ -99,6 +134,9 @@ function resetSingleFirefly(firefly) {
     firefly.tangledWebRef = null;
     firefly.tangleAnchorX = null;
     firefly.tangleAnchorY = null;
+  }
+  if (typeof firefly.calmAlertFlashes === 'function') {
+    firefly.calmAlertFlashes();
   }
   firefly.isConsumed = false;
   firefly.consumeFadeTimer = 0;
@@ -113,7 +151,7 @@ function removeCocoonsForMoths(targetMothsSet) {
       acidSpider.cocoons.splice(i, 1);
       continue;
     }
-    if (!targetMothsSet || !c.moth || targetMothsSet.has(c.moth)) {
+    if (!targetMothsSet || !c.moth || !targetMothsSet.has(c.moth)) {
       if (acidSpider.activeCocoon === c) {
         acidSpider.activeCocoon = null;
       }
@@ -141,20 +179,7 @@ function cleanupInactivePools() {
     }
   }
 
-  if (Array.isArray(acidSpider.cocoons) && acidSpider.cocoons.length > 0) {
-    for (let i = acidSpider.cocoons.length - 1; i >= 0; i -= 1) {
-      const c = acidSpider.cocoons[i];
-      if (!c || !c.moth || !activeMothsSet.has(c.moth)) {
-        if (acidSpider.activeCocoon === c) {
-          acidSpider.activeCocoon = null;
-        }
-        if (c?.moth) {
-          resetSingleMoth(c.moth, { keepCocooned: false });
-        }
-        acidSpider.cocoons.splice(i, 1);
-      }
-    }
-  }
+  removeCocoonsForMoths(activeMothsSet);
 
   if (gentleSpider.tangledTargetFirefly && !activeFirefliesSet.has(gentleSpider.tangledTargetFirefly)) {
     if (typeof gentleSpider.clearFireflyTaskState === 'function') {
@@ -214,10 +239,14 @@ function collectCreatedWebs(activeGentleSpider, activeAcidSpider) {
 
   const cw = activeGentleSpider?.customWeb;
   if (cw && cw.active && cw.progress > 0.35 && typeof cw.centerX === 'number' && typeof cw.centerY === 'number') {
+    const customRadius =
+      typeof activeGentleSpider.getCustomWebRadius === 'function'
+        ? activeGentleSpider.getCustomWebRadius()
+        : (cw.baseRadius ?? GENTLE_CUSTOM_WEB_BASE_RADIUS) * (cw.scale ?? 1);
     createdWebs.push({
       x: cw.centerX,
       y: cw.centerY,
-      radius: 68 * (cw.scale ?? 1),
+      radius: customRadius,
       isHomeCornerWeb: false,
       owner: 'gentle_spider',
       ref: cw
@@ -233,7 +262,7 @@ function collectCreatedWebs(activeGentleSpider, activeAcidSpider) {
         createdWebs.push({
           x: wx,
           y: wy,
-          radius: gw.radius ?? gw.reach ?? 90,
+          radius: gw.radius ?? (gw.baseRadius ?? GENTLE_CUSTOM_WEB_BASE_RADIUS) * (gw.scale ?? 1),
           isHomeCornerWeb: false,
           owner: 'gentle_spider',
           ref: gw
@@ -245,9 +274,50 @@ function collectCreatedWebs(activeGentleSpider, activeAcidSpider) {
   return createdWebs;
 }
 
+function pollEcosystemEvent(now, activeMoths, activeAcidSpider) {
+  if (activeEcosystemEvent && now >= activeEcosystemEventExpiresMs) {
+    activeEcosystemEvent = null;
+  }
+
+  const cocoonsArr = Array.isArray(activeAcidSpider?.cocoons) ? activeAcidSpider.cocoons : [];
+  if (cocoonsArr.length > lastKnownCocoonCount) {
+    const newest = cocoonsArr[cocoonsArr.length - 1];
+    if (newest && typeof newest.x === 'number' && typeof newest.y === 'number' && now - lastEcosystemEventEmitMs > 2800) {
+      activeEcosystemEvent = {
+        id: nextEcosystemEventId++,
+        type: 'cocoon_created',
+        x: newest.x,
+        y: newest.y
+      };
+      activeEcosystemEventExpiresMs = now + 900;
+      lastEcosystemEventEmitMs = now;
+    }
+  }
+  lastKnownCocoonCount = cocoonsArr.length;
+
+  for (const m of activeMoths) {
+    if (!m) continue;
+    if (m.tangledInWeb) {
+      if (!seenTangledMothRefs.has(m) && now - lastEcosystemEventEmitMs > 2800) {
+        seenTangledMothRefs.add(m);
+        activeEcosystemEvent = {
+          id: nextEcosystemEventId++,
+          type: 'moth_entangled',
+          x: m.x,
+          y: m.y
+        };
+        activeEcosystemEventExpiresMs = now + 900;
+        lastEcosystemEventEmitMs = now;
+      }
+    } else if (seenTangledMothRefs.has(m)) {
+      seenTangledMothRefs.delete(m);
+    }
+  }
+
+  return activeEcosystemEvent;
+}
+
 function buildActiveList() {
-  const w = window.innerWidth || 1280;
-  const h = window.innerHeight || 720;
   const list = [];
 
   if (chkGentleSpider.checked || isGentleSpiderLeaving()) {
@@ -267,7 +337,7 @@ function buildActiveList() {
       if (m && (m.state === 'eliminated' || (m.state === 'cocooned' && !acidSpider.cocoons.some((c) => c && c.moth === m)))) {
         resetSingleMoth(m, { keepCocooned: false });
         if (typeof m.reset === 'function') {
-          m.reset(w, h, true);
+          m.reset(viewportWidth, viewportHeight, true);
         }
       }
       list.push(m);
@@ -278,17 +348,21 @@ function buildActiveList() {
 }
 
 function rebuildActiveCreatures() {
-  const w = window.innerWidth || 1280;
-  const h = window.innerHeight || 720;
+  const size = getViewportSize();
+  viewportWidth = size.width;
+  viewportHeight = size.height;
 
   cleanupInactivePools();
 
   if (isInitialBoot) {
     if (chkGentleSpider.checked && typeof gentleSpider.enterFromEdge === 'function') {
-      gentleSpider.enterFromEdge(w, h, 'top-left');
+      gentleSpider.enterFromEdge(viewportWidth, viewportHeight, 'top-left', {
+        moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [],
+        fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
+      });
     }
     if (chkAcidSpider.checked && typeof acidSpider.enterFromEdge === 'function') {
-      acidSpider.enterFromEdge(w, h, 'bottom-right');
+      acidSpider.enterFromEdge(viewportWidth, viewportHeight, 'bottom-right');
     }
     isInitialBoot = false;
   } else {
@@ -297,9 +371,12 @@ function rebuildActiveCreatures() {
         gentleSpider.releaseGentleSpiderCreatures(mothsPool, firefliesPool);
       }
       gentleSpider.exitComplete = false;
-      gentleSpider.enterFromEdge(w, h, 'top-left');
+      gentleSpider.enterFromEdge(viewportWidth, viewportHeight, 'top-left', {
+        moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [],
+        fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
+      });
     } else if (!chkGentleSpider.checked && wasGentleSpiderChecked && typeof gentleSpider.beginBrushCleanupAndExit === 'function') {
-      gentleSpider.beginBrushCleanupAndExit(w, h, {
+      gentleSpider.beginBrushCleanupAndExit(viewportWidth, viewportHeight, {
         acidSpider: chkAcidSpider.checked ? acidSpider : null,
         moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [],
         fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
@@ -310,13 +387,13 @@ function rebuildActiveCreatures() {
       if (typeof acidSpider.releaseTangledCreaturesFromWeb === 'function') {
         acidSpider.releaseTangledCreaturesFromWeb(null, mothsPool, firefliesPool);
       }
-      acidSpider.respawnForSession(w, h, {
+      acidSpider.respawnForSession(viewportWidth, viewportHeight, {
         gentleSpider: chkGentleSpider.checked ? gentleSpider : null,
         moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [],
         fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
       });
     } else if (!chkAcidSpider.checked && wasAcidSpiderChecked && typeof acidSpider.beginBrushCleanupAndExit === 'function') {
-      acidSpider.beginBrushCleanupAndExit(w, h, {
+      acidSpider.beginBrushCleanupAndExit(viewportWidth, viewportHeight, {
         gentleSpider: chkGentleSpider.checked ? gentleSpider : null,
         moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [],
         fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
@@ -379,12 +456,26 @@ function syncUI() {
   syncSteppers();
 }
 
+function applyCanvasDprTransform() {
+  ctx.setTransform(currentDpr, 0, 0, currentDpr, 0, 0);
+}
+
 function resizeCanvas() {
-  canvas.width = window.innerWidth;
-  canvas.height = window.innerHeight;
+  const size = getViewportSize();
+  viewportWidth = size.width;
+  viewportHeight = size.height;
+  currentDpr = Math.max(1, window.devicePixelRatio || 1);
+
+  const targetPixelW = Math.max(1, Math.round(viewportWidth * currentDpr));
+  const targetPixelH = Math.max(1, Math.round(viewportHeight * currentDpr));
+  if (canvas.width !== targetPixelW) canvas.width = targetPixelW;
+  if (canvas.height !== targetPixelH) canvas.height = targetPixelH;
+
+  applyCanvasDprTransform();
+
   for (const c of activeCreatures) {
     if (c && typeof c.resize === 'function') {
-      c.resize(canvas.width, canvas.height);
+      c.resize(viewportWidth, viewportHeight);
     }
   }
 }
@@ -440,24 +531,14 @@ function drawDamageMarks() {
   ctx.restore();
 }
 
-function drawCreatureWithoutWebs(creature) {
+function drawCreatureBodyOnly(creature) {
   if (!creature || typeof creature.draw !== 'function') return;
-  const origDrawWeb = typeof creature.drawWeb === 'function' ? creature.drawWeb : null;
-  const origDrawCocoons = typeof creature.drawCocoonsAndWebs === 'function' ? creature.drawCocoonsAndWebs : null;
-
-  if (origDrawWeb) creature.drawWeb = () => {};
-  if (origDrawCocoons) creature.drawCocoonsAndWebs = () => {};
-
-  try {
-    creature.draw(ctx);
-  } finally {
-    if (origDrawWeb) creature.drawWeb = origDrawWeb;
-    if (origDrawCocoons) creature.drawCocoonsAndWebs = origDrawCocoons;
-  }
+  creature.draw(ctx, { skipWebs: true, skipCocoons: true });
 }
 
 function render() {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  applyCanvasDprTransform();
+  ctx.clearRect(0, 0, viewportWidth, viewportHeight);
   drawDamageMarks();
 
   const showGentle = chkGentleSpider.checked || isGentleSpiderLeaving();
@@ -478,21 +559,21 @@ function render() {
   // 1. Мотыльки (включая кокон) — под пауками
   for (const c of activeCreatures) {
     if (c && c.id === 'moth') {
-      drawCreatureWithoutWebs(c);
+      drawCreatureBodyOnly(c);
     }
   }
 
   // 2. Пауки — поверх мотыльков/коконов и паутин
   for (const c of activeCreatures) {
     if (c && (c.id === 'spider' || c.id === 'realistic_spider')) {
-      drawCreatureWithoutWebs(c);
+      drawCreatureBodyOnly(c);
     }
   }
 
   // 3. Светлячки — поверх пауков
   for (const c of activeCreatures) {
     if (c && c.id === 'firefly') {
-      drawCreatureWithoutWebs(c);
+      drawCreatureBodyOnly(c);
     }
   }
 }
@@ -515,10 +596,30 @@ function isAnyCreatureNear(px, py) {
   return activeCreatures.some((c) => c && typeof c.isPointNear === 'function' && c.isPointNear(px, py));
 }
 
+function updateMousePassthrough(px, py) {
+  const interactive = isAnyCreatureNear(px, py) || isPointInPanel(px, py);
+  if (interactive !== isInteractiveZone) {
+    isInteractiveZone = interactive;
+    ipcRenderer.send('set-ignore-mouse', !interactive);
+  }
+}
+
+function clearCursorPosition() {
+  cursorX = -9999;
+  cursorY = -9999;
+  updateMousePassthrough(cursorX, cursorY);
+}
+
 let lastTimestamp = performance.now();
 
 function loop(now) {
   if (!document.hidden) {
+    const size = getViewportSize();
+    const nextDpr = Math.max(1, window.devicePixelRatio || 1);
+    if (size.width !== viewportWidth || size.height !== viewportHeight || nextDpr !== currentDpr) {
+      resizeCanvas();
+    }
+
     const dt = Math.min((now - lastTimestamp) / 1000, 0.05);
     if (!isPaused) {
       const activeFireflies = chkFirefly.checked
@@ -527,19 +628,30 @@ function loop(now) {
       const activeMoths = chkMoth.checked
         ? mothsPool.slice(0, desiredMothCount)
         : [];
-      const activeGentleSpider = chkGentleSpider.checked ? gentleSpider : null;
-      const activeAcidSpider = chkAcidSpider.checked ? acidSpider : null;
-      const createdWebs = collectCreatedWebs(activeGentleSpider, activeAcidSpider);
+      const activeGentleSpider = (chkGentleSpider.checked || isGentleSpiderLeaving()) && !gentleSpider.exitComplete
+        ? gentleSpider
+        : null;
+      const activeAcidSpider = (chkAcidSpider.checked || isAcidSpiderLeaving()) && !acidSpider.exitComplete
+        ? acidSpider
+        : null;
+      const createdWebs = collectCreatedWebs(
+        chkGentleSpider.checked ? gentleSpider : null,
+        chkAcidSpider.checked ? acidSpider : null
+      );
+      const ecosystemEvent = pollEcosystemEvent(now, activeMoths, activeAcidSpider);
 
       for (const c of activeCreatures) {
         if (!c || typeof c.update !== 'function') continue;
-        c.update(dt, cursorX, cursorY, canvas.width, canvas.height, {
+        c.update(dt, cursorX, cursorY, viewportWidth, viewportHeight, {
+          boundsWidth: viewportWidth,
+          boundsHeight: viewportHeight,
           damageMarks,
           gentleSpider: activeGentleSpider,
           acidSpider: activeAcidSpider,
           fireflies: activeFireflies,
           moths: activeMoths,
-          createdWebs
+          createdWebs,
+          ecosystemEvent
         });
       }
 
@@ -551,6 +663,9 @@ function loop(now) {
       }
     }
     render();
+    if (cursorX > -5000 && cursorY > -5000) {
+      updateMousePassthrough(cursorX, cursorY);
+    }
   }
   lastTimestamp = now;
 
@@ -563,6 +678,9 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+document.addEventListener('mouseleave', clearCursorPosition);
+window.addEventListener('blur', clearCursorPosition);
+
 window.addEventListener('resize', () => {
   resizeCanvas();
   if (openMenu !== null) {
@@ -573,15 +691,15 @@ window.addEventListener('resize', () => {
 window.addEventListener('mousemove', (e) => {
   cursorX = e.clientX;
   cursorY = e.clientY;
-
-  const interactive = isAnyCreatureNear(cursorX, cursorY) || isPointInPanel(cursorX, cursorY);
-  if (interactive !== isInteractiveZone) {
-    isInteractiveZone = interactive;
-    ipcRenderer.send('set-ignore-mouse', !interactive);
-  }
+  updateMousePassthrough(cursorX, cursorY);
 });
 
-canvas.addEventListener('click', () => {
+canvas.addEventListener('click', (e) => {
+  const clickX = typeof e.clientX === 'number' ? e.clientX : cursorX;
+  const clickY = typeof e.clientY === 'number' ? e.clientY : cursorY;
+  cursorX = clickX;
+  cursorY = clickY;
+
   if (openMenu !== null) {
     openMenu = null;
     syncUI();
@@ -592,9 +710,9 @@ canvas.addEventListener('click', () => {
   let nearestDist = Infinity;
 
   for (const c of activeCreatures) {
-    if (!c || typeof c.isPointNear !== 'function' || !c.isPointNear(cursorX, cursorY)) continue;
+    if (!c || typeof c.isPointNear !== 'function' || !c.isPointNear(clickX, clickY)) continue;
     const d = typeof c.x === 'number' && typeof c.y === 'number'
-      ? Math.hypot(cursorX - c.x, cursorY - c.y)
+      ? Math.hypot(clickX - c.x, clickY - c.y)
       : 0;
     if (d < nearestDist) {
       nearestDist = d;
@@ -608,7 +726,7 @@ canvas.addEventListener('click', () => {
     } else if (nearestCreature.id === 'firefly' && typeof nearestCreature.toggleClicked === 'function') {
       nearestCreature.toggleClicked(firefliesPool);
     } else if (typeof nearestCreature.toggleClicked === 'function') {
-      nearestCreature.toggleClicked();
+      nearestCreature.toggleClicked(viewportWidth, viewportHeight);
     }
   }
 });
@@ -681,21 +799,32 @@ btnMothPlus.addEventListener('click', (e) => {
 
 btnPause.addEventListener('click', () => {
   isPaused = !isPaused;
+  if (!isPaused) {
+    lastTimestamp = performance.now();
+  }
   syncUI();
 });
 
 btnClearWeb.addEventListener('click', () => {
+  const size = getViewportSize();
+  viewportWidth = size.width;
+  viewportHeight = size.height;
+
+  activeEcosystemEvent = null;
+  activeEcosystemEventExpiresMs = 0;
+  lastKnownCocoonCount = 0;
+
   damageMarks.length = 0;
   for (const c of activeCreatures) {
     if (c && typeof c.clearWebs === 'function') {
-      c.clearWebs(mothsPool, firefliesPool);
+      c.clearWebs(mothsPool, firefliesPool, viewportWidth, viewportHeight);
     }
   }
   if (typeof gentleSpider.clearWebs === 'function') {
-    gentleSpider.clearWebs(mothsPool, firefliesPool);
+    gentleSpider.clearWebs(mothsPool, firefliesPool, viewportWidth, viewportHeight);
   }
   if (typeof acidSpider.clearWebs === 'function') {
-    acidSpider.clearWebs(mothsPool, firefliesPool);
+    acidSpider.clearWebs(mothsPool, firefliesPool, viewportWidth, viewportHeight);
   }
   removeCocoonsForMoths(null);
   if (typeof acidSpider.clearPreyTarget === 'function') {

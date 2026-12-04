@@ -6,6 +6,13 @@ function randomBetween(min, max) {
   return min + Math.random() * (max - min);
 }
 
+function normalizeAngle(angle) {
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
 function closestPointOnSegment(px, py, x1, y1, x2, y2) {
   const dx = x2 - x1;
   const dy = y2 - y1;
@@ -41,15 +48,18 @@ function closestPointOnQuadCurve(px, py, x1, y1, cx, cy, x2, y2) {
   return { x: bestX, y: bestY, dist: bestDist };
 }
 
+const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
+
 let nextMothUid = 1;
 
 class Moth {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
     this.id = 'moth';
     this.uid = options.uid ?? nextMothUid++;
-    this.margin = options.margin ?? 65;
+    this.margin = options.margin ?? 36;
     this.hitRadius = options.hitRadius ?? 24;
     this.fearRadius = 95;
+    this.hunterFearRadius = 112;
     this.reset(boundsWidth, boundsHeight, true);
   }
 
@@ -75,11 +85,11 @@ class Moth {
     return { phase, freq, tilt, bulge, strands };
   }
 
-  reset(boundsWidth, boundsHeight, randomPos = true) {
-    const w = Math.max(220, boundsWidth);
-    const h = Math.max(220, boundsHeight);
-    this.x = randomPos ? randomBetween(this.margin, w - this.margin) : randomBetween(this.margin, w - this.margin);
-    this.y = randomPos ? randomBetween(this.margin, h - this.margin) : randomBetween(this.margin, h - this.margin);
+  reset(boundsWidth = 1280, boundsHeight = 720, randomPos = true) {
+    const w = Math.max(220, boundsWidth || 1280);
+    const h = Math.max(220, boundsHeight || 720);
+    this.x = randomPos ? randomBetween(this.margin, w - this.margin) : w * 0.5;
+    this.y = randomPos ? randomBetween(this.margin, h - this.margin) : h * 0.5;
 
     this.size = randomBetween(9.8, 12.2);
     this.angle = randomBetween(0, Math.PI * 2);
@@ -95,10 +105,7 @@ class Moth {
     this.willChewOnLanding = true;
     this.chewCooldown = 0;
 
-    this.tangledInWeb = null;
-    this.tangleTimer = 0;
-    this.tangleAnchorX = null;
-    this.tangleAnchorY = null;
+    this.clearEntanglement();
 
     this.fearTimer = 0;
     this.damageTimer = randomBetween(4.2, 7.0);
@@ -117,13 +124,28 @@ class Moth {
     this.cocoonProgress = 0;
   }
 
+  clearEntanglement() {
+    this.tangledInWeb = null;
+    this.tangleTimer = 0;
+    this.tangleAnchorX = null;
+    this.tangleAnchorY = null;
+  }
+
   canMakeHole() {
     return this.holesMade < this.maxHoles;
   }
 
   resize(width, height) {
-    this.x = clamp(this.x, this.margin, Math.max(this.margin + 10, width - this.margin));
-    this.y = clamp(this.y, this.margin, Math.max(this.margin + 10, height - this.margin));
+    const safeW = Math.max(this.margin + 10, (width || 1280) - this.margin);
+    const safeH = Math.max(this.margin + 10, (height || 720) - this.margin);
+    this.x = clamp(this.x, this.margin, safeW);
+    this.y = clamp(this.y, this.margin, safeH);
+    if (this.tangleAnchorX !== null) {
+      this.tangleAnchorX = clamp(this.tangleAnchorX, this.margin, safeW);
+    }
+    if (this.tangleAnchorY !== null) {
+      this.tangleAnchorY = clamp(this.tangleAnchorY, this.margin, safeH);
+    }
   }
 
   isPointNear(px, py) {
@@ -142,6 +164,54 @@ class Moth {
       this.pauseTimer = 0;
       this.fearTimer = 0;
     }
+  }
+
+  syncTargetedStateWithHunter(acidSpider) {
+    if (this.state !== 'targeted') return;
+    const hunterActive = Boolean(
+      acidSpider &&
+      !acidSpider.exitComplete &&
+      acidSpider.state !== 'exiting' &&
+      acidSpider.state !== 'brush_cleanup'
+    );
+    const hunterHuntingMe = Boolean(
+      hunterActive &&
+      acidSpider.preyMoth === this &&
+      (acidSpider.state === 'hunt_moth' || acidSpider.state === 'wrap_cocoon')
+    );
+    if (!hunterHuntingMe) {
+      this.state = 'flutter';
+    }
+  }
+
+  isTangledWebStillActive(context = {}) {
+    if (!this.tangledInWeb) return false;
+    const raw = this.tangledInWeb;
+
+    if (raw.active === false) return false;
+    if (typeof raw.progress === 'number' && raw.progress <= 0) return false;
+
+    const createdWebs = context.createdWebs;
+    if (Array.isArray(createdWebs) && createdWebs.some((cw) => cw && (cw.ref === raw || cw === raw))) {
+      return true;
+    }
+
+    const acidSpider = context.acidSpider;
+    if (acidSpider && Array.isArray(acidSpider.webs) && acidSpider.webs.includes(raw)) {
+      return (raw.progress ?? 0) > 0;
+    }
+
+    const gentleSpider = context.gentleSpider;
+    if (gentleSpider) {
+      if (gentleSpider.customWeb === raw) {
+        return Boolean(raw.active && (raw.progress ?? 0) > 0);
+      }
+      if (Array.isArray(gentleSpider.createdWebs) && gentleSpider.createdWebs.includes(raw)) {
+        return (raw.progress ?? 1) > 0;
+      }
+    }
+
+    return false;
   }
 
   findClosestWebThreadPoint(webEntry) {
@@ -178,7 +248,8 @@ class Moth {
 
     const cx = webEntry.x ?? raw.centerX ?? this.x;
     const cy = webEntry.y ?? raw.centerY ?? this.y;
-    const r = Math.min(webEntry.radius ?? raw.radius ?? 70, Math.max(18, Math.hypot(this.x - cx, this.y - cy)));
+    const fallbackR = webEntry.radius ?? raw.radius ?? (raw.active !== undefined ? GENTLE_CUSTOM_WEB_BASE_RADIUS * (raw.scale ?? 1) : 85);
+    const r = Math.min(fallbackR, Math.max(18, Math.hypot(this.x - cx, this.y - cy)));
     const ang = Math.atan2(this.y - cy, this.x - cx);
     return {
       x: cx + Math.cos(ang) * r,
@@ -188,20 +259,30 @@ class Moth {
 
   checkCreatedWebsEntanglement(createdWebs, dt) {
     if (!Array.isArray(createdWebs) || createdWebs.length === 0) return false;
-    if (this.tangledInWeb || this.state === 'targeted' || this.state === 'cocooned') return false;
+    if (this.tangledInWeb || this.state === 'targeted' || this.state === 'cocooned' || this.state === 'eliminated') {
+      return false;
+    }
 
     for (const w of createdWebs) {
       if (!w || w.isHomeCornerWeb) continue;
-      const wx = w.x ?? w.ref?.centerX;
-      const wy = w.y ?? w.ref?.centerY;
-      const rad = w.radius ?? w.ref?.radius ?? 85;
+      const webRef = w.ref || w;
+      if (webRef.active === false) continue;
+      if (typeof webRef.progress === 'number' && webRef.progress <= 0.35) continue;
+
+      const wx = w.x ?? webRef.centerX;
+      const wy = w.y ?? webRef.centerY;
+      const rad =
+        w.radius ??
+        webRef.radius ??
+        (webRef.active !== undefined ? GENTLE_CUSTOM_WEB_BASE_RADIUS * (webRef.scale ?? 1) : 85);
+
       if (typeof wx !== 'number' || typeof wy !== 'number') continue;
 
       const d = Math.hypot(this.x - wx, this.y - wy);
       const chancePerSec = w.owner === 'gentle_spider' ? 2.1 : 1.85;
       if (d <= rad && Math.random() < dt * chancePerSec) {
         const threadPt = this.findClosestWebThreadPoint(w);
-        this.tangledInWeb = w.ref || w;
+        this.tangledInWeb = webRef;
         this.tangleTimer = 3.8;
         this.tangleAnchorX = threadPt.x;
         this.tangleAnchorY = threadPt.y;
@@ -217,10 +298,7 @@ class Moth {
     this.state = 'cocooned';
     this.cocoonProgress = 0;
     this.fearTimer = 0;
-    this.tangledInWeb = null;
-    this.tangleTimer = 0;
-    this.tangleAnchorX = null;
-    this.tangleAnchorY = null;
+    this.clearEntanglement();
     this.holesMade = 0;
 
     const pattern = this.buildCocoonPattern();
@@ -276,46 +354,73 @@ class Moth {
 
   avoidGentleCornerWeb(gentleSpider, boundsWidth, boundsHeight, dt) {
     const cw = gentleSpider?.cornerWeb;
-    if (!cw) return;
+    if (!gentleSpider || gentleSpider.exitComplete || !cw || (cw.progress ?? 0) <= 0.1) return;
 
+    const growth = clamp(cw.progress ?? 1, 0, 1);
+    const activeReach = (cw.reach ?? 215) * (0.2 + 0.8 * growth);
     const ox = cw.x ?? 0;
     const oy = cw.y ?? 0;
-    const safeRadius = (cw.reach ?? 215) + 24;
+    const safeRadius = activeReach + 24;
     const dx = this.x - ox;
     const dy = this.y - oy;
     const dist = Math.hypot(dx, dy);
 
     if (dist < safeRadius) {
+      const safeW = Math.max(this.margin + 10, (boundsWidth || 1280) - this.margin);
+      const safeH = Math.max(this.margin + 10, (boundsHeight || 720) - this.margin);
       const nx = dist > 0.001 ? dx / dist : Math.cos(Math.PI * 0.25);
       const ny = dist > 0.001 ? dy / dist : Math.sin(Math.PI * 0.25);
       const awayAngle = Math.atan2(ny, nx);
+      const pushStrength = clamp((safeRadius - dist) / 28, 0.25, 1.35);
 
       this.angle = awayAngle + Math.sin(this.wingPhase * 0.4) * 0.2;
-      this.x = clamp(ox + nx * safeRadius, this.margin, Math.max(this.margin + 10, boundsWidth - this.margin));
-      this.y = clamp(oy + ny * safeRadius, this.margin, Math.max(this.margin + 10, boundsHeight - this.margin));
-      this.x += nx * Math.max(40, this.speed) * 0.35 * dt;
-      this.y += ny * Math.max(40, this.speed) * 0.35 * dt;
+      this.x = clamp(this.x + nx * Math.max(52, this.speed) * pushStrength * dt, this.margin, safeW);
+      this.y = clamp(this.y + ny * Math.max(52, this.speed) * pushStrength * dt, this.margin, safeH);
     }
   }
 
-  update(dt, cursorX, cursorY, boundsWidth, boundsHeight, context = {}) {
+  applyHunterThreatReaction(acidSpider) {
+    if (!acidSpider || acidSpider.exitComplete) return;
+    if (acidSpider.state === 'exiting' || acidSpider.state === 'brush_cleanup') return;
+    if (typeof acidSpider.x !== 'number' || typeof acidSpider.y !== 'number') return;
+
+    const isHuntingOrSurging =
+      acidSpider.state === 'hunt_moth' ||
+      (acidSpider.provocationSurgeTimer ?? 0) > 0 ||
+      (acidSpider.impulseBurstTimer ?? 0) > 0;
+    if (!isHuntingOrSurging) return;
+
+    const distToHunter = Math.hypot(acidSpider.x - this.x, acidSpider.y - this.y);
+    if (distToHunter <= this.hunterFearRadius) {
+      this.fearTimer = Math.max(this.fearTimer, 0.58);
+      const fleeAngle = Math.atan2(this.y - acidSpider.y, this.x - acidSpider.x);
+      const diff = normalizeAngle(fleeAngle - this.angle);
+      this.angle = normalizeAngle(this.angle + diff * 0.55 + Math.sin(this.wingPhase * 0.7) * 0.22);
+    }
+  }
+
+  update(dt, cursorX, cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     const activeDamageMarks = Array.isArray(context.damageMarks) ? context.damageMarks : null;
+    const w = Math.max(220, boundsWidth || 1280);
+    const h = Math.max(220, boundsHeight || 720);
 
     if (this.state === 'eliminated') {
       if (activeDamageMarks) {
         this.clearOwnedMarks(activeDamageMarks);
       }
-      this.reset(boundsWidth, boundsHeight, true);
+      this.reset(w, h, true);
       return;
     }
+
+    this.syncTargetedStateWithHunter(context.acidSpider);
 
     this.colorPhase += dt * 1.6;
     if (this.chewCooldown > 0) {
       this.chewCooldown = Math.max(0, this.chewCooldown - dt);
     }
 
-    const safeW = Math.max(this.margin + 10, boundsWidth - this.margin);
-    const safeH = Math.max(this.margin + 10, boundsHeight - this.margin);
+    const safeW = Math.max(this.margin + 10, w - this.margin);
+    const safeH = Math.max(this.margin + 10, h - this.margin);
 
     if (this.state === 'cocooned') {
       if (activeDamageMarks) {
@@ -329,6 +434,14 @@ class Moth {
     }
 
     if (this.tangledInWeb) {
+      const webStillHere = this.isTangledWebStillActive(context);
+      const hunterStillHuntingThisMoth = Boolean(
+        context.acidSpider &&
+        !context.acidSpider.exitComplete &&
+        context.acidSpider.preyMoth === this &&
+        (context.acidSpider.state === 'hunt_moth' || context.acidSpider.state === 'wrap_cocoon')
+      );
+
       this.tangleTimer = Math.max(0, this.tangleTimer - dt);
       this.wingPhase += dt * 34;
       this.wingFold = 0.22 + 0.16 * Math.sin(this.wingPhase);
@@ -343,11 +456,11 @@ class Moth {
       this.x = clamp(this.tangleAnchorX + jitterX, this.margin, safeW);
       this.y = clamp(this.tangleAnchorY + jitterY, this.margin, safeH);
 
-      if (this.tangleTimer <= 0 && this.state !== 'targeted') {
-        this.tangledInWeb = null;
-        this.tangleAnchorX = null;
-        this.tangleAnchorY = null;
-        this.state = 'flutter';
+      if (!webStillHere || (this.tangleTimer <= 0 && !hunterStillHuntingThisMoth)) {
+        this.clearEntanglement();
+        if (this.state === 'targeted') {
+          this.state = 'flutter';
+        }
         this.wingFold = 0;
         this.damageTimer = randomBetween(4.5, 7.2);
       }
@@ -384,6 +497,10 @@ class Moth {
       this.fearTimer = Math.max(0, this.fearTimer - dt);
     }
 
+    if (this.state === 'flutter') {
+      this.applyHunterThreatReaction(context.acidSpider);
+    }
+
     const isFeared = this.fearTimer > 0;
     const speedFactor = this.canMakeHole() ? 1.0 : 0.78;
     const targetSpeed = (isFeared ? this.baseSpeed * 1.7 : this.baseSpeed) * speedFactor;
@@ -416,6 +533,8 @@ class Moth {
     this.x += Math.cos(this.angle + flutterOffset) * this.speed * dt;
     this.y += Math.sin(this.angle + flutterOffset) * this.speed * dt;
 
+    this.avoidGentleCornerWeb(context.gentleSpider, w, h, dt);
+
     if (this.x < this.margin) {
       this.x = this.margin;
       this.angle = Math.atan2(Math.sin(this.angle), Math.abs(Math.cos(this.angle)));
@@ -432,11 +551,10 @@ class Moth {
       this.angle = Math.atan2(-Math.abs(Math.sin(this.angle)), Math.cos(this.angle));
     }
 
-    this.avoidGentleCornerWeb(context.gentleSpider, boundsWidth, boundsHeight, dt);
     this.checkCreatedWebsEntanglement(context.createdWebs, dt);
   }
 
-  draw(ctx) {
+  draw(ctx, _options = {}) {
     if (this.opacity <= 0.01) return;
 
     const s = this.size;

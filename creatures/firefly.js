@@ -48,26 +48,29 @@ function closestPointOnQuadCurve(px, py, x1, y1, cx, cy, x2, y2) {
   return { x: bestX, y: bestY, dist: bestDist };
 }
 
+const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
 const MAX_SOCIAL_FIREFLIES = 2;
+const MAX_FLIGHT_SPARKS = 6;
 const RESPAWN_DURATION_SEC = 60;
 const CONSUME_FADE_DURATION_SEC = 1.15;
 const GROUP_MIN_FIREFLIES = 5;
 const CLUSTER_TALK_MIN_COUNT = 5;
 const CLUSTER_TALK_RADIUS = 130;
+const EVENT_CURIOSITY_RADIUS = 270;
 
 class Firefly {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
     this.id = 'firefly';
-    this.margin = 55;
+    this.margin = options.margin ?? 42;
     this.hitRadius = 22;
     this.hueStep = options.hueStep ?? 45;
     this.respawnTimer = 0;
     this.reset(boundsWidth, boundsHeight, true, options.hue);
   }
 
-  reset(boundsWidth, boundsHeight, randomPos = true, initialHue = null) {
-    const w = Math.max(200, boundsWidth);
-    const h = Math.max(200, boundsHeight);
+  reset(boundsWidth = 1280, boundsHeight = 720, randomPos = true, initialHue = null) {
+    const w = Math.max(200, boundsWidth || 1280);
+    const h = Math.max(200, boundsHeight || 720);
 
     this.x = randomPos ? randomBetween(this.margin, w - this.margin) : w * 0.5;
     this.y = randomPos ? randomBetween(this.margin, h - this.margin) : h * 0.5;
@@ -80,7 +83,7 @@ class Firefly {
     this.pulsePhase = randomBetween(0, Math.PI * 2);
     this.pulseSpeed = randomBetween(2.3, 3.8);
     this.wingPhase = randomBetween(0, Math.PI * 2);
-    this.hue = initialHue !== null ? initialHue % 360 : Math.floor(randomBetween(0, 360));
+    this.hue = initialHue !== null ? ((initialHue % 360) + 360) % 360 : Math.floor(randomBetween(0, 360));
 
     this.socialState = 'drift';
     this.socialTimer = randomBetween(3.5, 6.5);
@@ -91,6 +94,11 @@ class Firefly {
     this.blinkBurstTimer = 0;
     this.nearSpiderBlend = 0;
     this.startleCooldown = 0;
+
+    this.eventInspectTimer = 0;
+    this.eventInspectTarget = null;
+    this.eventInspectCooldown = 0;
+    this.lastHandledEventId = null;
 
     this.clickWaveHue = null;
     this.clickWaveTimer = 0;
@@ -114,6 +122,8 @@ class Firefly {
     this.consumeFadeTimer = 0;
     this.consumeFadeDuration = CONSUME_FADE_DURATION_SEC;
     this.respawnTimer = 0;
+    this._pendingBoundsW = w;
+    this._pendingBoundsH = h;
 
     this.sparks = [];
     this.sparkTimer = randomBetween(0.65, 1.15);
@@ -124,8 +134,20 @@ class Firefly {
   }
 
   resize(width, height) {
-    this.x = clamp(this.x, this.margin, Math.max(this.margin + 10, width - this.margin));
-    this.y = clamp(this.y, this.margin, Math.max(this.margin + 10, height - this.margin));
+    const safeW = Math.max(this.margin + 10, (width || 1280) - this.margin);
+    const safeH = Math.max(this.margin + 10, (height || 720) - this.margin);
+    this.x = clamp(this.x, this.margin, safeW);
+    this.y = clamp(this.y, this.margin, safeH);
+    if (this.tangleAnchorX !== null) {
+      this.tangleAnchorX = clamp(this.tangleAnchorX, this.margin, safeW);
+    }
+    if (this.tangleAnchorY !== null) {
+      this.tangleAnchorY = clamp(this.tangleAnchorY, this.margin, safeH);
+    }
+    if (this.eventInspectTarget) {
+      this.eventInspectTarget.x = clamp(this.eventInspectTarget.x, this.margin, safeW);
+      this.eventInspectTarget.y = clamp(this.eventInspectTarget.y, this.margin, safeH);
+    }
   }
 
   isPointNear(px, py) {
@@ -145,8 +167,16 @@ class Firefly {
     this.clusterTalkTimer = 0;
   }
 
+  calmAlertFlashes() {
+    this.blinkBurstTimer = 0;
+    this.nearSpiderBlend = 0;
+    this.clusterTalkTimer = 0;
+    this.eventInspectTimer = 0;
+    this.eventInspectTarget = null;
+  }
+
   spawnFlightSpark() {
-    if (this.sparks.length >= 6) return;
+    if (this.sparks.length >= MAX_FLIGHT_SPARKS) return;
     const backAngle = this.angle + Math.PI + randomBetween(-0.55, 0.55);
     const driftSpeed = randomBetween(8, 16);
     this.sparks.push({
@@ -164,6 +194,9 @@ class Firefly {
   }
 
   updateSparks(dt) {
+    if (this.sparks.length > MAX_FLIGHT_SPARKS) {
+      this.sparks.length = MAX_FLIGHT_SPARKS;
+    }
     for (let i = this.sparks.length - 1; i >= 0; i -= 1) {
       const sp = this.sparks[i];
       const rotStep = sp.swirlDir * sp.swirlSpeed * dt;
@@ -257,8 +290,8 @@ class Firefly {
 
     const cx = web.centerX ?? this.x;
     const cy = web.centerY ?? this.y;
+    const rimR = (isHunterWeb ? (web.radius ?? 98) : GENTLE_CUSTOM_WEB_BASE_RADIUS * (web.scale ?? 1)) * 0.65;
     const ang = Math.atan2(this.y - cy, this.x - cx);
-    const rimR = (isHunterWeb ? (web.radius ?? 98) : 64 * (web.scale ?? 1)) * 0.65;
     return {
       x: cx + Math.cos(ang) * rimR,
       y: cy + Math.sin(ang) * rimR
@@ -267,11 +300,14 @@ class Firefly {
 
   entangleInWeb(anchorX, anchorY, webType = 'spider', webRef = null) {
     if (this.isHidden || this.isConsumed || this.isTangled || this.tangleGraceTimer > 0) return;
+    if (!webRef) return;
     this.clearEntanglementState();
+    this.eventInspectTimer = 0;
+    this.eventInspectTarget = null;
     this.isTangled = true;
     this.tangledAge = 0;
     this.tangledWebType = webType;
-    this.tangledWebRef = webRef || null;
+    this.tangledWebRef = webRef;
 
     const pt = anchorX !== undefined && anchorY !== undefined
       ? { x: anchorX, y: anchorY }
@@ -292,57 +328,90 @@ class Firefly {
   }
 
   isTangledWebStillActive(gentleSpider, acidSpider, createdWebs = null) {
-    if (!this.tangledWebRef) return true;
-    if (Array.isArray(createdWebs) && createdWebs.some((cw) => cw && (cw.ref === this.tangledWebRef || cw === this.tangledWebRef))) {
+    if (!this.tangledWebRef) return false;
+    const ref = this.tangledWebRef;
+    if (ref.active === false) return false;
+    if (typeof ref.progress === 'number' && ref.progress <= 0) return false;
+
+    if (Array.isArray(createdWebs) && createdWebs.some((cw) => cw && (cw.ref === ref || cw === ref))) {
       return true;
     }
     if (this.tangledWebType === 'hunter') {
       return Boolean(
         acidSpider &&
         Array.isArray(acidSpider.webs) &&
-        acidSpider.webs.includes(this.tangledWebRef) &&
-        (this.tangledWebRef.progress ?? 0) > 0
+        acidSpider.webs.includes(ref) &&
+        (ref.progress ?? 0) > 0
       );
     }
     if (this.tangledWebType === 'spider') {
       const cw = gentleSpider?.customWeb;
-      if (cw && this.tangledWebRef === cw) {
+      if (cw && ref === cw) {
         return Boolean(cw.active && (cw.progress ?? 0) > 0);
       }
       return Boolean(
         gentleSpider &&
         Array.isArray(gentleSpider.createdWebs) &&
-        gentleSpider.createdWebs.includes(this.tangledWebRef) &&
-        (this.tangledWebRef.progress ?? 1) > 0
+        gentleSpider.createdWebs.includes(ref) &&
+        (ref.progress ?? 1) > 0
       );
     }
-    return true;
+    return false;
   }
 
-  beginConsumeFade(boundsWidth, boundsHeight) {
+  beginConsumeFade(boundsWidth = 1280, boundsHeight = 720) {
     if (this.isHidden || this.isConsumed) return;
     this.clearEntanglementState();
+    this.eventInspectTimer = 0;
+    this.eventInspectTarget = null;
     this.isConsumed = true;
     this.consumeFadeTimer = this.consumeFadeDuration;
-    this._pendingBoundsW = boundsWidth;
-    this._pendingBoundsH = boundsHeight;
+    this._pendingBoundsW = Math.max(200, boundsWidth || 1280);
+    this._pendingBoundsH = Math.max(200, boundsHeight || 720);
   }
 
   finalizeConsumedHide() {
     this.isConsumed = false;
     this.consumeFadeTimer = 0;
-    this.sparks = [];
+    this.sparks.length = 0;
     this.respawnTimer = RESPAWN_DURATION_SEC;
     this.x = -9999;
     this.y = -9999;
   }
 
-  checkWebEntanglement(gentleSpider, acidSpider = null) {
+  checkWebEntanglement(gentleSpider, acidSpider = null, createdWebs = null) {
     if (this.isHidden || this.isConsumed || this.isTangled || this.tangleGraceTimer > 0) return;
+
+    if (Array.isArray(createdWebs) && createdWebs.length > 0) {
+      for (const cwEntry of createdWebs) {
+        if (!cwEntry || cwEntry.isHomeCornerWeb) continue;
+        const ref = cwEntry.ref || cwEntry;
+        if (ref.active === false) continue;
+        if (typeof ref.progress === 'number' && ref.progress < 0.35) continue;
+        const wx = cwEntry.x ?? ref.centerX;
+        const wy = cwEntry.y ?? ref.centerY;
+        const rad = cwEntry.radius ?? ref.radius ?? (ref.active !== undefined ? GENTLE_CUSTOM_WEB_BASE_RADIUS * (ref.scale ?? 1) : 98);
+        if (typeof wx !== 'number' || typeof wy !== 'number') continue;
+        if (Math.hypot(this.x - wx, this.y - wy) <= rad) {
+          const isHunter = cwEntry.owner === 'realistic_spider' || Array.isArray(ref.threads);
+          const chancePerSec = isHunter ? 0.55 : (gentleSpider?.predatorMode ? 0.65 : 0.45);
+          if (Math.random() < chancePerSec * 0.05) {
+            const threadPt = this.findNearestThreadPointOnSpiderWeb(ref, isHunter);
+            this.entangleInWeb(
+              threadPt?.x ?? this.x,
+              threadPt?.y ?? this.y,
+              isHunter ? 'hunter' : 'spider',
+              ref
+            );
+            return;
+          }
+        }
+      }
+    }
 
     const cw = gentleSpider?.customWeb;
     if (cw && cw.active && cw.progress >= 0.35) {
-      const webRadius = 68 * (cw.scale ?? 1);
+      const webRadius = GENTLE_CUSTOM_WEB_BASE_RADIUS * (cw.scale ?? 1);
       const dist = Math.hypot(this.x - cw.centerX, this.y - cw.centerY);
       if (dist <= webRadius) {
         const chancePerSec = gentleSpider.predatorMode ? 0.65 : 0.45;
@@ -403,6 +472,74 @@ class Firefly {
       }
     }
     return peers;
+  }
+
+  updateEcosystemCuriosity(dt, fireflies, gentleSpider, boundsWidth, boundsHeight, context = {}) {
+    if (this.eventInspectCooldown > 0) {
+      this.eventInspectCooldown = Math.max(0, this.eventInspectCooldown - dt);
+    }
+
+    if (this.eventInspectTimer > 0) {
+      this.eventInspectTimer = Math.max(0, this.eventInspectTimer - dt);
+      if (this.eventInspectTimer <= 0) {
+        this.eventInspectTarget = null;
+        this.eventInspectCooldown = randomBetween(5.5, 8.5);
+      }
+    }
+
+    const ev = context.ecosystemEvent;
+    if (
+      !ev ||
+      ev.id === undefined ||
+      ev.id === this.lastHandledEventId ||
+      this.eventInspectCooldown > 0 ||
+      this.isTangled ||
+      this.isConsumed ||
+      this.isHidden
+    ) {
+      return;
+    }
+
+    if (gentleSpider && !gentleSpider.exitComplete && gentleSpider.predatorMode) {
+      return;
+    }
+
+    if (!Array.isArray(fireflies) || fireflies.length < 2) return;
+
+    const ex = ev.x;
+    const ey = ev.y;
+    if (typeof ex !== 'number' || typeof ey !== 'number') return;
+
+    const candidates = fireflies
+      .filter(
+        (f) =>
+          f &&
+          !f.isHidden &&
+          !f.isConsumed &&
+          !f.isTangled &&
+          f.eventInspectCooldown <= 0 &&
+          Math.hypot(f.x - ex, f.y - ey) <= EVENT_CURIOSITY_RADIUS
+      )
+      .sort((a, b) => Math.hypot(a.x - ex, a.y - ey) - Math.hypot(b.x - ex, b.y - ey));
+
+    if (candidates.length < 2) return;
+
+    const chosen = candidates.slice(0, 2);
+    if (!chosen.includes(this)) return;
+
+    this.lastHandledEventId = ev.id;
+    const safeW = Math.max(this.margin + 10, (boundsWidth || 1280) - this.margin);
+    const safeH = Math.max(this.margin + 10, (boundsHeight || 720) - this.margin);
+    const orbitAng = randomBetween(0, Math.PI * 2);
+    const offsetDist = randomBetween(46, 74);
+
+    this.eventInspectTimer = randomBetween(1.65, 2.3);
+    this.eventInspectTarget = {
+      x: clamp(ex + Math.cos(orbitAng) * offsetDist, this.margin, safeW),
+      y: clamp(ey + Math.sin(orbitAng) * offsetDist, this.margin, safeH),
+      phaseOffset: chosen[0] === this ? 0 : Math.PI * 0.65
+    };
+    this.blinkBurstTimer = Math.max(this.blinkBurstTimer, 0.55);
   }
 
   updateClusterCommunication(dt, fireflies) {
@@ -467,13 +604,23 @@ class Firefly {
     }
   }
 
-  pickSocialRole(gentleSpider, fireflies) {
+  getCornerWebSafeRadius(gentleSpider) {
+    const cw = gentleSpider?.cornerWeb;
+    if (!gentleSpider || gentleSpider.exitComplete || !cw || (cw.progress ?? 0) <= 0.1) {
+      return 0;
+    }
+    const growth = clamp(cw.progress ?? 1, 0, 1);
+    const activeReach = (cw.reach ?? 215) * (0.2 + 0.8 * growth);
+    return activeReach + 24;
+  }
+
+  pickSocialRole(gentleSpider, fireflies, boundsWidth = 1280, boundsHeight = 720) {
     this.socialState = 'drift';
     this.socialTimer = randomBetween(3.5, 6.5);
     this.socialTarget = null;
     this.groupHue = null;
 
-    if (!gentleSpider || gentleSpider.state === 'scared' || this.socialCooldown > 0) {
+    if (!gentleSpider || gentleSpider.exitComplete || gentleSpider.state === 'scared' || gentleSpider.state === 'exiting' || gentleSpider.state === 'brush_cleanup' || this.socialCooldown > 0) {
       return;
     }
 
@@ -482,8 +629,14 @@ class Firefly {
       return;
     }
 
+    const minX = this.margin;
+    const minY = this.margin;
+    const maxX = Math.max(minX + 20, (boundsWidth || 1280) - this.margin);
+    const maxY = Math.max(minY + 20, (boundsHeight || 720) - this.margin);
     const totalActive = this.countActiveFireflies(fireflies);
-    const safeCornerR = gentleSpider.cornerWeb ? gentleSpider.cornerWeb.reach + 32 : 245;
+    const safeCornerR = this.getCornerWebSafeRadius(gentleSpider);
+    const ox = gentleSpider.cornerWeb?.x ?? 0;
+    const oy = gentleSpider.cornerWeb?.y ?? 0;
 
     if (totalActive > GROUP_MIN_FIREFLIES && Array.isArray(fireflies) && Math.random() < 0.42) {
       const peers = fireflies.filter(
@@ -501,11 +654,11 @@ class Firefly {
       const anchor = peers.length > 0 && peers[0].socialTarget
         ? peers[0].socialTarget
         : {
-            x: clamp(this.x + randomBetween(-35, 35), this.margin + 20, 1200),
-            y: clamp(this.y + randomBetween(-35, 35), this.margin + 20, 680)
+            x: clamp(this.x + randomBetween(-55, 55), minX, maxX),
+            y: clamp(this.y + randomBetween(-55, 55), minY, maxY)
           };
 
-      if (Math.hypot(anchor.x - (gentleSpider.cornerWeb?.x ?? 0), anchor.y - (gentleSpider.cornerWeb?.y ?? 0)) >= safeCornerR) {
+      if (safeCornerR <= 0 || Math.hypot(anchor.x - ox, anchor.y - oy) >= safeCornerR) {
         this.socialState = 'flock_blink';
         this.socialTimer = randomBetween(3.0, 5.2);
         this.groupHue = sharedHue;
@@ -514,8 +667,8 @@ class Firefly {
         }
         this.groupPhaseOffset = peers.length * 0.95;
         this.socialTarget = {
-          x: anchor.x + randomBetween(-28, 28),
-          y: anchor.y + randomBetween(-28, 28)
+          x: clamp(anchor.x + randomBetween(-32, 32), minX, maxX),
+          y: clamp(anchor.y + randomBetween(-32, 32), minY, maxY)
         };
         return;
       }
@@ -534,9 +687,9 @@ class Firefly {
     if (gentleSpider.customWeb && gentleSpider.customWeb.active && Math.random() < 0.45) {
       const a = randomBetween(0, Math.PI * 2);
       const dist = randomBetween(24, 54);
-      const tx = gentleSpider.customWeb.centerX + Math.cos(a) * dist;
-      const ty = gentleSpider.customWeb.centerY + Math.sin(a) * dist;
-      if (Math.hypot(tx - (gentleSpider.cornerWeb?.x ?? 0), ty - (gentleSpider.cornerWeb?.y ?? 0)) >= safeCornerR) {
+      const tx = clamp(gentleSpider.customWeb.centerX + Math.cos(a) * dist, minX, maxX);
+      const ty = clamp(gentleSpider.customWeb.centerY + Math.sin(a) * dist, minY, maxY);
+      if (safeCornerR <= 0 || Math.hypot(tx - ox, ty - oy) >= safeCornerR) {
         this.socialState = 'lantern_web';
         this.socialTimer = randomBetween(2.8, 4.6);
         this.socialTarget = { x: tx, y: ty };
@@ -546,30 +699,33 @@ class Firefly {
 
     const a = randomBetween(0, Math.PI * 2);
     const dist = randomBetween(42, 78);
-    const tx = gentleSpider.x + Math.cos(a) * dist;
-    const ty = gentleSpider.y + Math.sin(a) * dist;
-    if (Math.hypot(tx - (gentleSpider.cornerWeb?.x ?? 0), ty - (gentleSpider.cornerWeb?.y ?? 0)) >= safeCornerR) {
+    const tx = clamp(gentleSpider.x + Math.cos(a) * dist, minX, maxX);
+    const ty = clamp(gentleSpider.y + Math.sin(a) * dist, minY, maxY);
+    if (safeCornerR <= 0 || Math.hypot(tx - ox, ty - oy) >= safeCornerR) {
       this.socialState = 'blink_chat';
       this.socialTimer = randomBetween(2.4, 4.0);
       this.socialTarget = { x: tx, y: ty };
     }
   }
 
-  keepOutsideCornerWeb(gentleSpider) {
-    if (!gentleSpider || !gentleSpider.cornerWeb) return;
+  keepOutsideCornerWeb(gentleSpider, boundsWidth = 1280, boundsHeight = 720) {
+    const safeRadius = this.getCornerWebSafeRadius(gentleSpider);
+    if (safeRadius <= 0) return;
+
     const cw = gentleSpider.cornerWeb;
     const ox = cw.x ?? 0;
     const oy = cw.y ?? 0;
-    const safeRadius = (cw.reach ?? 215) + 28;
     const dx = this.x - ox;
     const dy = this.y - oy;
     const dist = Math.hypot(dx, dy);
 
     if (dist < safeRadius) {
+      const safeW = Math.max(this.margin + 10, (boundsWidth || 1280) - this.margin);
+      const safeH = Math.max(this.margin + 10, (boundsHeight || 720) - this.margin);
       const nx = dist > 0.001 ? dx / dist : Math.cos(Math.PI * 0.25);
       const ny = dist > 0.001 ? dy / dist : Math.sin(Math.PI * 0.25);
-      this.x = ox + nx * safeRadius;
-      this.y = oy + ny * safeRadius;
+      this.x = clamp(ox + nx * safeRadius, this.margin, safeW);
+      this.y = clamp(oy + ny * safeRadius, this.margin, safeH);
       const pushAngle = Math.atan2(ny, nx);
       this.angle = normalizeAngle(pushAngle + randomBetween(-0.35, 0.35));
       if (this.socialState !== 'drift') {
@@ -580,14 +736,17 @@ class Firefly {
     }
   }
 
-  update(dt, _cursorX, _cursorY, boundsWidth, boundsHeight, context = {}) {
+  update(dt, _cursorX, _cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
+    const w = Math.max(200, boundsWidth || 1280);
+    const h = Math.max(200, boundsHeight || 720);
+
     if (this.respawnTimer > 0) {
       this.respawnTimer = Math.max(0, this.respawnTimer - dt);
       if (this.respawnTimer <= 0) {
-        const w = this._pendingBoundsW || boundsWidth;
-        const h = this._pendingBoundsH || boundsHeight;
-        this.reset(w, h, true, this.hue);
-        this.keepOutsideCornerWeb(context.gentleSpider || null);
+        const rw = this._pendingBoundsW || w;
+        const rh = this._pendingBoundsH || h;
+        this.reset(rw, rh, true, this.hue);
+        this.keepOutsideCornerWeb(context.gentleSpider || null, rw, rh);
       }
       return;
     }
@@ -601,7 +760,7 @@ class Firefly {
       this.pulsePhase += dt * (this.pulseSpeed * 0.75);
       this.wingPhase += dt * 18;
 
-      if (gentleSpider) {
+      if (gentleSpider && !gentleSpider.exitComplete) {
         const mouthOffset = 9.5;
         const mouthX = gentleSpider.x + Math.cos(gentleSpider.heading) * mouthOffset;
         const mouthY = gentleSpider.y + Math.sin(gentleSpider.heading) * mouthOffset;
@@ -631,6 +790,7 @@ class Firefly {
       this.tangleGraceTimer = Math.max(0, this.tangleGraceTimer - dt);
     }
 
+    this.updateEcosystemCuriosity(dt, fireflies, gentleSpider, w, h, context);
     this.updateClusterCommunication(dt, fireflies);
 
     if (this.isTangled) {
@@ -644,8 +804,8 @@ class Firefly {
           this.tangleAnchorX = this.x;
           this.tangleAnchorY = this.y;
         }
-        this.x = this.tangleAnchorX + Math.sin(this.tangledAge * 18) * 1.6;
-        this.y = this.tangleAnchorY + Math.cos(this.tangledAge * 21) * 1.6;
+        this.x = clamp(this.tangleAnchorX + Math.sin(this.tangledAge * 18) * 1.6, this.margin, w - this.margin);
+        this.y = clamp(this.tangleAnchorY + Math.cos(this.tangledAge * 21) * 1.6, this.margin, h - this.margin);
         this.angle = normalizeAngle(this.angle + Math.sin(this.tangledAge * 11) * 2.6 * dt);
         this.updateSparks(dt);
         return;
@@ -654,13 +814,21 @@ class Firefly {
 
     let targetNearBlend = 0;
     let moveSpeed = this.speed;
+    const spiderActiveForSocial = Boolean(
+      gentleSpider &&
+      !gentleSpider.exitComplete &&
+      gentleSpider.state !== 'exiting' &&
+      gentleSpider.state !== 'brush_cleanup'
+    );
 
-    if (gentleSpider) {
+    if (spiderActiveForSocial) {
       const distToSpider = Math.hypot(gentleSpider.x - this.x, gentleSpider.y - this.y);
 
       if (gentleSpider.predatorMode) {
         this.socialState = 'drift';
         this.groupHue = null;
+        this.eventInspectTimer = 0;
+        this.eventInspectTarget = null;
         const fearRadius = 155;
         if (distToSpider < fearRadius) {
           const awayAngle = Math.atan2(this.y - gentleSpider.y, this.x - gentleSpider.x);
@@ -684,25 +852,31 @@ class Firefly {
       } else if (distToSpider < 95) {
         targetNearBlend = clamp((1 - distToSpider / 95) * 0.9, 0.25, 0.9);
       }
+    } else if (this.socialState !== 'drift') {
+      this.socialState = 'drift';
+      this.groupHue = null;
+      this.socialTarget = null;
     }
     this.nearSpiderBlend += (targetNearBlend - this.nearSpiderBlend) * Math.min(1, dt * 6);
 
     const pulseRate = this.blinkBurstTimer > 0
       ? this.pulseSpeed * 2.4
-      : this.clusterTalkTimer > 0
-        ? this.pulseSpeed * 2.35
-        : this.socialState === 'flock_blink'
-          ? this.pulseSpeed * 2.1
-          : this.nearSpiderBlend > 0.1
-            ? this.pulseSpeed * (1.25 + 0.45 * this.nearSpiderBlend)
-            : this.pulseSpeed;
+      : this.eventInspectTimer > 0
+        ? this.pulseSpeed * 1.85
+        : this.clusterTalkTimer > 0
+          ? this.pulseSpeed * 2.35
+          : this.socialState === 'flock_blink'
+            ? this.pulseSpeed * 2.1
+            : this.nearSpiderBlend > 0.1
+              ? this.pulseSpeed * (1.25 + 0.45 * this.nearSpiderBlend)
+              : this.pulseSpeed;
 
     this.pulsePhase += dt * pulseRate;
     this.wingPhase += dt * (this.socialState === 'lantern_web' ? 38 : 58);
 
     this.socialTimer -= dt;
     if (this.socialTimer <= 0) {
-      this.pickSocialRole(gentleSpider, fireflies);
+      this.pickSocialRole(spiderActiveForSocial ? gentleSpider : null, fireflies, w, h);
     }
 
     if (this.socialState === 'flock_blink' && this.countActiveFireflies(fireflies) <= GROUP_MIN_FIREFLIES) {
@@ -711,7 +885,14 @@ class Firefly {
       this.socialCooldown = randomBetween(2.0, 3.5);
     }
 
-    if (gentleSpider && !gentleSpider.predatorMode && gentleSpider.state !== 'scared') {
+    if (this.eventInspectTimer > 0 && this.eventInspectTarget) {
+      const swayPhase = this.pulsePhase * 0.65 + (this.eventInspectTarget.phaseOffset ?? 0);
+      const goalX = this.eventInspectTarget.x + Math.cos(swayPhase) * 14;
+      const goalY = this.eventInspectTarget.y + Math.sin(swayPhase) * 14;
+      const desired = Math.atan2(goalY - this.y, goalX - this.x);
+      this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 2.8));
+      moveSpeed = this.speed * 0.65;
+    } else if (spiderActiveForSocial && !gentleSpider.predatorMode && gentleSpider.state !== 'scared') {
       if (this.socialState === 'flock_blink' && this.socialTarget) {
         if (this.groupHue !== null && this.clickWaveTimer <= 0) {
           this.hue = this.groupHue;
@@ -741,7 +922,7 @@ class Firefly {
           this.turnTimer = randomBetween(0.4, 1.2);
         }
       }
-    } else if (!gentleSpider || !gentleSpider.predatorMode || Math.hypot(gentleSpider.x - this.x, gentleSpider.y - this.y) >= 155) {
+    } else if (!spiderActiveForSocial || !gentleSpider.predatorMode || Math.hypot(gentleSpider.x - this.x, gentleSpider.y - this.y) >= 155) {
       this.turnTimer -= dt;
       if (this.turnTimer <= 0) {
         this.angle = normalizeAngle(this.angle + randomBetween(-1.05, 1.05));
@@ -753,26 +934,26 @@ class Firefly {
     this.x += Math.cos(this.angle + wave) * moveSpeed * dt;
     this.y += Math.sin(this.angle + wave) * moveSpeed * dt;
 
-    this.keepOutsideCornerWeb(gentleSpider);
+    this.keepOutsideCornerWeb(gentleSpider, w, h);
 
     if (this.x < this.margin) {
       this.x = this.margin;
       this.angle = Math.atan2(Math.sin(this.angle), Math.abs(Math.cos(this.angle)));
-    } else if (this.x > boundsWidth - this.margin) {
-      this.x = boundsWidth - this.margin;
+    } else if (this.x > w - this.margin) {
+      this.x = w - this.margin;
       this.angle = Math.atan2(Math.sin(this.angle), -Math.abs(Math.cos(this.angle)));
     }
 
     if (this.y < this.margin) {
       this.y = this.margin;
       this.angle = Math.atan2(Math.abs(Math.sin(this.angle)), Math.cos(this.angle));
-    } else if (this.y > boundsHeight - this.margin) {
-      this.y = boundsHeight - this.margin;
+    } else if (this.y > h - this.margin) {
+      this.y = h - this.margin;
       this.angle = Math.atan2(-Math.abs(Math.sin(this.angle)), Math.cos(this.angle));
     }
 
-    this.keepOutsideCornerWeb(gentleSpider);
-    this.checkWebEntanglement(gentleSpider, acidSpider);
+    this.keepOutsideCornerWeb(gentleSpider, w, h);
+    this.checkWebEntanglement(gentleSpider, acidSpider, context.createdWebs || null);
 
     this.sparkTimer -= dt;
     if (this.sparkTimer <= 0) {
@@ -783,7 +964,7 @@ class Firefly {
     this.updateSparks(dt);
   }
 
-  draw(ctx) {
+  draw(ctx, _options = {}) {
     if (this.isHidden) return;
 
     const fadeRatio = this.isConsumed
@@ -800,7 +981,8 @@ class Firefly {
     const blinkSharp = this.clusterTalkTimer > 0 || this.socialState === 'flock_blink'
       ? Math.pow(rawPulse, 0.55)
       : rawPulse;
-    const pulseAmp = 1 + this.nearSpiderBlend * 0.45 + (this.clusterTalkTimer > 0 ? 0.35 : 0) + (this.isTangled ? 0.15 : 0);
+    const eventSoftBoost = this.eventInspectTimer > 0 ? 0.22 * (0.5 + 0.5 * Math.sin(this.pulsePhase * 1.4)) : 0;
+    const pulseAmp = 1 + this.nearSpiderBlend * 0.45 + (this.clusterTalkTimer > 0 ? 0.35 : 0) + (this.isTangled ? 0.15 : 0) + eventSoftBoost;
     const pulse = clamp((blinkSharp - 0.5) * pulseAmp + 0.5, 0, 1) * smoothFade;
     const glowScale = (0.72 + (0.42 + 0.18 * this.nearSpiderBlend) * pulse) * (0.35 + 0.65 * smoothFade);
 
