@@ -111,6 +111,23 @@ class Moth {
     this.damageTimer = randomBetween(4.2, 7.0);
     this.pauseTimer = 0;
 
+    // Состояния плавного вылета и ухода через правую грань
+    this.isEntering = false;
+    this.isExiting = false;
+    this.exitComplete = false;
+    this.enterTargetX = null;
+    this.enterTargetY = null;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
+
+    // Индивидуальные параметры для участия в пасхалке «Наблюдатель»
+    this.watcherOrbitAngle = randomBetween(0, Math.PI * 2);
+    this.watcherOrbitDir = Math.random() < 0.5 ? -1 : 1;
+    this.watcherRadiusOffset = randomBetween(20, 42);
+    this.watcherSpeedFactor = randomBetween(0.78, 1.18);
+    this.watcherChewPhase = randomBetween(0, Math.PI * 2);
+    this.lastWatcherScareId = 0;
+
     const pattern = this.buildCocoonPattern();
     this.cocoonPhase = pattern.phase;
     this.cocoonFreq = pattern.freq;
@@ -122,6 +139,60 @@ class Moth {
     this.state = 'flutter';
     this.opacity = 1;
     this.cocoonProgress = 0;
+  }
+
+  enterFromEdge(boundsWidth = 1280, boundsHeight = 720) {
+    const w = Math.max(220, boundsWidth || 1280);
+    const h = Math.max(220, boundsHeight || 720);
+    const safeH = Math.max(this.margin + 20, h - this.margin);
+
+    // Если моль сейчас улетала — просто разворачиваем её обратно на экран
+    if (this.isExiting && !this.exitComplete) {
+      this.isExiting = false;
+      this.exitComplete = false;
+      this.exitTargetX = null;
+      this.exitTargetY = null;
+      this.enterTargetX = clamp(w - randomBetween(95, 220), this.margin, Math.max(this.margin + 20, w - this.margin));
+      this.enterTargetY = clamp(this.y + randomBetween(-60, 60), this.margin, safeH);
+      this.isEntering = this.x > w - this.margin;
+      if (!this.isEntering) {
+        this.angle = Math.atan2(this.enterTargetY - this.y, this.enterTargetX - this.x);
+      }
+      return;
+    }
+
+    this.reset(w, h, false);
+    this.x = w + randomBetween(24, 58);
+    this.y = randomBetween(this.margin + 16, Math.max(this.margin + 30, safeH - 16));
+    this.enterTargetX = clamp(w - randomBetween(95, 220), this.margin, Math.max(this.margin + 20, w - this.margin));
+    this.enterTargetY = clamp(this.y + randomBetween(-75, 75), this.margin, safeH);
+    this.angle = Math.atan2(this.enterTargetY - this.y, this.enterTargetX - this.x);
+    this.isEntering = true;
+    this.isExiting = false;
+    this.exitComplete = false;
+  }
+
+  beginExitToEdge(boundsWidth = 1280, boundsHeight = 720, damageMarks = null) {
+    const w = Math.max(220, boundsWidth || 1280);
+    const h = Math.max(220, boundsHeight || 720);
+    const safeH = Math.max(this.margin + 20, h - this.margin);
+
+    this.clearEntanglement();
+    if (Array.isArray(damageMarks)) {
+      this.clearOwnedMarks(damageMarks);
+    }
+
+    this.state = 'flutter';
+    this.cocoonProgress = 0;
+    this.opacity = 1;
+    this.wingFold = 0;
+    this.fearTimer = 0;
+    this.pauseTimer = 0;
+    this.isEntering = false;
+    this.isExiting = true;
+    this.exitComplete = false;
+    this.exitTargetX = w + 52;
+    this.exitTargetY = clamp(this.y + randomBetween(-65, 65), this.margin, safeH);
   }
 
   clearEntanglement() {
@@ -136,8 +207,22 @@ class Moth {
   }
 
   resize(width, height) {
-    const safeW = Math.max(this.margin + 10, (width || 1280) - this.margin);
-    const safeH = Math.max(this.margin + 10, (height || 720) - this.margin);
+    const w = Math.max(220, width || 1280);
+    const h = Math.max(220, height || 720);
+    const safeW = Math.max(this.margin + 10, w - this.margin);
+    const safeH = Math.max(this.margin + 10, h - this.margin);
+
+    if (this.isExiting) {
+      this.exitTargetX = w + 52;
+      this.exitTargetY = clamp(this.exitTargetY ?? this.y, this.margin, safeH);
+      return;
+    }
+    if (this.isEntering) {
+      this.enterTargetX = clamp(this.enterTargetX ?? (w - 140), this.margin, safeW);
+      this.enterTargetY = clamp(this.enterTargetY ?? this.y, this.margin, safeH);
+      return;
+    }
+
     this.x = clamp(this.x, this.margin, safeW);
     this.y = clamp(this.y, this.margin, safeH);
     if (this.tangleAnchorX !== null) {
@@ -149,16 +234,19 @@ class Moth {
   }
 
   isPointNear(px, py) {
+    if (this.isEntering || this.isExiting || this.exitComplete) return false;
     if (this.state === 'cocooned' || this.state === 'eliminated') return false;
     return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
   }
 
   toggleClicked() {
+    if (this.isEntering || this.isExiting || this.exitComplete) return;
     if (this.state === 'cocooned' || this.state === 'eliminated') return;
-    this.angle += Math.PI * 0.5;
+    this.angle = normalizeAngle(this.angle + Math.PI * 0.5);
   }
 
   markTargeted() {
+    if (this.isEntering || this.isExiting || this.exitComplete) return;
     if (this.state !== 'cocooned' && this.state !== 'eliminated') {
       this.state = 'targeted';
       this.pauseTimer = 0;
@@ -197,12 +285,12 @@ class Moth {
     }
 
     const acidSpider = context.acidSpider;
-    if (acidSpider && Array.isArray(acidSpider.webs) && acidSpider.webs.includes(raw)) {
+    if (acidSpider && !acidSpider.exitComplete && Array.isArray(acidSpider.webs) && acidSpider.webs.includes(raw)) {
       return (raw.progress ?? 0) > 0;
     }
 
     const gentleSpider = context.gentleSpider;
-    if (gentleSpider) {
+    if (gentleSpider && !gentleSpider.exitComplete) {
       if (gentleSpider.customWeb === raw) {
         return Boolean(raw.active && (raw.progress ?? 0) > 0);
       }
@@ -317,8 +405,11 @@ class Moth {
     if (!Array.isArray(damageMarks)) return;
     for (let i = damageMarks.length - 1; i >= 0; i -= 1) {
       const m = damageMarks[i];
-      if (m && (m.mothUid === this.uid || m.ownerId === this.uid)) {
-        damageMarks.splice(i, 1);
+      if (m && (m.mothUid === this.uid || m.ownerId === this.uid) && !m.healing) {
+        m.healing = true;
+        m.healProgress = 0;
+        m.healDelay = randomBetween(0, 0.35);
+        m.healSpeed = randomBetween(0.65, 1.1);
       }
     }
   }
@@ -335,7 +426,9 @@ class Moth {
       const radFactor = randomBetween(0.68, 1.18);
       points.push({
         x: Math.cos(a) * r * radFactor,
-        y: Math.sin(a) * r * radFactor
+        y: Math.sin(a) * r * radFactor,
+        healDelay: randomBetween(0, 0.25),
+        healSpeed: randomBetween(0.85, 1.35)
       });
     }
 
@@ -348,7 +441,11 @@ class Moth {
       len: r * randomBetween(1.5, 2.2),
       angle: this.angle + randomBetween(-0.4, 0.4),
       shape,
-      points
+      points,
+      healing: false,
+      healProgress: 0,
+      healDelay: 0,
+      healSpeed: 0.85
     };
   }
 
@@ -399,28 +496,167 @@ class Moth {
     }
   }
 
+  updateWatcherBehavior(dt, safeW, safeH, watcherEvent) {
+    if (!watcherEvent || typeof watcherEvent.x !== 'number' || typeof watcherEvent.y !== 'number') {
+      return false;
+    }
+    if (this.tangledInWeb || this.state === 'targeted' || this.state === 'cocooned' || this.state === 'eliminated') {
+      return false;
+    }
+
+    if (watcherEvent.scarePulseId && watcherEvent.scarePulseId > this.lastWatcherScareId) {
+      this.lastWatcherScareId = watcherEvent.scarePulseId;
+      const distFromHole = Math.hypot(this.x - watcherEvent.x, this.y - watcherEvent.y);
+      if (distFromHole <= 190) {
+        this.state = 'flutter';
+        this.wingFold = 0;
+        this.fearTimer = Math.max(this.fearTimer, randomBetween(0.85, 1.35));
+        const fleeAngle = Math.atan2(this.y - watcherEvent.y, this.x - watcherEvent.x);
+        this.angle = normalizeAngle(fleeAngle + randomBetween(-0.55, 0.55));
+        return false;
+      }
+    }
+
+    if (watcherEvent.phase === 'gathering') {
+      if (this.state === 'piercing') {
+        this.state = 'flutter';
+      }
+      this.wingFold = Math.max(0, this.wingFold - dt * 6.0);
+      this.watcherOrbitAngle = normalizeAngle(this.watcherOrbitAngle + this.watcherOrbitDir * dt * 0.65);
+
+      const goalX = clamp(
+        watcherEvent.x + Math.cos(this.watcherOrbitAngle) * this.watcherRadiusOffset,
+        this.margin,
+        safeW
+      );
+      const goalY = clamp(
+        watcherEvent.y + Math.sin(this.watcherOrbitAngle) * this.watcherRadiusOffset,
+        this.margin,
+        safeH
+      );
+
+      const dx = goalX - this.x;
+      const dy = goalY - this.y;
+      const dist = Math.hypot(dx, dy);
+      const desiredAngle = Math.atan2(dy, dx);
+      const turnRate = dist > 60 ? 3.2 : 4.6;
+      const wobble = Math.sin(this.wingPhase * 0.35 + this.uid) * 0.16;
+      this.angle = normalizeAngle(
+        this.angle + normalizeAngle(desiredAngle - this.angle) * Math.min(1, dt * turnRate) + wobble * dt
+      );
+
+      const targetSpeed = dist > 48
+        ? this.baseSpeed * 1.18 * this.watcherSpeedFactor
+        : this.baseSpeed * 0.62 * this.watcherSpeedFactor;
+      this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 5.5);
+      this.wingPhase += dt * (dist > 48 ? 24 : 18);
+
+      const flutterOffset = Math.sin(this.wingPhase * 0.45) * 0.22;
+      this.x = clamp(this.x + Math.cos(this.angle + flutterOffset) * this.speed * dt, this.margin, safeW);
+      this.y = clamp(this.y + Math.sin(this.angle + flutterOffset) * this.speed * dt, this.margin, safeH);
+      return true;
+    }
+
+    if (watcherEvent.phase === 'chewing') {
+      if (this.state === 'piercing') {
+        this.state = 'flutter';
+      }
+      this.watcherChewPhase += dt * (2.6 + (this.uid % 3) * 0.45);
+      this.watcherOrbitAngle = normalizeAngle(this.watcherOrbitAngle + this.watcherOrbitDir * dt * 0.42);
+
+      const holeR = 14 + (watcherEvent.openProgress ?? 0) * 34;
+      const rimX = clamp(watcherEvent.x + Math.cos(this.watcherOrbitAngle) * holeR, this.margin, safeW);
+      const rimY = clamp(watcherEvent.y + Math.sin(this.watcherOrbitAngle) * holeR, this.margin, safeH);
+
+      const dx = rimX - this.x;
+      const dy = rimY - this.y;
+      const dist = Math.hypot(dx, dy);
+      const faceCenter = Math.atan2(watcherEvent.y - this.y, watcherEvent.x - this.x);
+      const moveAngle = dist > 10 ? Math.atan2(dy, dx) : faceCenter;
+
+      this.angle = normalizeAngle(this.angle + normalizeAngle(moveAngle - this.angle) * Math.min(1, dt * 6.0));
+      const chewSpeed = dist > 12 ? this.baseSpeed * 0.85 : 18;
+      this.x = clamp(this.x + Math.cos(this.angle) * Math.min(dist, chewSpeed * dt), this.margin, safeW);
+      this.y = clamp(this.y + Math.sin(this.angle) * Math.min(dist, chewSpeed * dt), this.margin, safeH);
+
+      const isNibbling = Math.sin(this.watcherChewPhase) > -0.15;
+      const targetFold = isNibbling ? 0.82 : 0.15;
+      this.wingFold += (targetFold - this.wingFold) * Math.min(1, dt * 6.5);
+      this.wingPhase += dt * (isNibbling ? 10 : 22);
+      return true;
+    }
+
+    return false;
+  }
+
   update(dt, cursorX, cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
+    if (this.exitComplete) return;
+
     const activeDamageMarks = Array.isArray(context.damageMarks) ? context.damageMarks : null;
-    const w = Math.max(220, boundsWidth || 1280);
-    const h = Math.max(220, boundsHeight || 720);
+    const w = Math.max(220, boundsWidth || context.boundsWidth || 1280);
+    const h = Math.max(220, boundsHeight || context.boundsHeight || 720);
+    const safeW = Math.max(this.margin + 10, w - this.margin);
+    const safeH = Math.max(this.margin + 10, h - this.margin);
+
+    this.colorPhase += dt * 1.6;
+
+    // Плавный уход за правую грань экрана
+    if (this.isExiting) {
+      const tx = this.exitTargetX ?? (w + 52);
+      const ty = this.exitTargetY ?? this.y;
+      const desired = Math.atan2(ty - this.y, tx - this.x);
+      this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 6.5));
+      this.wingFold = Math.max(0, this.wingFold - dt * 6.0);
+      this.wingPhase += dt * 28;
+
+      const exitSpeed = Math.max(92, this.baseSpeed * 1.75);
+      const flutterOffset = Math.sin(this.wingPhase * 0.45) * 0.18;
+      this.x += Math.cos(this.angle + flutterOffset) * exitSpeed * dt;
+      this.y = clamp(this.y + Math.sin(this.angle + flutterOffset) * exitSpeed * dt, this.margin * 0.5, h - this.margin * 0.5);
+
+      if (this.x > w + 32) {
+        this.isExiting = false;
+        this.exitComplete = true;
+      }
+      return;
+    }
+
+    // Плавный вылет с правой грани экрана
+    if (this.isEntering) {
+      const tx = this.enterTargetX ?? (w - 140);
+      const ty = this.enterTargetY ?? this.y;
+      const dx = tx - this.x;
+      const dy = ty - this.y;
+      const dist = Math.hypot(dx, dy);
+      const desired = Math.atan2(dy, dx);
+      this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 5.2));
+      this.wingFold = 0;
+      this.wingPhase += dt * 24;
+
+      const enterSpeed = Math.max(76, this.baseSpeed * 1.4);
+      const flutterOffset = Math.sin(this.wingPhase * 0.45) * 0.22;
+      this.x += Math.cos(this.angle + flutterOffset) * enterSpeed * dt;
+      this.y = clamp(this.y + Math.sin(this.angle + flutterOffset) * enterSpeed * dt, this.margin, safeH);
+
+      if (this.x <= safeW - 20 || dist <= 18) {
+        this.isEntering = false;
+      }
+      return;
+    }
 
     if (this.state === 'eliminated') {
       if (activeDamageMarks) {
         this.clearOwnedMarks(activeDamageMarks);
       }
-      this.reset(w, h, true);
+      this.enterFromEdge(w, h);
       return;
     }
 
     this.syncTargetedStateWithHunter(context.acidSpider);
 
-    this.colorPhase += dt * 1.6;
     if (this.chewCooldown > 0) {
       this.chewCooldown = Math.max(0, this.chewCooldown - dt);
     }
-
-    const safeW = Math.max(this.margin + 10, w - this.margin);
-    const safeH = Math.max(this.margin + 10, h - this.margin);
 
     if (this.state === 'cocooned') {
       if (activeDamageMarks) {
@@ -467,6 +703,10 @@ class Moth {
       return;
     }
 
+    if (this.updateWatcherBehavior(dt, safeW, safeH, context.watcherEvent)) {
+      return;
+    }
+
     if (this.state === 'piercing') {
       this.wingFold = Math.min(1, this.wingFold + dt * 5.5);
       this.pauseTimer -= dt;
@@ -479,7 +719,7 @@ class Moth {
         this.state = 'flutter';
         this.wingFold = 0;
         this.damageTimer = randomBetween(4.5, 7.2);
-        this.angle += randomBetween(-1.1, 1.1);
+        this.angle = normalizeAngle(this.angle + randomBetween(-1.1, 1.1));
       }
       return;
     }
@@ -492,7 +732,7 @@ class Moth {
     if (hasValidCursor && distToCursor <= this.fearRadius && this.state === 'flutter') {
       this.fearTimer = 0.75;
       const fleeAngle = Math.atan2(this.y - cursorY, this.x - cursorX);
-      this.angle = fleeAngle + Math.sin(this.wingPhase * 0.6) * 0.25;
+      this.angle = normalizeAngle(fleeAngle + Math.sin(this.wingPhase * 0.6) * 0.25);
     } else if (this.fearTimer > 0) {
       this.fearTimer = Math.max(0, this.fearTimer - dt);
     }
@@ -525,7 +765,7 @@ class Moth {
     this.turnTimer -= dt * (isFeared ? 1.5 : 1.0);
     if (this.turnTimer <= 0) {
       const turnSpread = isFeared ? 0.75 : 1.2;
-      this.angle += randomBetween(-turnSpread, turnSpread);
+      this.angle = normalizeAngle(this.angle + randomBetween(-turnSpread, turnSpread));
       this.turnTimer = randomBetween(0.22, isFeared ? 0.55 : 0.9);
     }
 
@@ -555,7 +795,7 @@ class Moth {
   }
 
   draw(ctx, _options = {}) {
-    if (this.opacity <= 0.01) return;
+    if (this.exitComplete || this.opacity <= 0.01) return;
 
     const s = this.size;
     ctx.save();

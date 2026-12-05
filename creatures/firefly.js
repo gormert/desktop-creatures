@@ -48,6 +48,37 @@ function closestPointOnQuadCurve(px, py, x1, y1, cx, cy, x2, y2) {
   return { x: bestX, y: bestY, dist: bestDist };
 }
 
+// Кэш предрендеренных ореолов (шаг 15° — максимум 24 спрайта по 64x64)
+const fireflyGlowCache = new Map();
+
+function getFireflyGlowSprite(hue) {
+  if (typeof document === 'undefined') return null;
+  const bucket = ((Math.round(hue / 15) * 15) % 360 + 360) % 360;
+  let sprite = fireflyGlowCache.get(bucket);
+  if (sprite) return sprite;
+
+  const size = 64;
+  const half = size * 0.5;
+  sprite = document.createElement('canvas');
+  sprite.width = size;
+  sprite.height = size;
+  const sctx = sprite.getContext('2d');
+
+  const grad = sctx.createRadialGradient(half, half, 1, half, half, half);
+  grad.addColorStop(0, `hsla(${bucket}, 98%, 74%, 1)`);
+  grad.addColorStop(0.38, `hsla(${bucket}, 94%, 62%, 0.42)`);
+  grad.addColorStop(0.72, `hsla(${bucket}, 88%, 54%, 0.1)`);
+  grad.addColorStop(1, `hsla(${bucket}, 88%, 50%, 0)`);
+
+  sctx.fillStyle = grad;
+  sctx.beginPath();
+  sctx.arc(half, half, half, 0, Math.PI * 2);
+  sctx.fill();
+
+  fireflyGlowCache.set(bucket, sprite);
+  return sprite;
+}
+
 const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
 const MAX_SOCIAL_FIREFLIES = 2;
 const MAX_FLIGHT_SPARKS = 6;
@@ -110,6 +141,20 @@ class Firefly {
     this.clusterHueTimer = 0;
     this.clusterBaseHue = this.hue;
 
+    // Состояния плавного вылета и ухода через верхнюю грань
+    this.isEntering = false;
+    this.isExiting = false;
+    this.exitComplete = false;
+    this.enterTargetX = null;
+    this.enterTargetY = null;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
+
+    // Параметры участия в пасхалке «Живое созвездие»
+    this.constellationGlowBoost = 0;
+    this.lastConstellationClimaxId = 0;
+    this.lastConstellationDisperseId = 0;
+
     this.isTangled = false;
     this.tangledAge = 0;
     this.tangleGraceTimer = 0;
@@ -129,13 +174,94 @@ class Firefly {
     this.sparkTimer = randomBetween(0.65, 1.15);
   }
 
+  enterFromEdge(boundsWidth = 1280, boundsHeight = 720, gentleSpider = null) {
+    const w = Math.max(200, boundsWidth || 1280);
+    const h = Math.max(200, boundsHeight || 720);
+    const safeW = Math.max(this.margin + 20, w - this.margin);
+    const safeH = Math.max(this.margin + 20, h - this.margin);
+
+    // Исключаем зону домашней паутины Домовика в верхнем левом углу
+    const cornerSafeR = this.getCornerWebSafeRadius(gentleSpider);
+    const minEnterX = Math.min(
+      Math.max(this.margin + 18, cornerSafeR > 0 ? cornerSafeR + 28 : this.margin + 18),
+      Math.max(this.margin + 18, safeW - 24)
+    );
+
+    // Если светлячок сейчас улетал — просто разворачиваем его обратно на экран
+    if (this.isExiting && !this.exitComplete) {
+      this.isExiting = false;
+      this.exitComplete = false;
+      this.exitTargetX = null;
+      this.exitTargetY = null;
+      this.enterTargetX = clamp(this.x + randomBetween(-70, 70), minEnterX, safeW);
+      this.enterTargetY = clamp(randomBetween(85, 200), this.margin + 16, safeH);
+      this.isEntering = this.y < this.margin;
+      if (!this.isEntering) {
+        this.angle = Math.atan2(this.enterTargetY - this.y, this.enterTargetX - this.x);
+      }
+      return;
+    }
+
+    const savedHue = this.hue;
+    this.reset(w, h, false, savedHue);
+    this.x = randomBetween(minEnterX, Math.max(minEnterX + 12, safeW - 18));
+    this.y = -randomBetween(24, 58);
+    this.enterTargetX = clamp(this.x + randomBetween(-85, 85), minEnterX, safeW);
+    this.enterTargetY = clamp(randomBetween(85, 210), this.margin + 16, safeH);
+    this.angle = Math.atan2(this.enterTargetY - this.y, this.enterTargetX - this.x);
+    this.isEntering = true;
+    this.isExiting = false;
+    this.exitComplete = false;
+  }
+
+  beginExitToEdge(boundsWidth = 1280, boundsHeight = 720) {
+    const w = Math.max(200, boundsWidth || 1280);
+    const safeW = Math.max(this.margin + 20, w - this.margin);
+
+    this.clearEntanglementState();
+    this.calmAlertFlashes();
+
+    // Если светлячок уже скрыт после съедения — сразу завершаем выход
+    if (this.isHidden || this.isConsumed) {
+      this.isConsumed = false;
+      this.consumeFadeTimer = 0;
+      this.respawnTimer = 0;
+      this.isEntering = false;
+      this.isExiting = false;
+      this.exitComplete = true;
+      return;
+    }
+
+    this.isEntering = false;
+    this.isExiting = true;
+    this.exitComplete = false;
+    this.exitTargetX = clamp(this.x + randomBetween(-75, 75), this.margin, safeW);
+    this.exitTargetY = -52;
+  }
+
   get isHidden() {
     return this.respawnTimer > 0;
   }
 
   resize(width, height) {
-    const safeW = Math.max(this.margin + 10, (width || 1280) - this.margin);
-    const safeH = Math.max(this.margin + 10, (height || 720) - this.margin);
+    const w = Math.max(200, width || 1280);
+    const h = Math.max(200, height || 720);
+    const safeW = Math.max(this.margin + 10, w - this.margin);
+    const safeH = Math.max(this.margin + 10, h - this.margin);
+    this._pendingBoundsW = w;
+    this._pendingBoundsH = h;
+
+    if (this.isExiting) {
+      this.exitTargetX = clamp(this.exitTargetX ?? this.x, this.margin, safeW);
+      this.exitTargetY = -52;
+      return;
+    }
+    if (this.isEntering) {
+      this.enterTargetX = clamp(this.enterTargetX ?? this.x, this.margin, safeW);
+      this.enterTargetY = clamp(this.enterTargetY ?? 140, this.margin + 10, safeH);
+      return;
+    }
+
     this.x = clamp(this.x, this.margin, safeW);
     this.y = clamp(this.y, this.margin, safeH);
     if (this.tangleAnchorX !== null) {
@@ -151,7 +277,7 @@ class Firefly {
   }
 
   isPointNear(px, py) {
-    if (this.isHidden || this.isConsumed) return false;
+    if (this.isHidden || this.isConsumed || this.isEntering || this.isExiting || this.exitComplete) return false;
     return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
   }
 
@@ -173,6 +299,7 @@ class Firefly {
     this.clusterTalkTimer = 0;
     this.eventInspectTimer = 0;
     this.eventInspectTarget = null;
+    this.constellationGlowBoost = 0;
   }
 
   spawnFlightSpark() {
@@ -321,8 +448,8 @@ class Firefly {
 
   releaseFromWeb() {
     this.clearEntanglementState();
-    this.tangleGraceTimer = 4.5;
-    this.socialCooldown = 3.5;
+    this.tangleGraceTimer = 3.6;
+    this.socialCooldown = 3.0;
     this.angle = normalizeAngle(this.angle + Math.PI * 0.65 + randomBetween(-0.4, 0.4));
     this.blinkBurstTimer = 0.85;
   }
@@ -339,6 +466,7 @@ class Firefly {
     if (this.tangledWebType === 'hunter') {
       return Boolean(
         acidSpider &&
+        !acidSpider.exitComplete &&
         Array.isArray(acidSpider.webs) &&
         acidSpider.webs.includes(ref) &&
         (ref.progress ?? 0) > 0
@@ -347,10 +475,11 @@ class Firefly {
     if (this.tangledWebType === 'spider') {
       const cw = gentleSpider?.customWeb;
       if (cw && ref === cw) {
-        return Boolean(cw.active && (cw.progress ?? 0) > 0);
+        return Boolean(!gentleSpider.exitComplete && cw.active && (cw.progress ?? 0) > 0);
       }
       return Boolean(
         gentleSpider &&
+        !gentleSpider.exitComplete &&
         Array.isArray(gentleSpider.createdWebs) &&
         gentleSpider.createdWebs.includes(ref) &&
         (ref.progress ?? 1) > 0
@@ -410,7 +539,7 @@ class Firefly {
     }
 
     const cw = gentleSpider?.customWeb;
-    if (cw && cw.active && cw.progress >= 0.35) {
+    if (gentleSpider && !gentleSpider.exitComplete && cw && cw.active && cw.progress >= 0.35) {
       const webRadius = GENTLE_CUSTOM_WEB_BASE_RADIUS * (cw.scale ?? 1);
       const dist = Math.hypot(this.x - cw.centerX, this.y - cw.centerY);
       if (dist <= webRadius) {
@@ -424,7 +553,7 @@ class Firefly {
     }
 
     const hunterWebs = acidSpider?.webs;
-    if (Array.isArray(hunterWebs) && hunterWebs.length > 0) {
+    if (acidSpider && !acidSpider.exitComplete && Array.isArray(hunterWebs) && hunterWebs.length > 0) {
       for (const hw of hunterWebs) {
         if (!hw || (hw.progress ?? 0) < 0.35) continue;
         const hRadius = hw.radius ?? 98;
@@ -736,17 +865,170 @@ class Firefly {
     }
   }
 
+  updateConstellationBehavior(dt, w, h, constellationEvent) {
+    if (!constellationEvent || !Array.isArray(constellationEvent.participants)) {
+      this.constellationGlowBoost = Math.max(0, this.constellationGlowBoost - dt * 2.4);
+      return false;
+    }
+
+    const slot = constellationEvent.participants.find((p) => p && p.firefly === this);
+    if (!slot) {
+      this.constellationGlowBoost = Math.max(0, this.constellationGlowBoost - dt * 2.4);
+      return false;
+    }
+
+    if (constellationEvent.phase === 'dispersing') {
+      if (constellationEvent.dispersePulseId > this.lastConstellationDisperseId) {
+        this.lastConstellationDisperseId = constellationEvent.dispersePulseId;
+        const outAngle = Math.atan2(this.y - constellationEvent.y, this.x - constellationEvent.x);
+        this.angle = normalizeAngle(outAngle + randomBetween(-0.45, 0.45));
+        this.blinkBurstTimer = Math.max(this.blinkBurstTimer, 0.75);
+      }
+      this.constellationGlowBoost = Math.max(0, this.constellationGlowBoost - dt * 2.2);
+      return false;
+    }
+
+    if (
+      constellationEvent.phase !== 'gathering' &&
+      constellationEvent.phase !== 'orbiting' &&
+      constellationEvent.phase !== 'climax'
+    ) {
+      this.constellationGlowBoost = Math.max(0, this.constellationGlowBoost - dt * 2.4);
+      return false;
+    }
+
+    this.socialState = 'drift';
+    this.clusterTalkTimer = 0;
+    this.eventInspectTimer = 0;
+    this.eventInspectTarget = null;
+
+    if (
+      constellationEvent.phase === 'climax' &&
+      constellationEvent.climaxPulseId > this.lastConstellationClimaxId
+    ) {
+      this.lastConstellationClimaxId = constellationEvent.climaxPulseId;
+      this.blinkBurstTimer = Math.max(this.blinkBurstTimer, 1.15);
+      for (let i = 0; i < 3; i += 1) {
+        this.spawnFlightSpark();
+      }
+    }
+
+    const dx = slot.targetX - this.x;
+    const dy = slot.targetY - this.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > 1.5) {
+      const desired = Math.atan2(dy, dx);
+      const turnRate = constellationEvent.phase === 'gathering' ? 4.4 : 6.8;
+      this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * turnRate));
+    }
+
+    const cursorBoost = constellationEvent.cursorBoost ?? 0;
+    const maxMoveSpeed = constellationEvent.phase === 'gathering'
+      ? Math.max(58, this.speed * 1.95)
+      : constellationEvent.phase === 'climax'
+      ? 110
+      : 82 + cursorBoost * 28;
+    const step = Math.min(dist, maxMoveSpeed * dt);
+
+    if (dist > 0.5) {
+      this.x = clamp(this.x + (dx / dist) * step, this.margin, w - this.margin);
+      this.y = clamp(this.y + (dy / dist) * step, this.margin, h - this.margin);
+    }
+
+    const targetBoost = constellationEvent.phase === 'climax'
+      ? 1.15 + cursorBoost * 0.45
+      : constellationEvent.phase === 'orbiting'
+      ? (slot.intensity ?? 0.6) * 0.65 + cursorBoost * 0.45
+      : 0.25;
+    this.constellationGlowBoost += (targetBoost - this.constellationGlowBoost) * Math.min(1, dt * 5.0);
+
+    const pulseMult = constellationEvent.phase === 'climax'
+      ? 3.1
+      : 1.5 + (slot.intensity ?? 0.5) * 0.9 + cursorBoost * 0.9;
+    this.pulsePhase += dt * this.pulseSpeed * pulseMult;
+    this.wingPhase += dt * (constellationEvent.phase === 'climax' ? 78 : 62 + cursorBoost * 16);
+
+    this.sparkTimer -= dt * (constellationEvent.phase === 'orbiting' ? 1.5 + cursorBoost : 1.0);
+    if (this.sparkTimer <= 0) {
+      this.spawnFlightSpark();
+      this.sparkTimer = randomBetween(0.45, 0.95);
+    }
+    this.updateSparks(dt);
+    return true;
+  }
+
   update(dt, _cursorX, _cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
-    const w = Math.max(200, boundsWidth || 1280);
-    const h = Math.max(200, boundsHeight || 720);
+    if (this.exitComplete) return;
+
+    const w = Math.max(200, boundsWidth || context.boundsWidth || 1280);
+    const h = Math.max(200, boundsHeight || context.boundsHeight || 720);
+    const safeW = Math.max(this.margin + 10, w - this.margin);
+
+    // Плавный уход за верхнюю грань экрана
+    if (this.isExiting) {
+      const tx = this.exitTargetX ?? this.x;
+      const ty = this.exitTargetY ?? -52;
+      const desired = Math.atan2(ty - this.y, tx - this.x);
+      this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 5.8));
+      this.pulsePhase += dt * this.pulseSpeed * 1.3;
+      this.wingPhase += dt * 66;
+
+      const exitSpeed = Math.max(74, this.speed * 1.9);
+      const wave = Math.sin(this.pulsePhase * 0.65) * 0.2;
+      this.x = clamp(this.x + Math.cos(this.angle + wave) * exitSpeed * dt, this.margin * 0.5, w - this.margin * 0.5);
+      this.y += Math.sin(this.angle + wave) * exitSpeed * dt;
+
+      this.sparkTimer -= dt;
+      if (this.sparkTimer <= 0) {
+        this.spawnFlightSpark();
+        this.sparkTimer = randomBetween(0.55, 1.0);
+      }
+      this.updateSparks(dt);
+
+      if (this.y < -32) {
+        this.isExiting = false;
+        this.exitComplete = true;
+      }
+      return;
+    }
+
+    // Плавный вылет с верхней грани экрана
+    if (this.isEntering) {
+      const tx = this.enterTargetX ?? this.x;
+      const ty = this.enterTargetY ?? 140;
+      const dx = tx - this.x;
+      const dy = ty - this.y;
+      const dist = Math.hypot(dx, dy);
+      const desired = Math.atan2(dy, dx);
+      this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 4.8));
+      this.pulsePhase += dt * this.pulseSpeed * 1.15;
+      this.wingPhase += dt * 60;
+
+      const enterSpeed = Math.max(62, this.speed * 1.55);
+      const wave = Math.sin(this.pulsePhase * 0.65) * 0.22;
+      this.x = clamp(this.x + Math.cos(this.angle + wave) * enterSpeed * dt, this.margin, safeW);
+      this.y += Math.sin(this.angle + wave) * enterSpeed * dt;
+
+      this.sparkTimer -= dt;
+      if (this.sparkTimer <= 0) {
+        this.spawnFlightSpark();
+        this.sparkTimer = randomBetween(0.65, 1.1);
+      }
+      this.updateSparks(dt);
+
+      if (this.y >= this.margin + 18 || dist <= 18) {
+        this.isEntering = false;
+      }
+      return;
+    }
 
     if (this.respawnTimer > 0) {
       this.respawnTimer = Math.max(0, this.respawnTimer - dt);
       if (this.respawnTimer <= 0) {
         const rw = this._pendingBoundsW || w;
         const rh = this._pendingBoundsH || h;
-        this.reset(rw, rh, true, this.hue);
-        this.keepOutsideCornerWeb(context.gentleSpider || null, rw, rh);
+        this.enterFromEdge(rw, rh, context.gentleSpider || null);
       }
       return;
     }
@@ -812,6 +1094,10 @@ class Firefly {
       }
     }
 
+    if (this.updateConstellationBehavior(dt, w, h, context.constellationEvent)) {
+      return;
+    }
+
     let targetNearBlend = 0;
     let moveSpeed = this.speed;
     const spiderActiveForSocial = Boolean(
@@ -862,14 +1148,14 @@ class Firefly {
     const pulseRate = this.blinkBurstTimer > 0
       ? this.pulseSpeed * 2.4
       : this.eventInspectTimer > 0
-        ? this.pulseSpeed * 1.85
-        : this.clusterTalkTimer > 0
-          ? this.pulseSpeed * 2.35
-          : this.socialState === 'flock_blink'
-            ? this.pulseSpeed * 2.1
-            : this.nearSpiderBlend > 0.1
-              ? this.pulseSpeed * (1.25 + 0.45 * this.nearSpiderBlend)
-              : this.pulseSpeed;
+      ? this.pulseSpeed * 1.85
+      : this.clusterTalkTimer > 0
+      ? this.pulseSpeed * 2.35
+      : this.socialState === 'flock_blink'
+      ? this.pulseSpeed * 2.1
+      : this.nearSpiderBlend > 0.1
+      ? this.pulseSpeed * (1.25 + 0.45 * this.nearSpiderBlend)
+      : this.pulseSpeed;
 
     this.pulsePhase += dt * pulseRate;
     this.wingPhase += dt * (this.socialState === 'lantern_web' ? 38 : 58);
@@ -965,7 +1251,7 @@ class Firefly {
   }
 
   draw(ctx, _options = {}) {
-    if (this.isHidden) return;
+    if (this.isHidden || this.exitComplete) return;
 
     const fadeRatio = this.isConsumed
       ? clamp(this.consumeFadeTimer / Math.max(0.01, this.consumeFadeDuration), 0, 1)
@@ -975,16 +1261,17 @@ class Firefly {
     const effectivePulsePhase = this.clusterTalkTimer > 0
       ? this.clusterTalkPhase
       : this.socialState === 'flock_blink'
-        ? this.pulsePhase + this.groupPhaseOffset
-        : this.pulsePhase;
+      ? this.pulsePhase + this.groupPhaseOffset
+      : this.pulsePhase;
     const rawPulse = 0.5 + 0.5 * Math.sin(effectivePulsePhase);
     const blinkSharp = this.clusterTalkTimer > 0 || this.socialState === 'flock_blink'
       ? Math.pow(rawPulse, 0.55)
       : rawPulse;
     const eventSoftBoost = this.eventInspectTimer > 0 ? 0.22 * (0.5 + 0.5 * Math.sin(this.pulsePhase * 1.4)) : 0;
-    const pulseAmp = 1 + this.nearSpiderBlend * 0.45 + (this.clusterTalkTimer > 0 ? 0.35 : 0) + (this.isTangled ? 0.15 : 0) + eventSoftBoost;
-    const pulse = clamp((blinkSharp - 0.5) * pulseAmp + 0.5, 0, 1) * smoothFade;
-    const glowScale = (0.72 + (0.42 + 0.18 * this.nearSpiderBlend) * pulse) * (0.35 + 0.65 * smoothFade);
+    const cBoost = this.constellationGlowBoost || 0;
+    const pulseAmp = 1 + this.nearSpiderBlend * 0.45 + (this.clusterTalkTimer > 0 ? 0.35 : 0) + (this.isTangled ? 0.15 : 0) + eventSoftBoost + cBoost * 0.45;
+    const pulse = clamp((blinkSharp - 0.5) * pulseAmp + 0.5 + cBoost * 0.18, 0, 1) * smoothFade;
+    const glowScale = (0.72 + (0.42 + 0.18 * this.nearSpiderBlend + cBoost * 0.32) * pulse) * (0.35 + 0.65 * smoothFade);
 
     ctx.save();
 
@@ -997,18 +1284,17 @@ class Firefly {
       ctx.fill();
     }
 
+    const glowSprite = getFireflyGlowSprite(this.hue);
+
     if (this.isTangled && smoothFade > 0.01) {
       const spotX = this.tangleAnchorX ?? this.x;
       const spotY = this.tangleAnchorY ?? this.y;
       const webLocalRadius = 22 + 5 * pulse;
-      const webGlow = ctx.createRadialGradient(spotX, spotY, 1, spotX, spotY, webLocalRadius);
-      webGlow.addColorStop(0, `hsla(${this.hue}, 96%, 74%, ${(0.24 + 0.14 * pulse) * smoothFade})`);
-      webGlow.addColorStop(0.55, `hsla(${this.hue}, 92%, 65%, ${(0.1 + 0.06 * pulse) * smoothFade})`);
-      webGlow.addColorStop(1, `hsla(${this.hue}, 90%, 60%, 0)`);
-      ctx.fillStyle = webGlow;
-      ctx.beginPath();
-      ctx.arc(spotX, spotY, webLocalRadius, 0, Math.PI * 2);
-      ctx.fill();
+      if (glowSprite) {
+        ctx.globalAlpha = clamp((0.24 + 0.14 * pulse) * smoothFade, 0, 0.5);
+        ctx.drawImage(glowSprite, spotX - webLocalRadius, spotY - webLocalRadius, webLocalRadius * 2, webLocalRadius * 2);
+        ctx.globalAlpha = 1;
+      }
     }
 
     if (smoothFade <= 0.01) {
@@ -1017,18 +1303,12 @@ class Firefly {
     }
 
     const glowRadius = this.radius * 6.4 * glowScale;
-    const glow = ctx.createRadialGradient(this.x, this.y, 0.4, this.x, this.y, glowRadius);
-    const coreAlpha = (0.24 + (0.28 + 0.12 * this.nearSpiderBlend) * pulse) * smoothFade;
-    const midAlpha = (0.09 + (0.11 + 0.05 * this.nearSpiderBlend) * pulse) * smoothFade;
-    glow.addColorStop(0, `hsla(${this.hue}, 98%, 74%, ${coreAlpha})`);
-    glow.addColorStop(0.38, `hsla(${this.hue}, 94%, 62%, ${midAlpha})`);
-    glow.addColorStop(0.72, `hsla(${this.hue}, 88%, 54%, ${0.04 * pulse * smoothFade})`);
-    glow.addColorStop(1, `hsla(${this.hue}, 88%, 50%, 0)`);
-
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(this.x, this.y, glowRadius, 0, Math.PI * 2);
-    ctx.fill();
+    const coreAlpha = clamp((0.24 + (0.28 + 0.12 * this.nearSpiderBlend + cBoost * 0.16) * pulse) * smoothFade, 0, 0.95);
+    if (glowSprite && coreAlpha > 0.01) {
+      ctx.globalAlpha = coreAlpha;
+      ctx.drawImage(glowSprite, this.x - glowRadius, this.y - glowRadius, glowRadius * 2, glowRadius * 2);
+      ctx.globalAlpha = 1;
+    }
 
     ctx.translate(this.x, this.y);
     ctx.rotate(this.angle - Math.PI * 0.5);
@@ -1084,7 +1364,7 @@ class Firefly {
     ctx.quadraticCurveTo(this.radius * 0.55, this.radius * 1.25, this.radius * 0.72, this.radius * 1.15);
     ctx.stroke();
 
-    const lanternR = this.radius * (0.56 + (0.22 + 0.08 * this.nearSpiderBlend) * pulse) * (0.35 + 0.65 * smoothFade);
+    const lanternR = this.radius * (0.56 + (0.22 + 0.08 * this.nearSpiderBlend + cBoost * 0.12) * pulse) * (0.35 + 0.65 * smoothFade);
     ctx.fillStyle = `hsla(${this.hue}, 100%, ${74 + 12 * pulse}%, ${(0.76 + 0.24 * pulse) * smoothFade})`;
     ctx.beginPath();
     ctx.ellipse(0, -this.radius * 0.68, lanternR * 0.85, lanternR * 1.15, 0, 0, Math.PI * 2);

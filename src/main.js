@@ -16,7 +16,10 @@ function createWindow() {
     skipTaskbar: true,
     webPreferences: {
       nodeIntegration: true,
-      contextIsolation: false
+      contextIsolation: false,
+      spellcheck: false,
+      enableWebSQL: false,
+      backgroundThrottling: true
     }
   });
 

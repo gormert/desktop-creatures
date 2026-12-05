@@ -6,6 +6,10 @@ function randomBetween(min, max) {
   return min + Math.random() * (max - min);
 }
 
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
 function heightSafe(boundsHeight, margin) {
   return Math.max(margin + 10, boundsHeight - margin);
 }
@@ -40,11 +44,14 @@ function lerpHexColor(hexA, hexB, t) {
 function lerpRgbColor(rgbA, rgbB, t) {
   const k = clamp(t, 0, 1);
   const parse = (str) => {
+    if (typeof str !== 'string' || !str) return [0, 0, 0];
     if (str.startsWith('#')) {
       const { r, g, b } = hexToRgb(str);
       return [r, g, b];
     }
-    return str.match(/\d+/g).map(Number);
+    const matched = str.match(/\d+/g);
+    if (!matched || matched.length < 3) return [0, 0, 0];
+    return matched.slice(0, 3).map(Number);
   };
   const [r1, g1, b1] = parse(rgbA);
   const [r2, g2, b2] = parse(rgbB);
@@ -53,6 +60,8 @@ function lerpRgbColor(rgbA, rgbB, t) {
   const b = Math.round(b1 + (b2 - b1) * k);
   return `rgb(${r}, ${g}, ${b})`;
 }
+
+const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
 
 const PERSONALITY_ARCHETYPES = {
   aggressive: {
@@ -109,6 +118,7 @@ class RealisticSpider {
     this.baseDeaggroRadius = options.deaggroRadius ?? 138;
     this.standoffDistance = options.standoffDistance ?? 68;
     this.hitRadius = options.hitRadius ?? 50;
+    this.gentleClearanceRadius = options.gentleClearanceRadius ?? 46;
 
     this.temperament = {
       aggression: 0.6,
@@ -142,6 +152,14 @@ class RealisticSpider {
     this.brushSweepTimer = 0;
     this.brushTarget = null;
     this.brushContext = null;
+
+    // Параметры анимации совместных событий с Домовиком
+    this.eventBodyOffsetX = 0;
+    this.eventBodyOffsetY = 0;
+    this.eventFrontWaveAmount = 0;
+    this.eventFrontWavePhase = 0;
+    this.eventGestureType = null;
+    this.eventGesturePhase = 0;
 
     this.legConfigs = [
       { side: -1, hipX: -4.2, hipY: 7.5, forwardPull: 28, spreadOut: 16, seg1: 22, seg2: 21, stepThreshold: 14.5, stepRate: 8.8, phase: 0.2, freq: 3.1, isFront: true },
@@ -227,6 +245,21 @@ class RealisticSpider {
     this.huntWindupTimer = 0;
   }
 
+  clearSpiderEventAnim(dt = 0) {
+    if (dt > 0) {
+      const k = Math.min(1, dt * 8);
+      this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, 0, k);
+      this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, 0, k);
+      this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0, k);
+    } else {
+      this.eventBodyOffsetX = 0;
+      this.eventBodyOffsetY = 0;
+      this.eventFrontWaveAmount = 0;
+    }
+    this.eventGestureType = null;
+    this.eventGesturePhase = 0;
+  }
+
   resetExitAndCleanupState() {
     this.exitComplete = false;
     this.isEnteringFromEdge = false;
@@ -241,11 +274,32 @@ class RealisticSpider {
     this.lockedSpotY = null;
     this.cursorReactionTimer = 0;
     this.clearPreyTarget();
+    this.clearSpiderEventAnim(0);
+  }
+
+  cancelExitAndResume(boundsWidth = 1280, boundsHeight = 720, context = {}) {
+    const w = Math.max(200, boundsWidth || 1280);
+    const h = Math.max(200, boundsHeight || 720);
+    const safeH = heightSafe(h, this.margin);
+    const maxW = Math.max(this.margin + 10, w - this.margin);
+
+    this.resetExitAndCleanupState();
+
+    const prevX = this.x;
+    const prevY = this.y;
+    this.x = clamp(this.x, this.margin, maxW);
+    this.y = clamp(this.y, this.margin, safeH);
+    this.constrainPosition(w, h, context, false);
+    if (Math.hypot(this.x - prevX, this.y - prevY) > 4) {
+      this.snapLegsToCurrentPose();
+    }
+
+    this.enterState('prowl', w, h, null, null, context);
   }
 
   isMothValidTarget(moth, activeMoths = null) {
     if (!moth || typeof moth !== 'object') return false;
-    if (moth.isHidden) return false;
+    if (moth.isHidden || moth.isEntering || moth.isExiting || moth.exitComplete) return false;
     if (moth.state === 'cocooned' || moth.state === 'eliminated') return false;
     if (typeof moth.x !== 'number' || typeof moth.y !== 'number') return false;
     if (Number.isNaN(moth.x) || Number.isNaN(moth.y)) return false;
@@ -331,6 +385,159 @@ class RealisticSpider {
     this.heading = Math.atan2(this.exitTargetY - this.y, this.exitTargetX - this.x);
   }
 
+  updateSpiderEventBehavior(dt, boundsWidth, boundsHeight, spiderEvent, gentleSpider) {
+    if (!spiderEvent || spiderEvent.phase === 'idle' || this.isEnteringFromEdge || this.isClicked) {
+      this.clearSpiderEventAnim(dt);
+      return false;
+    }
+
+    const partnerX = gentleSpider ? gentleSpider.x : spiderEvent.centerX;
+    const partnerY = gentleSpider ? gentleSpider.y : spiderEvent.centerY;
+    const facePartner = () => {
+      const ang = Math.atan2(partnerY - this.y, partnerX - this.x);
+      this.turnTowardAngle(ang, 7.5, dt);
+    };
+
+    if (spiderEvent.type === 'dialogue') {
+      facePartner();
+      this.time += dt * 1.15;
+      this.curiosityGreenBlend = lerp(this.curiosityGreenBlend, 0.72, Math.min(1, dt * 4.5));
+      this.huntColorBlend = lerp(this.huntColorBlend, 0, Math.min(1, dt * 5));
+
+      const isSpeaking = spiderEvent.speaker === 'acid';
+      if (isSpeaking && spiderEvent.activeGesture) {
+        this.eventGestureType = spiderEvent.activeGesture;
+        this.eventGesturePhase = clamp(spiderEvent.gestureProgress ?? 0, 0, 1);
+        const s = Math.sin(this.eventGesturePhase * Math.PI);
+        if (this.eventGestureType === 'sway') {
+          const sway = Math.sin(this.eventGesturePhase * Math.PI * 2) * 7.0;
+          const perpX = -Math.sin(this.heading);
+          const perpY = Math.cos(this.heading);
+          this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, perpX * sway, Math.min(1, dt * 10));
+          this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, perpY * sway, Math.min(1, dt * 10));
+          this.weightShift = lerp(this.weightShift, Math.sin(this.eventGesturePhase * Math.PI * 2) * 0.4, Math.min(1, dt * 10));
+          this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.25 * s, Math.min(1, dt * 10));
+        } else if (this.eventGestureType === 'bow') {
+          const fwd = Math.sin(this.eventGesturePhase * Math.PI) * 7.0;
+          this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, Math.cos(this.heading) * fwd, Math.min(1, dt * 10));
+          this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, Math.sin(this.heading) * fwd, Math.min(1, dt * 10));
+          this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.35 * s, Math.min(1, dt * 10));
+        } else {
+          this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, 0, Math.min(1, dt * 8));
+          this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, 0, Math.min(1, dt * 8));
+          this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.9 * s, Math.min(1, dt * 12));
+        }
+        this.eventFrontWavePhase = this.eventGesturePhase * Math.PI * 4;
+      } else {
+        this.weightShift = lerp(this.weightShift, 0, Math.min(1, dt * 6));
+        this.clearSpiderEventAnim(dt);
+      }
+      return true;
+    }
+
+    if (spiderEvent.type === 'shared_thread') {
+      this.time += dt * 1.25;
+      this.curiosityGreenBlend = lerp(this.curiosityGreenBlend, 0.65, Math.min(1, dt * 4));
+      this.huntColorBlend = lerp(this.huntColorBlend, 0, Math.min(1, dt * 5));
+
+      if (spiderEvent.phase === 'approach') {
+        this.clearSpiderEventAnim(dt);
+        this.moveToward(spiderEvent.acidPos.x, spiderEvent.acidPos.y, 82, dt, boundsWidth, boundsHeight, 7.5, { gentleSpider });
+        return true;
+      }
+      if (spiderEvent.phase === 'greet') {
+        facePartner();
+        this.eventGestureType = 'wave_both';
+        this.eventFrontWavePhase += dt * 7.5;
+        this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.8, Math.min(1, dt * 8));
+        this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, 0, Math.min(1, dt * 8));
+        this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, 0, Math.min(1, dt * 8));
+        return true;
+      }
+      if (spiderEvent.phase === 'weaving') {
+        this.clearSpiderEventAnim(dt);
+        this.moveToward(spiderEvent.acidAnchor.x, spiderEvent.acidAnchor.y, 62, dt, boundsWidth, boundsHeight, 7.0, { gentleSpider });
+        return true;
+      }
+      if (spiderEvent.phase === 'hold') {
+        const targetPt = spiderEvent.acidThreadTarget || spiderEvent.acidAnchor;
+        const dist = this.moveToward(targetPt.x, targetPt.y, 40, dt, boundsWidth, boundsHeight, 6.2, { gentleSpider });
+        if (dist <= 6) {
+          facePartner();
+        }
+        const isSpeaking = spiderEvent.speaker === 'acid' && spiderEvent.activeGesture;
+        if (isSpeaking) {
+          this.eventGestureType = spiderEvent.activeGesture;
+          this.eventGesturePhase = clamp(spiderEvent.gestureProgress ?? 0, 0, 1);
+          const s = Math.sin(this.eventGesturePhase * Math.PI);
+          this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.82 * s, Math.min(1, dt * 10));
+          this.eventFrontWavePhase = this.eventGesturePhase * Math.PI * 4;
+          if (this.eventGestureType === 'sway') {
+            this.weightShift = lerp(this.weightShift, Math.sin(this.eventGesturePhase * Math.PI * 2) * 0.35, Math.min(1, dt * 10));
+          }
+        } else {
+          this.weightShift = lerp(this.weightShift, 0, Math.min(1, dt * 6));
+          this.clearSpiderEventAnim(dt);
+        }
+        return true;
+      }
+    }
+
+    if (spiderEvent.type === 'dance') {
+      this.time += dt * 1.35;
+      // Мягкий зелёный оттенок любопытства на время танца
+      this.curiosityGreenBlend = lerp(this.curiosityGreenBlend, 0.96, Math.min(1, dt * 5.5));
+      this.huntColorBlend = lerp(this.huntColorBlend, 0, Math.min(1, dt * 6));
+      this.ambushYellowBlend = lerp(this.ambushYellowBlend, 0, Math.min(1, dt * 6));
+      this.irritationPulse = lerp(this.irritationPulse, 0, Math.min(1, dt * 6));
+
+      if (spiderEvent.phase === 'approach') {
+        this.clearSpiderEventAnim(dt);
+        this.moveToward(spiderEvent.acidPos.x, spiderEvent.acidPos.y, 80, dt, boundsWidth, boundsHeight, 7.5, {});
+        return true;
+      }
+      if (spiderEvent.phase === 'inspect') {
+        facePartner();
+        const inspectSway = -Math.sin(spiderEvent.elapsed * 2.4 + 0.6) * 3.5;
+        const perpX = -Math.sin(this.heading);
+        const perpY = Math.cos(this.heading);
+        this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, perpX * inspectSway, Math.min(1, dt * 6));
+        this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, perpY * inspectSway, Math.min(1, dt * 6));
+        this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.22, Math.min(1, dt * 6));
+        this.eventGestureType = 'wave_both';
+        this.eventFrontWavePhase += dt * 4.2;
+        return true;
+      }
+      if (spiderEvent.phase === 'async_dance' || spiderEvent.phase === 'sync_dance') {
+        facePartner();
+        const isSync = spiderEvent.phase === 'sync_dance';
+        const syncBlend = isSync ? clamp(spiderEvent.syncBlend ?? 1, 0, 1) : 0;
+        const asyncPhase = spiderEvent.elapsed * 2.85 + 0.4;
+        const syncPhase = spiderEvent.syncPhase ?? (spiderEvent.elapsed * 3.8);
+        const rollPhase = lerp(asyncPhase, syncPhase, syncBlend);
+
+        // Зеркальный перекат тельца (инвертируем локальное боковое смещение, т.к. пауки стоят лицом друг к другу)
+        const lateralRoll = -Math.sin(rollPhase) * (isSync ? 8.5 : 6.8);
+        const forwardBob = Math.cos(rollPhase * 2) * (isSync ? 3.0 : 2.0);
+        const perpX = -Math.sin(this.heading);
+        const perpY = Math.cos(this.heading);
+        const targetOffX = perpX * lateralRoll + Math.cos(this.heading) * forwardBob;
+        const targetOffY = perpY * lateralRoll + Math.sin(this.heading) * forwardBob;
+
+        this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, targetOffX, Math.min(1, dt * 10));
+        this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, targetOffY, Math.min(1, dt * 10));
+        this.weightShift = lerp(this.weightShift, -Math.sin(rollPhase) * 0.42, Math.min(1, dt * 10));
+        this.eventGestureType = 'dance_wave';
+        this.eventFrontWavePhase = lerp(asyncPhase * 1.35, syncPhase * 1.5, syncBlend);
+        this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, isSync ? 1.0 : 0.78, Math.min(1, dt * 8));
+        return true;
+      }
+    }
+
+    this.clearSpiderEventAnim(dt);
+    return false;
+  }
+
   releaseMothFromCocoonOrWeb(moth) {
     if (!moth) return;
     if (typeof moth.clearEntanglement === 'function') {
@@ -352,7 +559,7 @@ class RealisticSpider {
     const w = Math.max(200, boundsWidth || 1280);
     const h = Math.max(200, boundsHeight || 720);
     const hasCocoons = Array.isArray(this.cocoons) && this.cocoons.some((c) => c && c.alpha > 0.01);
-    const hasWebs = Array.isArray(this.webs) && this.webs.some((wItem) => wItem && wItem.progress > 0);
+    const hasWebs = Array.isArray(this.webs) && this.webs.some((webItem) => webItem && webItem.progress > 0);
 
     if (!hasCocoons && !hasWebs) {
       this.releaseTangledCreaturesFromWeb(null, context.moths || null, context.fireflies || null);
@@ -412,10 +619,8 @@ class RealisticSpider {
     return null;
   }
 
-  finishBrushTarget(target, boundsWidth = 1280, boundsHeight = 720) {
+  finishBrushTarget(target) {
     if (!target) return;
-    const w = Math.max(200, boundsWidth || 1280);
-    const h = Math.max(200, boundsHeight || 720);
     const moths = this.brushContext?.moths || null;
     const fireflies = this.brushContext?.fireflies || null;
 
@@ -425,9 +630,6 @@ class RealisticSpider {
         const c = this.cocoons[idx];
         if (c.moth) {
           this.releaseMothFromCocoonOrWeb(c.moth);
-          if (typeof c.moth.reset === 'function') {
-            c.moth.reset(w, h, true);
-          }
         }
         this.cocoons.splice(idx, 1);
       }
@@ -543,7 +745,7 @@ class RealisticSpider {
     }
 
     if (this.brushSweepTimer <= 0) {
-      this.finishBrushTarget(this.brushTarget, w, h);
+      this.finishBrushTarget(this.brushTarget);
       this.brushTarget = null;
       this.brushPhase = 'approach';
     }
@@ -675,23 +877,43 @@ class RealisticSpider {
     this.y = clamp(this.y, this.margin, safeH);
 
     const gentleSpider = context.gentleSpider || null;
-    const cw = gentleSpider?.cornerWeb;
-    if (!gentleSpider || gentleSpider.exitComplete || !cw || (cw.progress ?? 0) <= 0.1) return;
+    if (gentleSpider && !gentleSpider.exitComplete) {
+      const cw = gentleSpider.cornerWeb;
+      if (cw && (cw.progress ?? 0) > 0.1) {
+        const growth = clamp(cw.progress ?? 1, 0, 1);
+        const activeReach = (cw.reach ?? 215) * (0.2 + 0.8 * growth);
+        const ox = cw.x ?? 0;
+        const oy = cw.y ?? 0;
+        const forbiddenR = activeReach + 24;
+        const dx = this.x - ox;
+        const dy = this.y - oy;
+        const dist = Math.hypot(dx, dy);
 
-    const growth = clamp(cw.progress ?? 1, 0, 1);
-    const activeReach = (cw.reach ?? 215) * (0.2 + 0.8 * growth);
-    const ox = cw.x ?? 0;
-    const oy = cw.y ?? 0;
-    const forbiddenR = activeReach + 24;
-    const dx = this.x - ox;
-    const dy = this.y - oy;
-    const dist = Math.hypot(dx, dy);
+        if (dist < forbiddenR) {
+          const nx = dist > 0.001 ? dx / dist : Math.cos(Math.PI * 0.25);
+          const ny = dist > 0.001 ? dy / dist : Math.sin(Math.PI * 0.25);
+          this.x = clamp(ox + nx * forbiddenR, this.margin, maxW);
+          this.y = clamp(oy + ny * forbiddenR, this.margin, safeH);
+        }
+      }
 
-    if (dist < forbiddenR) {
-      const nx = dist > 0.001 ? dx / dist : Math.cos(Math.PI * 0.25);
-      const ny = dist > 0.001 ? dy / dist : Math.sin(Math.PI * 0.25);
-      this.x = clamp(ox + nx * forbiddenR, this.margin, maxW);
-      this.y = clamp(oy + ny * forbiddenR, this.margin, safeH);
+      if (
+        gentleSpider.state !== 'exiting' &&
+        gentleSpider.state !== 'brush_cleanup' &&
+        typeof gentleSpider.x === 'number' &&
+        typeof gentleSpider.y === 'number'
+      ) {
+        const gdx = this.x - gentleSpider.x;
+        const gdy = this.y - gentleSpider.y;
+        const gDist = Math.hypot(gdx, gdy);
+        if (gDist < this.gentleClearanceRadius) {
+          const gnx = gDist > 0.001 ? gdx / gDist : Math.cos(this.heading);
+          const gny = gDist > 0.001 ? gdy / gDist : Math.sin(this.heading);
+          const push = (this.gentleClearanceRadius - gDist) * 0.55;
+          this.x = clamp(this.x + gnx * push, this.margin, maxW);
+          this.y = clamp(this.y + gny * push, this.margin, safeH);
+        }
+      }
     }
   }
 
@@ -838,8 +1060,12 @@ class RealisticSpider {
     if (Array.isArray(context.createdWebs)) {
       for (const cw of context.createdWebs) {
         if (!cw || cw.isHomeCornerWeb) continue;
+        const ref = cw.ref || cw;
+        const defaultR = ref && ref.active !== undefined
+          ? GENTLE_CUSTOM_WEB_BASE_RADIUS * (ref.scale ?? 1)
+          : 92;
         if (typeof cw.x === 'number' && typeof cw.y === 'number') {
-          list.push({ x: cw.x, y: cw.y, radius: cw.radius ?? 92, ref: cw.ref || cw });
+          list.push({ x: cw.x, y: cw.y, radius: cw.radius ?? defaultR, ref });
         }
       }
     }
@@ -935,6 +1161,7 @@ class RealisticSpider {
     this.inspectingWeb = null;
     this.webInspectTimer = 0;
     this.brushTarget = null;
+    this.clearSpiderEventAnim(0);
 
     for (const c of this.cocoons) {
       if (c.moth) {
@@ -953,6 +1180,7 @@ class RealisticSpider {
       this.scoutPauseTimer = Math.max(this.scoutPauseTimer, 0.75);
       this.stateTimer = Math.max(this.stateTimer, 0.85);
     }
+    this.resize(w, h);
   }
 
   resize(width, height) {
@@ -1821,7 +2049,11 @@ class RealisticSpider {
               c.moth.opacity = 1;
               c.moth.state = 'flutter';
               c.moth.cocoonProgress = 0;
-              c.moth.reset(boundsWidth, boundsHeight, true);
+              if (typeof c.moth.enterFromEdge === 'function') {
+                c.moth.enterFromEdge(boundsWidth, boundsHeight);
+              } else {
+                c.moth.reset(boundsWidth, boundsHeight, true);
+              }
             }
             this.cocoons.splice(i, 1);
           }
@@ -1857,8 +2089,8 @@ class RealisticSpider {
   update(dt, cursorX, cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
 
-    const w = Math.max(200, boundsWidth || 1280);
-    const h = Math.max(200, boundsHeight || 720);
+    const w = Math.max(200, boundsWidth || context.boundsWidth || 1280);
+    const h = Math.max(200, boundsHeight || context.boundsHeight || 720);
 
     if (this.state === 'brush_cleanup') {
       this.brushContext = context;
@@ -1906,7 +2138,10 @@ class RealisticSpider {
       }
     }
 
-    if (!this.isEnteringFromEdge) {
+    const spiderEvent = context.spiderEvent || null;
+    const isMirrorDance = Boolean(spiderEvent && spiderEvent.type === 'dance' && spiderEvent.phase !== 'idle');
+
+    if (!this.isEnteringFromEdge && !isMirrorDance) {
       this.evaluateMoths(context.moths, context.damageMarks, dt, context);
     }
 
@@ -1923,7 +2158,9 @@ class RealisticSpider {
     if (this.provocationCooldown > 0) this.provocationCooldown = Math.max(0, this.provocationCooldown - dt);
     if (this.huntWindupTimer > 0) this.huntWindupTimer = Math.max(0, this.huntWindupTimer - dt);
 
+    // Во время «Зеркального танца» курсор не отвлекает Мисливця
     const inCursorZone =
+      !isMirrorDance &&
       !this.isEnteringFromEdge &&
       (this.state === 'approach_cursor' || this.state === 'grab_stance') &&
       (this.isClicked || (hasValidCursor && distToCursor < this.deaggroRadius));
@@ -1934,6 +2171,7 @@ class RealisticSpider {
 
     const threatRadius = this.aggroRadius * (0.85 + tr.aggression * 0.2 + tr.vigilance * 0.12);
     if (
+      !isMirrorDance &&
       !this.isEnteringFromEdge &&
       (this.state === 'prowl' || this.state === 'weave') &&
       hasValidCursor &&
@@ -1952,10 +2190,19 @@ class RealisticSpider {
       (this.state === 'approach_cursor' || this.state === 'grab_stance') &&
       !this.isClicked &&
       this.threatDisplayTimer <= 0 &&
-      (!hasValidCursor || distToCursor >= this.deaggroRadius || this.cursorReactionTimer <= 0)
+      (isMirrorDance || !hasValidCursor || distToCursor >= this.deaggroRadius || this.cursorReactionTimer <= 0)
     ) {
       this.enterState(this.previousState || 'prowl', w, h, null, null, context);
     }
+
+    if (!inCursorZone && this.updateSpiderEventBehavior(dt, w, h, spiderEvent, context.gentleSpider || null)) {
+      this.updateCocoons(dt, w, h);
+      const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+      this.updateLegPhysics(dt, speedMag, false, false, false, false, false);
+      return;
+    }
+
+    this.clearSpiderEventAnim(dt);
 
     const targetIrritationPulse =
       inCursorZone && this.cursorReaction === 'irritation'
@@ -1967,8 +2214,8 @@ class RealisticSpider {
     const isHuntingMoth = this.state === 'hunt_moth' || this.state === 'wrap_cocoon';
     const curiosityWeight = clamp(
       (isStudyingCursor ? 0.95 : 0) +
-        (tr.curiosity - 0.45) * 0.85 +
-        (this.scoutPauseTimer > 0 ? 0.25 : 0),
+      (tr.curiosity - 0.45) * 0.85 +
+      (this.scoutPauseTimer > 0 ? 0.25 : 0),
       0,
       1
     );
@@ -1976,8 +2223,8 @@ class RealisticSpider {
 
     const ambushWeight = clamp(
       (this.ambushStillTimer > 0 ? 0.85 : 0) +
-        (this.huntWindupTimer > 0 ? 0.75 : 0) +
-        (tr.ambush - 0.42) * 0.9,
+      (this.huntWindupTimer > 0 ? 0.75 : 0) +
+      (tr.ambush - 0.42) * 0.9,
       0,
       1
     );
@@ -1999,10 +2246,10 @@ class RealisticSpider {
       this.state === 'hunt_moth'
         ? 2.05
         : this.state === 'approach_cursor'
-          ? 1.75
-          : this.state === 'grab_stance'
-            ? 1.45
-            : 1.25 * impulseBoost;
+        ? 1.75
+        : this.state === 'grab_stance'
+        ? 1.45
+        : 1.25 * impulseBoost;
     this.time += dt * speedMult;
     this.turnRateActual = 0;
 
@@ -2511,7 +2758,11 @@ class RealisticSpider {
     const veinBlack = '#08090a';
     const bodyBase = lerpRgbColor('#111412', '#261418', this.irritationPulse * 0.65);
 
-    const auraCenter = this.localToWorld(this.weightShift * 4, -2, this.x, this.y, this.heading);
+    const bodyX = this.x + this.eventBodyOffsetX;
+    const bodyY = this.y + this.eventBodyOffsetY;
+    const waveAmt = this.eventFrontWaveAmount || 0;
+
+    const auraCenter = this.localToWorld(this.weightShift * 4, -2, bodyX, bodyY, this.heading);
     const auraRadius = 26;
     ctx.save();
     const auraGrad = ctx.createRadialGradient(
@@ -2538,7 +2789,7 @@ class RealisticSpider {
     for (let i = 0; i < this.legConfigs.length; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
-      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
+      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading);
 
       let targetFootX = leg.footX;
       let targetFootY = leg.footY - leg.liftHeight;
@@ -2549,13 +2800,34 @@ class RealisticSpider {
         const grabForward = this.localToWorld(
           cfg.side * (cfg.spreadOut + (isLunge ? 5 : 2) + reachPulse * 3.5),
           cfg.forwardPull + (isLunge ? 11 : 7) + reachPulse * 4.5,
-          this.x,
-          this.y,
+          bodyX,
+          bodyY,
           this.heading
         );
         const grabLift = Math.max(0, Math.cos(this.time * 7.5 + cfg.phase)) * (isLunge ? 7.5 : 5.5) * threatScale;
         targetFootX = grabForward.x;
         targetFootY = grabForward.y - grabLift;
+      } else if (waveAmt > 0.02 && i < 2) {
+        const gType = this.eventGestureType;
+        const allowLeg =
+          gType === 'wave_left' ? i === 0 :
+          gType === 'wave_right' ? i === 1 :
+          true;
+        if (allowLeg) {
+          const legPhase = this.eventFrontWavePhase + (gType === 'dance_wave' ? (1 - i) * Math.PI * 0.85 : i * 0.7);
+          const waveX = Math.sin(legPhase) * 9.5 * waveAmt * cfg.side;
+          const waveY = Math.cos(legPhase) * 8.0 * waveAmt;
+          const lift = (0.5 + 0.5 * Math.sin(legPhase)) * 13.5 * waveAmt;
+          const targetPt = this.localToWorld(
+            cfg.hipX + cfg.side * (cfg.spreadOut * 0.8) + waveX,
+            cfg.hipY + cfg.forwardPull * 1.15 + waveY,
+            bodyX,
+            bodyY,
+            this.heading
+          );
+          targetFootX = lerp(targetFootX, targetPt.x, waveAmt);
+          targetFootY = lerp(targetFootY, targetPt.y - lift, waveAmt);
+        }
       }
 
       const bendSign = cfg.side === 1 ? -1 : 1;
@@ -2609,7 +2881,7 @@ class RealisticSpider {
 
     ctx.save();
     const lungeForwardShift = isLunge ? 3.2 : 0;
-    const swayBody = this.localToWorld(this.weightShift * 3.0, lungeForwardShift, this.x, this.y, this.heading);
+    const swayBody = this.localToWorld(this.weightShift * 3.0, lungeForwardShift, bodyX, bodyY, this.heading);
     ctx.translate(swayBody.x, swayBody.y);
     ctx.rotate(this.heading - Math.PI * 0.5 + this.weightShift * 0.12);
     ctx.lineCap = 'round';

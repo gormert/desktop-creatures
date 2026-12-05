@@ -41,13 +41,14 @@ function hslToString(h, s, l, alpha = 1) {
 }
 
 const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
+const CURSOR_MEMORY_MAX_AGE_SEC = 420; // 7 минут
 
 const DEFAULT_TEMPERAMENT = {
   fearfulness: 0.45, // пугливость
-  curiosity: 0.60,   // любопытство
-  caution: 0.55,     // осторожность
-  activity: 0.50,    // активность
-  patience: 0.65     // терпение
+  curiosity: 0.60, // любопытство
+  caution: 0.55, // осторожность
+  activity: 0.50, // активность
+  patience: 0.65 // терпение
 };
 
 const WEB_STYLES = [
@@ -111,16 +112,24 @@ class Spider {
     this.brushTarget = null;
     this.brushContext = null;
 
-    // Длинные лапки и увеличенный порог шага для редких, плавных переступаний
+    // Параметры анимации совместных событий с Мисливцем
+    this.eventBodyOffsetX = 0;
+    this.eventBodyOffsetY = 0;
+    this.eventFrontWaveAmount = 0;
+    this.eventFrontWavePhase = 0;
+    this.eventGestureType = null;
+    this.eventGesturePhase = 0;
+
+    // Длинные лапки и сбалансированный порог шага для плавных и живых переступаний
     this.legConfigs = [
-      { side: -1, hipX: -3.1, hipY: 4.6, forwardPull: 36, spreadOut: 34, seg1: 35.5, seg2: 36.5, stepThreshold: 30.5, stepRate: 6.1, phase: 0.4, freq: 2.2 },
-      { side: 1, hipX: 3.1, hipY: 4.6, forwardPull: 36, spreadOut: 34, seg1: 35.5, seg2: 36.5, stepThreshold: 32.5, stepRate: 5.7, phase: 2.3, freq: 1.9 },
-      { side: -1, hipX: -3.4, hipY: 1.5, forwardPull: 19, spreadOut: 42, seg1: 34.5, seg2: 35.5, stepThreshold: 31.5, stepRate: 6.4, phase: 4.1, freq: 2.4 },
-      { side: 1, hipX: 3.4, hipY: 1.5, forwardPull: 19, spreadOut: 42, seg1: 34.5, seg2: 35.5, stepThreshold: 29.5, stepRate: 6.7, phase: 1.2, freq: 2.1 },
-      { side: -1, hipX: -3.2, hipY: -1.5, forwardPull: -1, spreadOut: 42, seg1: 34.0, seg2: 35.0, stepThreshold: 33.0, stepRate: 5.9, phase: 3.2, freq: 1.8 },
-      { side: 1, hipX: 3.2, hipY: -1.5, forwardPull: -1, spreadOut: 42, seg1: 34.0, seg2: 35.0, stepThreshold: 31.0, stepRate: 6.2, phase: 5.0, freq: 2.3 },
-      { side: -1, hipX: -2.7, hipY: -4.4, forwardPull: -27, spreadOut: 36, seg1: 36.5, seg2: 36.0, stepThreshold: 32.0, stepRate: 6.0, phase: 0.8, freq: 1.9 },
-      { side: 1, hipX: 2.7, hipY: -4.4, forwardPull: -27, spreadOut: 36, seg1: 36.5, seg2: 36.0, stepThreshold: 33.5, stepRate: 5.6, phase: 2.7, freq: 2.0 }
+      { side: -1, hipX: -3.1, hipY: 4.6, forwardPull: 36, spreadOut: 34, seg1: 35.5, seg2: 36.5, stepThreshold: 29.0, stepRate: 6.2, phase: 0.4, freq: 2.2 },
+      { side: 1, hipX: 3.1, hipY: 4.6, forwardPull: 36, spreadOut: 34, seg1: 35.5, seg2: 36.5, stepThreshold: 31.0, stepRate: 5.8, phase: 2.3, freq: 1.9 },
+      { side: -1, hipX: -3.4, hipY: 1.5, forwardPull: 19, spreadOut: 42, seg1: 34.5, seg2: 35.5, stepThreshold: 30.0, stepRate: 6.5, phase: 4.1, freq: 2.4 },
+      { side: 1, hipX: 3.4, hipY: 1.5, forwardPull: 19, spreadOut: 42, seg1: 34.5, seg2: 35.5, stepThreshold: 28.0, stepRate: 6.8, phase: 1.2, freq: 2.1 },
+      { side: -1, hipX: -3.2, hipY: -1.5, forwardPull: -1, spreadOut: 42, seg1: 34.0, seg2: 35.0, stepThreshold: 31.5, stepRate: 6.0, phase: 3.2, freq: 1.8 },
+      { side: 1, hipX: 3.2, hipY: -1.5, forwardPull: -1, spreadOut: 42, seg1: 34.0, seg2: 35.0, stepThreshold: 29.5, stepRate: 6.3, phase: 5.0, freq: 2.3 },
+      { side: -1, hipX: -2.7, hipY: -4.4, forwardPull: -27, spreadOut: 36, seg1: 36.5, seg2: 36.0, stepThreshold: 30.5, stepRate: 6.1, phase: 0.8, freq: 1.9 },
+      { side: 1, hipX: 2.7, hipY: -4.4, forwardPull: -27, spreadOut: 36, seg1: 36.5, seg2: 36.0, stepThreshold: 32.0, stepRate: 5.7, phase: 2.7, freq: 2.0 }
     ];
 
     this.legs = this.legConfigs.map((cfg) => {
@@ -189,7 +198,8 @@ class Spider {
     const t = this.temperament;
     this.preferences = {
       favoriteSpots: [],
-      maxFavoriteSpots: 3,
+      maxFavoriteSpots: 3,cursorMemory: [],
+      maxCursorMemory: 7,
       preferredRestDuration: (1.5 + t.patience * 2.2) * (1.12 - t.activity * 0.35),
       travelAffinity: clamp(0.45 + t.curiosity * 0.45 + t.activity * 0.25 - t.caution * 0.18, 0.25, 0.95),
       habitWeights: {
@@ -270,6 +280,21 @@ class Spider {
     this.consumeSpotRecorded = false;
   }
 
+  clearSpiderEventAnim(dt = 0) {
+    if (dt > 0) {
+      const k = Math.min(1, dt * 8);
+      this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, 0, k);
+      this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, 0, k);
+      this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0, k);
+    } else {
+      this.eventBodyOffsetX = 0;
+      this.eventBodyOffsetY = 0;
+      this.eventFrontWaveAmount = 0;
+    }
+    this.eventGestureType = null;
+    this.eventGesturePhase = 0;
+  }
+
   resetExitAndCleanupState() {
     this.exitComplete = false;
     this.isEnteringFromEdge = false;
@@ -283,6 +308,31 @@ class Spider {
     this.mothObserveTimer = 0;
     this.observedCustomMoth = null;
     this.clearFireflyTaskState();
+    this.clearSpiderEventAnim(0);
+  }
+
+  cancelExitAndResume(boundsWidth = 1280, boundsHeight = 720) {
+    const w = Math.max(200, boundsWidth || 1280);
+    const h = Math.max(200, boundsHeight || 720);
+    const safeH = heightSafe(h, this.margin);
+    const maxW = Math.max(this.margin + 10, w - this.margin);
+
+    this.resetExitAndCleanupState();
+
+    const prevX = this.x;
+    const prevY = this.y;
+    this.x = clamp(this.x, this.margin, maxW);
+    this.y = clamp(this.y, this.margin, safeH);
+    if (Math.hypot(this.x - prevX, this.y - prevY) > 4) {
+      this.snapLegsToCurrentPose();
+    }
+
+    const distHome = Math.hypot(this.x - this.homeX, this.y - this.homeY);
+    if (distHome < 120) {
+      this.enterState('home', w, h, { mode: 'rest' });
+    } else {
+      this.enterState('explore', w, h, { mode: 'roam_explore' });
+    }
   }
 
   releaseGentleSpiderCreatures(moths = null, fireflies = null) {
@@ -376,7 +426,6 @@ class Spider {
       this.targetX = clamp(w - this.homeX, this.margin, w - this.margin);
       this.targetY = clamp(h - this.homeY, this.margin, h - this.margin);
     } else {
-      // По умолчанию выползает из верхнего левого угла (0, 0) к домашней паутине
       this.x = -18;
       this.y = -18;
       this.targetX = this.homeX;
@@ -426,6 +475,141 @@ class Spider {
     }
   }
 
+  updateSpiderEventBehavior(dt, boundsWidth, boundsHeight, spiderEvent, acidSpider) {
+    if (!spiderEvent || spiderEvent.phase === 'idle' || this.predatorMode || this.isEnteringFromEdge) {
+      this.clearSpiderEventAnim(dt);
+      return false;
+    }
+
+    const partnerX = acidSpider ? acidSpider.x : spiderEvent.centerX;
+    const partnerY = acidSpider ? acidSpider.y : spiderEvent.centerY;
+    const facePartner = () => {
+      const ang = Math.atan2(partnerY - this.y, partnerX - this.x);
+      this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 6.5));
+    };
+
+    if (spiderEvent.type === 'dialogue') {
+      facePartner();
+      this.time += dt * 1.15;
+
+      const isSpeaking = spiderEvent.speaker === 'gentle';
+      if (isSpeaking && spiderEvent.activeGesture) {
+        this.eventGestureType = spiderEvent.activeGesture;
+        this.eventGesturePhase = clamp(spiderEvent.gestureProgress ?? 0, 0, 1);
+        const s = Math.sin(this.eventGesturePhase * Math.PI);
+        if (this.eventGestureType === 'sway') {
+          const sway = Math.sin(this.eventGesturePhase * Math.PI * 2) * 7.5;
+          const perpX = -Math.sin(this.heading);
+          const perpY = Math.cos(this.heading);
+          this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, perpX * sway, Math.min(1, dt * 10));
+          this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, perpY * sway, Math.min(1, dt * 10));
+          this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.25 * s, Math.min(1, dt * 10));
+        } else if (this.eventGestureType === 'bow') {
+          const fwd = Math.sin(this.eventGesturePhase * Math.PI) * 7.5;
+          this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, Math.cos(this.heading) * fwd, Math.min(1, dt * 10));
+          this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, Math.sin(this.heading) * fwd, Math.min(1, dt * 10));
+          this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.35 * s, Math.min(1, dt * 10));
+        } else {
+          this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, 0, Math.min(1, dt * 8));
+          this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, 0, Math.min(1, dt * 8));
+          this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.9 * s, Math.min(1, dt * 12));
+        }
+        this.eventFrontWavePhase = this.eventGesturePhase * Math.PI * 4;
+      } else {
+        this.clearSpiderEventAnim(dt);
+      }
+      return true;
+    }
+
+    if (spiderEvent.type === 'shared_thread') {
+      this.time += dt * 1.25;
+      if (spiderEvent.phase === 'approach') {
+        this.clearSpiderEventAnim(dt);
+        this.moveToward(spiderEvent.gentlePos.x, spiderEvent.gentlePos.y, 76, dt, boundsWidth, boundsHeight, 6.8, false, acidSpider);
+        return true;
+      }
+      if (spiderEvent.phase === 'greet') {
+        facePartner();
+        this.eventGestureType = 'wave_both';
+        this.eventFrontWavePhase += dt * 7.5;
+        this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.8, Math.min(1, dt * 8));
+        this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, 0, Math.min(1, dt * 8));
+        this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, 0, Math.min(1, dt * 8));
+        return true;
+      }
+      if (spiderEvent.phase === 'weaving') {
+        this.clearSpiderEventAnim(dt);
+        this.moveToward(spiderEvent.gentleAnchor.x, spiderEvent.gentleAnchor.y, 58, dt, boundsWidth, boundsHeight, 6.5, false, acidSpider);
+        return true;
+      }
+      if (spiderEvent.phase === 'hold') {
+        const targetPt = spiderEvent.gentleThreadTarget || spiderEvent.gentleAnchor;
+        const dist = this.moveToward(targetPt.x, targetPt.y, 38, dt, boundsWidth, boundsHeight, 6.0, false, acidSpider);
+        if (dist <= 6) {
+          facePartner();
+        }
+        const isSpeaking = spiderEvent.speaker === 'gentle' && spiderEvent.activeGesture;
+        if (isSpeaking) {
+          this.eventGestureType = spiderEvent.activeGesture;
+          this.eventGesturePhase = clamp(spiderEvent.gestureProgress ?? 0, 0, 1);
+          const s = Math.sin(this.eventGesturePhase * Math.PI);
+          this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.8 * s, Math.min(1, dt * 10));
+          this.eventFrontWavePhase = this.eventGesturePhase * Math.PI * 4;
+        } else {
+          this.clearSpiderEventAnim(dt);
+        }
+        return true;
+      }
+    }
+
+    if (spiderEvent.type === 'dance') {
+      this.time += dt * 1.35;
+      if (spiderEvent.phase === 'approach') {
+        this.clearSpiderEventAnim(dt);
+        this.moveToward(spiderEvent.gentlePos.x, spiderEvent.gentlePos.y, 74, dt, boundsWidth, boundsHeight, 7.0, false, null);
+        return true;
+      }
+      if (spiderEvent.phase === 'inspect') {
+        facePartner();
+        const inspectSway = Math.sin(spiderEvent.elapsed * 2.4) * 3.5;
+        const perpX = -Math.sin(this.heading);
+        const perpY = Math.cos(this.heading);
+        this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, perpX * inspectSway, Math.min(1, dt * 6));
+        this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, perpY * inspectSway, Math.min(1, dt * 6));
+        this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.2, Math.min(1, dt * 6));
+        this.eventGestureType = 'wave_both';
+        this.eventFrontWavePhase += dt * 4.0;
+        return true;
+      }
+      if (spiderEvent.phase === 'async_dance' || spiderEvent.phase === 'sync_dance') {
+        facePartner();
+        const isSync = spiderEvent.phase === 'sync_dance';
+        const syncBlend = isSync ? clamp(spiderEvent.syncBlend ?? 1, 0, 1) : 0;
+        const asyncPhase = spiderEvent.elapsed * 3.35 + 1.35;
+        const syncPhase = spiderEvent.syncPhase ?? (spiderEvent.elapsed * 3.8);
+        const rollPhase = lerp(asyncPhase, syncPhase, syncBlend);
+
+        // Перекат тельца (смещение центра тяжести при стоящих на месте лапках)
+        const lateralRoll = Math.sin(rollPhase) * (isSync ? 9.5 : 7.5);
+        const forwardBob = Math.cos(rollPhase * 2) * (isSync ? 3.2 : 2.2);
+        const perpX = -Math.sin(this.heading);
+        const perpY = Math.cos(this.heading);
+        const targetOffX = perpX * lateralRoll + Math.cos(this.heading) * forwardBob;
+        const targetOffY = perpY * lateralRoll + Math.sin(this.heading) * forwardBob;
+
+        this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, targetOffX, Math.min(1, dt * 10));
+        this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, targetOffY, Math.min(1, dt * 10));
+        this.eventGestureType = 'dance_wave';
+        this.eventFrontWavePhase = lerp(asyncPhase * 1.45, syncPhase * 1.5, syncBlend);
+        this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, isSync ? 1.0 : 0.78, Math.min(1, dt * 8));
+        return true;
+      }
+    }
+
+    this.clearSpiderEventAnim(dt);
+    return false;
+  }
+
   findMothInCustomWeb(moths) {
     if (!Array.isArray(moths) || !this.customWeb || !this.customWeb.active || this.customWeb.progress <= 0.25) {
       return null;
@@ -457,9 +641,8 @@ class Spider {
     }
 
     const t = this.temperament;
-    const hunterActive = Boolean(context.acidSpider && context.acidSpider.state !== 'exiting' && !context.acidSpider.exitComplete);
+    const hunterActive = Boolean(context.acidSpider && !context.acidSpider.exitComplete && context.acidSpider.state !== 'exiting');
 
-    // Во время постройки паутины Домовик не сбивается с работы, а лишь изредка бросает взгляд на моль
     if (this.state === 'weave') {
       if (this.mothCheckCooldown <= 0 && Math.random() < dt * (0.25 + t.curiosity * 0.35)) {
         const ang = Math.atan2(trappedMoth.y - this.y, trappedMoth.x - this.x);
@@ -476,7 +659,7 @@ class Spider {
         this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 4.2));
       }
       if (this.mothObserveTimer <= 0) {
-        const helpReleaseChance = clamp(0.28 + t.curiosity * 0.25 + (hunterActive ? 0 : 0.22) - t.patience * 0.15, 0.1, 0.75);
+        const helpReleaseChance = clamp(0.32 + t.curiosity * 0.25 + (hunterActive ? 0 : 0.22) - t.patience * 0.14, 0.12, 0.78);
         if (this.observedCustomMoth && this.observedCustomMoth.tangledInWeb === this.customWeb && Math.random() < helpReleaseChance) {
           if (typeof this.observedCustomMoth.clearEntanglement === 'function') {
             this.observedCustomMoth.clearEntanglement();
@@ -491,16 +674,16 @@ class Spider {
           }
         }
         this.observedCustomMoth = null;
-        this.mothCheckCooldown = 4.2;
+        this.mothCheckCooldown = 4.0;
       }
       return true;
     }
 
     if (this.mothCheckCooldown <= 0) {
-      const noticeChance = (hunterActive ? 0.14 : 0.36) + t.curiosity * 0.28 + t.activity * 0.14;
+      const noticeChance = (hunterActive ? 0.16 : 0.38) + t.curiosity * 0.28 + t.activity * 0.14;
       if (Math.random() < dt * noticeChance) {
         this.observedCustomMoth = trappedMoth;
-        const speed = 56 + t.activity * 24;
+        const speed = 58 + t.activity * 24;
         const dist = this.moveToward(
           trappedMoth.x,
           trappedMoth.y,
@@ -694,7 +877,6 @@ class Spider {
       return true;
     }
 
-    // Фаза сметания «щёткой»
     this.brushSweepTimer = Math.max(0, this.brushSweepTimer - dt);
     const sweepOsc = Math.sin(this.time * 15);
     const desired = Math.atan2(this.brushTarget.y - this.y, this.brushTarget.x - this.x) + sweepOsc * 0.32;
@@ -741,6 +923,57 @@ class Spider {
 
   getRhythmFactor() {
     return Math.sin(this.preferences.activityRhythm.phase);
+  }rememberCursorDanger(px, py, boundsWidth, boundsHeight) {
+    if (typeof px !== 'number' || typeof py !== 'number' || px < -5000 || py < -5000) return;
+    const safeH = heightSafe(boundsHeight, this.margin);
+    const maxW = Math.max(this.margin + 10, boundsWidth - this.margin);
+    const dx = clamp(px, this.margin, maxW);
+    const dy = clamp(py, this.margin, safeH);
+
+    const mem = this.preferences.cursorMemory;
+    for (const item of mem) {
+      if (Math.hypot(dx - item.x, dy - item.y) < 110) {
+        item.x = lerp(item.x, dx, 0.35);
+        item.y = lerp(item.y, dy, 0.35);
+        item.weight = clamp(item.weight + 0.4, 0.5, 2.0);
+        item.age = 0;
+        return;
+      }
+    }
+
+    if (mem.length >= this.preferences.maxCursorMemory) {
+      let oldestIdx = 0;
+      for (let i = 1; i < mem.length; i += 1) {
+        if (mem[i].age > mem[oldestIdx].age) {
+          oldestIdx = i;
+        }
+      }
+      mem.splice(oldestIdx, 1);
+    }
+
+    mem.push({ x: dx, y: dy, weight: 1.0, age: 0 });
+  }
+
+  updateCursorMemory(dt) {
+    const mem = this.preferences.cursorMemory;
+    for (let i = mem.length - 1; i >= 0; i -= 1) {
+      mem[i].age += dt;
+      if (mem[i].age >= CURSOR_MEMORY_MAX_AGE_SEC) {
+        mem.splice(i, 1);
+      }
+    }
+  }
+
+  isNearCursorMemory(x, y, baseRadius = 145) {
+    const mem = this.preferences.cursorMemory;
+    for (const item of mem) {
+      const fade = clamp(1 - item.age / CURSOR_MEMORY_MAX_AGE_SEC, 0.25, 1);
+      const r = baseRadius * (0.75 + 0.25 * item.weight) * fade;
+      if (Math.hypot(x - item.x, y - item.y) < r) {
+        return true;
+      }
+    }
+    return false;
   }
 
   isInsideAnyWeb(context = {}) {
@@ -753,14 +986,14 @@ class Spider {
     }
 
     if (this.customWeb && this.customWeb.active && this.customWeb.progress > 0.1) {
-      const customR = this.getCustomWebRadius() + 20;
+      const customR = this.getCustomWebRadius() + 14;
       if (Math.hypot(this.x - this.customWeb.centerX, this.y - this.customWeb.centerY) <= customR) {
         return true;
       }
     }
 
     const hunter = context.acidSpider || null;
-    if (hunter && Array.isArray(hunter.webs)) {
+    if (hunter && !hunter.exitComplete && Array.isArray(hunter.webs)) {
       for (const w of hunter.webs) {
         if (!w || w.progress <= 0.1) continue;
         if (Math.hypot(this.x - w.centerX, this.y - w.centerY) <= (w.radius ?? 98) + 10) {
@@ -825,7 +1058,7 @@ class Spider {
     const fireflies = context.fireflies;
     if (!Array.isArray(fireflies) || fireflies.length === 0) {
       this.clearFireflyTaskState();
-      return;
+      return false;
     }
 
     if (this.consumeAnimTimer > 0) {
@@ -842,7 +1075,7 @@ class Spider {
         this.tangledTargetFirefly = null;
         this.consumeSpotRecorded = false;
       }
-      return;
+      return true;
     }
 
     if (this.releaseAnimTimer > 0) {
@@ -853,20 +1086,20 @@ class Spider {
         }
         this.tangledTargetFirefly = null;
       }
-      return;
+      return true;
     }
 
-    if (this.state === 'scared' || this.state === 'exiting' || this.state === 'brush_cleanup') {
+    if (this.isEnteringFromEdge || this.state === 'scared' || this.state === 'exiting' || this.state === 'brush_cleanup') {
       this.clearFireflyTaskState();
-      return;
+      return false;
     }
 
     const tangled = this.findTangledFirefly(fireflies);
     if (tangled) {
       this.tangledTargetFirefly = tangled;
       const chaseSpeed = this.predatorMode
-        ? (112 + t.activity * 42)
-        : (82 + t.activity * 28);
+        ? (114 + t.activity * 42)
+        : (84 + t.activity * 28);
       const dist = this.moveToward(
         tangled.x,
         tangled.y,
@@ -889,7 +1122,7 @@ class Spider {
           this.releaseAnimTimer = 0.55;
         }
       }
-      return;
+      return true;
     }
 
     this.tangledTargetFirefly = null;
@@ -902,6 +1135,8 @@ class Spider {
         this.curiousCooldown = 3.5;
       }
     }
+
+    return false;
   }
 
   recordActionOutcome(actionKey, success, boundsWidth, boundsHeight) {
@@ -1026,19 +1261,28 @@ class Spider {
     const maxW = Math.max(this.webMargin + 10, boundsWidth - this.webMargin);
 
     const fav = this.preferences.favoriteSpots.length > 0 && Math.random() < 0.35 ? this.pickFavoriteSpot() : null;
-    if (fav && Math.hypot(fav.x - this.homeX, fav.y - this.homeY) > 175 && !this.isTooCloseToWovenSpots(fav.x, fav.y, 125)) {
+    if (
+      fav &&
+      Math.hypot(fav.x - this.homeX, fav.y - this.homeY) > 175 &&
+      !this.isTooCloseToWovenSpots(fav.x, fav.y, 125) &&
+      !this.isNearCursorMemory(fav.x, fav.y, 145)
+    ) {
       return {
         x: clamp(fav.x + randomBetween(-28, 28), this.webMargin, maxW),
         y: clamp(fav.y + randomBetween(-28, 28), this.webMargin, safeH)
       };
     }
 
-    for (let attempt = 0; attempt < 12; attempt += 1) {
+    for (let attempt = 0; attempt < 18; attempt += 1) {
       const candidateX = randomBetween(this.webMargin + 40, maxW);
       const candidateY = randomBetween(this.webMargin + 20, safeH);
       const distFromHome = Math.hypot(candidateX - this.homeX, candidateY - this.homeY);
       const minHomeDist = 210 + t.curiosity * 90;
-      if (distFromHome >= minHomeDist && !this.isTooCloseToWovenSpots(candidateX, candidateY, 150)) {
+      if (
+        distFromHome >= minHomeDist &&
+        !this.isTooCloseToWovenSpots(candidateX, candidateY, 150) &&
+        !this.isNearCursorMemory(candidateX, candidateY, 145)
+      ) {
         return { x: candidateX, y: candidateY };
       }
     }
@@ -1066,6 +1310,8 @@ class Spider {
   }
 
   clearWebs(moths = null, fireflies = null, boundsWidth = 1280, boundsHeight = 720) {
+    const w = Math.max(200, boundsWidth || 1280);
+    const h = Math.max(200, boundsHeight || 720);
     const oldRef = this.customWeb;
     this.releaseTangledCreaturesFromWeb(moths, fireflies, oldRef);
     this.clearCustomWebState();
@@ -1079,16 +1325,18 @@ class Spider {
     this.mothObserveTimer = 0;
     this.observedCustomMoth = null;
     this.clearFireflyTaskState();
+    this.clearSpiderEventAnim(0);
 
     if (this.state === 'weave' || this.state === 'explore') {
       this.state = 'home';
       this.previousState = 'home';
       this.autonomyMode = 'rest';
       this.activeActionKey = 'rest';
-      this.stateTimer = 0.85;
+      this.stateTimer = Math.max(0.85, this.stateTimer);
     } else if (this.state !== 'scared' && this.state !== 'exiting' && this.state !== 'brush_cleanup') {
       this.stateTimer = Math.max(this.stateTimer, 0.75);
     }
+    this.resize(w, h);
   }
 
   resize(width, height) {
@@ -1116,6 +1364,9 @@ class Spider {
     for (const spot of this.preferences.favoriteSpots) {
       spot.x = clamp(spot.x, this.margin, maxW);
       spot.y = clamp(spot.y, this.margin, safeH);
+    }for (const memItem of this.preferences.cursorMemory) {
+      memItem.x = clamp(memItem.x, this.margin, maxW);
+      memItem.y = clamp(memItem.y, this.margin, safeH);
     }
 
     for (const wSpot of this.wovenSpots) {
@@ -1289,6 +1540,7 @@ class Spider {
     this.mothObserveTimer = 0;
     this.observedCustomMoth = null;
     this.clearFireflyTaskState();
+    this.clearSpiderEventAnim(0);
     this.lastThreatX = hasCursor ? cursorX : null;
     this.lastThreatY = hasCursor ? cursorY : null;
 
@@ -1356,13 +1608,13 @@ class Spider {
     const homeFatigue = this.homeStreak >= 2 ? 0.32 : inHomeZone ? 0.68 : 1.0;
     const repeatCut = (key) => (this.lastActionKey === key ? 0.42 : 1.0);
 
-    const wRest = (0.48 + t.patience * 0.72 + (1 - t.activity) * 0.48 - rhythm * 0.18) * hw.rest * homeFatigue * repeatCut('rest');
+    const wRest = (0.42 + t.patience * 0.65 + (1 - t.activity) * 0.42 - rhythm * 0.18) * hw.rest * homeFatigue * repeatCut('rest');
     const wInspect = (0.42 + t.caution * 0.55 + t.patience * 0.42) * hw.inspect_home_web * homeFatigue * repeatCut('inspect_home_web');
-    const wProwl = (0.62 + t.activity * 0.65 + t.caution * 0.45 + rhythm * 0.16) * hw.prowl_home * repeatCut('prowl_home');
-    const wRoam = (0.85 + t.curiosity * 1.25 + p.travelAffinity * 1.05 + rhythm * 0.32 - t.caution * 0.25 + (inHomeZone ? 0.45 : 0)) * hw.roam_explore;
-    const wWeave = (0.42 + t.patience * 0.52 + (inHomeZone ? 0.22 : 0.32)) * hw.weave * repeatCut('weave');
+    const wProwl = (0.68 + t.activity * 0.68 + t.caution * 0.45 + rhythm * 0.16) * hw.prowl_home * repeatCut('prowl_home');
+    const wRoam = (0.95 + t.curiosity * 1.28 + p.travelAffinity * 1.08 + rhythm * 0.32 - t.caution * 0.22 + (inHomeZone ? 0.48 : 0)) * hw.roam_explore;
+    const wWeave = (0.44 + t.patience * 0.52 + (inHomeZone ? 0.24 : 0.34)) * hw.weave * repeatCut('weave');
     const wReturn = distHome > 165 ? (0.58 + t.caution * 0.9 - rhythm * 0.15) * repeatCut('return_home') : 0.08;
-    const wLongIdle = (0.12 + t.patience * 0.36 + (1 - t.activity) * 0.3 - rhythm * 0.12) * hw.long_idle * homeFatigue * repeatCut('long_idle');
+    const wLongIdle = (0.10 + t.patience * 0.32 + (1 - t.activity) * 0.26 - rhythm * 0.12) * hw.long_idle * homeFatigue * repeatCut('long_idle');
 
     const total = wRest + wInspect + wProwl + wRoam + wWeave + wReturn + wLongIdle;
     let roll = Math.random() * total;
@@ -1401,7 +1653,8 @@ class Spider {
     roll -= wRoam;
 
     if (roll < wWeave) {
-      if (distHome < 175 && Math.random() > t.caution * 0.22) {
+      const mustRelocate = distHome < 175 || this.isNearCursorMemory(this.x, this.y, 130);
+      if (mustRelocate && Math.random() > t.caution * 0.22) {
         const dest = this.pickWeaveDestination(boundsWidth, boundsHeight);
         this.enterState('explore', boundsWidth, boundsHeight, {
           mode: 'roam_explore',
@@ -1880,7 +2133,7 @@ class Spider {
         this.inspectIndex = 0;
         this.stateTimer = 2.6 + t.patience * 2.2;
       } else if (mode === 'long_idle') {
-        this.stateTimer = restBase * 1.85 + t.patience * 2.8;
+        this.stateTimer = restBase * 1.65 + t.patience * 2.2;
       } else {
         this.stateTimer = restBase;
       }
@@ -1945,7 +2198,7 @@ class Spider {
       if (this.activeActionKey) {
         this.recordActionOutcome(this.activeActionKey, false, boundsWidth, boundsHeight);
         this.activeActionKey = null;
-      }
+      }this.rememberCursorDanger(meta.threatX ?? -9999, meta.threatY ?? -9999, boundsWidth, boundsHeight);
       this.autonomyMode = null;
       this.homeStreak = 0;
       this.chooseFrightSubstate(meta.threatX ?? -9999, meta.threatY ?? -9999, boundsWidth, boundsHeight, meta, context);
@@ -1960,7 +2213,7 @@ class Spider {
 
     let aimX = destX;
     let aimY = destY;
-    if (acidSpider && this.state !== 'scared' && this.state !== 'exiting' && this.state !== 'brush_cleanup' && typeof acidSpider.x === 'number' && typeof acidSpider.y === 'number') {
+    if (acidSpider && !acidSpider.exitComplete && this.state !== 'scared' && this.state !== 'exiting' && this.state !== 'brush_cleanup' && typeof acidSpider.x === 'number' && typeof acidSpider.y === 'number') {
       const toDestX = destX - this.x;
       const toDestY = destY - this.y;
       const distDest = Math.hypot(toDestX, toDestY);
@@ -2011,8 +2264,8 @@ class Spider {
     const t = this.temperament;
     const rhythm = this.getRhythmFactor();
     const isCalmIdle = this.state === 'home' && !this.isEnteringFromEdge && (this.autonomyMode === 'long_idle' || this.autonomyMode === 'rest');
-    const activityBoost = (isCalmIdle ? 0.62 : 0.84) + t.activity * 0.35 + rhythm * 0.08;
-    const speedFactor = clamp((0.65 + speedMag / 150) * activityBoost, 0.45, 1.55) * (isBrushSweeping ? 1.75 : 1.0);
+    const activityBoost = (isCalmIdle ? 0.68 : 0.88) + t.activity * 0.35 + rhythm * 0.08;
+    const speedFactor = clamp((0.68 + speedMag / 145) * activityBoost, 0.5, 1.55) * (isBrushSweeping ? 1.75 : 1.0);
     let airborneCount = this.legs.filter((l) => l.stepping).length;
 
     const releasingFrontLegs = this.releaseAnimTimer > 0;
@@ -2062,10 +2315,10 @@ class Spider {
         airborneCount += 1;
       }
 
-      const driftAmp = isCalmIdle ? 0.9 : speedMag > 2.5 ? 6.0 : 2.2;
+      const driftAmp = isCalmIdle ? 1.1 : speedMag > 2.5 ? 6.0 : 2.4;
       const individualDrift =
         Math.sin(this.time * cfg.freq + cfg.phase) * driftAmp +
-        Math.cos(this.time * (cfg.freq * 0.65) + cfg.phase * 1.5) * (isCalmIdle ? 0.5 : 2.0);
+        Math.cos(this.time * (cfg.freq * 0.65) + cfg.phase * 1.5) * (isCalmIdle ? 0.6 : 2.0);
 
       const stridePush = speedMag > 2.5 ? (cfg.forwardPull >= 0 ? 15.0 : -7.5) : 0;
       const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush, individualDrift);
@@ -2074,8 +2327,8 @@ class Spider {
         const frontRate = releasingFrontLegs && i < 2
           ? 2.4
           : consumingFrontLegs && i < 2
-            ? 0.95
-            : speedFactor;
+          ? 0.95
+          : speedFactor;
         leg.stepProgress = Math.min(1, leg.stepProgress + dt * cfg.stepRate * frontRate);
         const p = leg.stepProgress;
         const smooth = p * p * (3 - 2 * p);
@@ -2089,14 +2342,14 @@ class Spider {
           isBrushSweeping && i < 4
             ? 8.5
             : releasingFrontLegs && i < 2
-              ? 9.5
-              : consumingFrontLegs && i < 2
-                ? 3.2
-                : this.state === 'scared'
-                  ? 7.2
-                  : isCalmIdle
-                    ? 2.2
-                    : 4.5
+            ? 9.5
+            : consumingFrontLegs && i < 2
+            ? 3.2
+            : this.state === 'scared'
+            ? 7.2
+            : isCalmIdle
+            ? 2.4
+            : 4.5
         );
 
         if (leg.stepProgress >= 1) {
@@ -2109,9 +2362,9 @@ class Spider {
         }
       } else {
         const drift = Math.hypot(ideal.x - leg.footX, ideal.y - leg.footY);
-        const turnAdjustment = this.turnRateActual > 1.2 ? -2.2 : 0;
-        const cautionThresholdBonus = t.caution * 2.4 + (isCalmIdle ? 6.5 : 0);
-        const threshold = Math.max(23.5, cfg.stepThreshold + turnAdjustment + cautionThresholdBonus);
+        const turnAdjustment = this.turnRateActual > 1.2 ? -2.4 : 0;
+        const cautionThresholdBonus = t.caution * 2.0 + (isCalmIdle ? 5.5 : 0);
+        const threshold = Math.max(22.0, cfg.stepThreshold + turnAdjustment + cautionThresholdBonus);
 
         if (drift > threshold && airborneCount < 4) {
           leg.stepping = true;
@@ -2374,10 +2627,10 @@ class Spider {
   update(dt, cursorX, cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
 
-    const w = Math.max(200, boundsWidth || 1280);
-    const h = Math.max(200, boundsHeight || 720);
+    const w = Math.max(200, boundsWidth || context.boundsWidth || 1280);
+    const h = Math.max(200, boundsHeight || context.boundsHeight || 720);
 
-    this.updateCornerWebLifecycle(dt);
+    this.updateCornerWebLifecycle(dt);this.updateCursorMemory(dt);
 
     if (this.state === 'brush_cleanup') {
       this.brushContext = context;
@@ -2415,6 +2668,8 @@ class Spider {
 
     const t = this.temperament;
     const acidSpider = context.acidSpider || null;
+    const spiderEvent = context.spiderEvent || null;
+    const isMirrorDance = Boolean(spiderEvent && spiderEvent.type === 'dance' && spiderEvent.phase !== 'idle' && !this.predatorMode);
     const oldX = this.x;
     const oldY = this.y;
 
@@ -2462,7 +2717,8 @@ class Spider {
       distToCursor <= this.scareEnterRadius * 1.3 &&
       this.cursorSpeed > 310 * (1.2 - t.fearfulness * 0.5);
 
-    if (!this.isEnteringFromEdge && this.state !== 'scared' && (distToCursor <= this.scareEnterRadius || fastCursorThreat || approachingThreat)) {
+    // Во время «Зеркального танца» курсор не пугает Домовика
+    if (!isMirrorDance && !this.isEnteringFromEdge && this.state !== 'scared' && (distToCursor <= this.scareEnterRadius || fastCursorThreat || approachingThreat)) {
       this.enterState(
         'scared',
         w,
@@ -2476,6 +2732,15 @@ class Spider {
       );
     }
 
+    if (this.state !== 'scared' && this.updateSpiderEventBehavior(dt, w, h, spiderEvent, acidSpider)) {
+      const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+      this.updateLegPhysics(dt, speedMag, false);
+      this.updateColorTransition(dt, w, h);
+      return;
+    }
+
+    this.clearSpiderEventAnim(dt);
+
     if (!this.isEnteringFromEdge && this.state === 'home' && this.autonomyMode !== 'long_idle' && this.curiousCooldown <= 0 && t.curiosity >= 0.42) {
       if (hasCursor && distToCursor > this.scareEnterRadius * 1.15 && distToCursor < 190 + t.curiosity * 90 && this.cursorSpeed < 160) {
         const ang = Math.atan2(cursorY - this.y, cursorX - this.x);
@@ -2483,18 +2748,9 @@ class Spider {
       }
     }
 
-    const handledByFireflyTask =
-      !this.isEnteringFromEdge &&
-      this.state !== 'scared' &&
-      (this.releaseAnimTimer > 0 || this.consumeAnimTimer > 0 || Boolean(this.findTangledFirefly(context.fireflies)));
+    const handledByFireflyTask = this.updateFireflyCommunication(dt, w, h, context);
 
-    if (handledByFireflyTask) {
-      this.updateFireflyCommunication(dt, w, h, context);
-    } else {
-      if (!this.isEnteringFromEdge) {
-        this.updateFireflyCommunication(dt, w, h, context);
-      }
-
+    if (!handledByFireflyTask) {
       const handledByMothAttention = this.updateCustomWebMothAttention(dt, w, h, context);
 
       const activitySpeedFactor = (0.82 + t.activity * 0.34 + rhythm * 0.08) * (1 - this.calmReturnBlend * 0.25);
@@ -2502,8 +2758,8 @@ class Spider {
         this.state === 'scared'
           ? 2.2 + t.fearfulness * 0.4
           : this.isEnteringFromEdge || this.state === 'explore' || this.state === 'return_home' || handledByMothAttention
-            ? 1.25 * activitySpeedFactor
-            : 1.0 * activitySpeedFactor;
+          ? 1.25 * activitySpeedFactor
+          : 1.0 * activitySpeedFactor;
 
       this.time += dt * speedMultiplier;
       this.turnRateActual = 0;
@@ -2545,9 +2801,7 @@ class Spider {
           }
         }
       }
-    }
-
-    if (handledByFireflyTask) {
+    } else {
       const taskRate = this.consumeAnimTimer > 0 ? 0.65 : 1.1;
       this.time += dt * (taskRate + t.activity * 0.25);
     }
@@ -2748,6 +3002,10 @@ class Spider {
     const eyeColor = hslToString(cs.eyeH, cs.eyeS, cs.eyeL);
     const pupilColor = hslToString(cs.bodyH, cs.bodyS, Math.max(5, cs.bodyL - 4));
 
+    const bodyX = this.x + this.eventBodyOffsetX;
+    const bodyY = this.y + this.eventBodyOffsetY;
+    const waveAmt = this.eventFrontWaveAmount || 0;
+
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -2755,9 +3013,34 @@ class Spider {
     for (let i = 0; i < this.legConfigs.length; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
-      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
-      const liftedFootX = leg.footX;
-      const liftedFootY = leg.footY - leg.liftHeight;
+      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading);
+      let liftedFootX = leg.footX;
+      let liftedFootY = leg.footY - leg.liftHeight;
+
+      // Волнообразные жесты и танец передними лапками (i = 0 левая, i = 1 правая)
+      if (waveAmt > 0.02 && i < 2) {
+        const gType = this.eventGestureType;
+        const allowLeg =
+          gType === 'wave_left' ? i === 0 :
+          gType === 'wave_right' ? i === 1 :
+          true;
+        if (allowLeg) {
+          const legPhase = this.eventFrontWavePhase + (gType === 'dance_wave' ? i * Math.PI * 0.85 : i * 0.7);
+          const waveX = Math.sin(legPhase) * 11 * waveAmt * cfg.side;
+          const waveY = Math.cos(legPhase) * 9 * waveAmt;
+          const lift = (0.5 + 0.5 * Math.sin(legPhase)) * 16 * waveAmt;
+          const targetPt = this.localToWorld(
+            cfg.hipX + cfg.side * (cfg.spreadOut * 0.72) + waveX,
+            cfg.hipY + cfg.forwardPull * 1.12 + waveY,
+            bodyX,
+            bodyY,
+            this.heading
+          );
+          liftedFootX = lerp(liftedFootX, targetPt.x, waveAmt);
+          liftedFootY = lerp(liftedFootY, targetPt.y - lift, waveAmt);
+        }
+      }
+
       const bendSign = cfg.side === 1 ? -1 : 1;
       const joint = this.solveJoint(hipWorld.x, hipWorld.y, liftedFootX, liftedFootY, cfg.seg1, cfg.seg2, bendSign);
 
@@ -2789,7 +3072,7 @@ class Spider {
     ctx.restore();
 
     ctx.save();
-    ctx.translate(this.x, this.y);
+    ctx.translate(bodyX, bodyY);
     ctx.rotate(this.heading - Math.PI * 0.5);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';

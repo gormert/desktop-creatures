@@ -10,6 +10,58 @@ const MIN_FIREFLIES = 1;
 const MAX_FIREFLIES = 10;
 const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
 
+const TARGET_FPS = 40;
+const FRAME_INTERVAL_MS = 1000 / TARGET_FPS;
+
+const WATCHER_CONFIG = {
+  checkIntervalSec: 4.0,
+  triggerChance: 0.16,
+  cooldownMin: 900,  // 15 минут
+  cooldownMax: 1200, // 20 минут
+  pendingMin: 8,
+  pendingMax: 18,
+  gatherTimeout: 11.0,
+  chewDuration: 4.8,
+  pauseBeforeEyesMin: 1.5,
+  pauseBeforeEyesMax: 3.0,
+  watchDurationMin: 26,
+  watchDurationMax: 44,
+  scareRadius: 138,
+  scareReturnMin: 2.0,
+  scareReturnMax: 4.5
+};
+
+const CONSTELLATION_CONFIG = {
+  checkIntervalSec: 4.0,
+  triggerChance: 0.16,
+  cooldownMin: 900,  // 15 минут
+  cooldownMax: 1200, // 20 минут
+  pendingMin: 6,
+  pendingMax: 14,
+  gatherTimeout: 9.5,
+  orbitDurationMin: 15,
+  orbitDurationMax: 22,
+  climaxDuration: 1.75,
+  disperseDuration: 0.85,
+  swapIntervalMin: 2.5,
+  swapIntervalMax: 4.4
+};
+
+const SPIDER_EVENT_CONFIG = {
+  checkIntervalSec: 5.0,
+  dialogueChance: 0.14,
+  dialogueCooldownMin: 420,  // 7 минут
+  dialogueCooldownMax: 600,  // 10 минут
+  threadChance: 0.08,
+  threadCooldownMin: 1200,   // 20 минут
+  threadCooldownMax: 1800,   // 30 минут
+  danceChance: 0.06,
+  danceCooldownMin: 1200,    // 20 минут
+  danceCooldownMax: 1800     // 30 минут
+};
+
+const DIALOGUE_GESTURES = ['wave_left', 'wave_right', 'wave_both', 'sway', 'bow'];
+
 const canvas = document.getElementById('scene');
 const ctx = canvas.getContext('2d');
 
@@ -37,11 +89,48 @@ const btnMothMinus = document.getElementById('btn-moth-minus');
 const btnMothPlus = document.getElementById('btn-moth-plus');
 const mothCountLabel = document.getElementById('moth-count-label');
 
+function clampVal(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function randBetween(min, max) {
+  return min + Math.random() * (max - min);
+}
+
 function getViewportSize() {
   return {
     width: Math.max(200, window.innerWidth || 1280),
     height: Math.max(200, window.innerHeight || 720)
   };
+}
+
+// Кэш предрендеренных спрайтов свечения для созвездия (макс. 24 шт. по 64x64)
+const constellationSpriteCache = new Map();
+
+function getConstellationGlowSprite(hue) {
+  const bucket = ((Math.round(hue / 15) * 15) % 360 + 360) % 360;
+  let sprite = constellationSpriteCache.get(bucket);
+  if (sprite) return sprite;
+
+  const size = 64;
+  const half = size * 0.5;
+  sprite = document.createElement('canvas');
+  sprite.width = size;
+  sprite.height = size;
+  const sctx = sprite.getContext('2d');
+
+  const grad = sctx.createRadialGradient(half, half, 1, half, half, half);
+  grad.addColorStop(0, `hsla(${bucket}, 98%, 76%, 1)`);
+  grad.addColorStop(0.45, `hsla(${bucket}, 92%, 62%, 0.45)`);
+  grad.addColorStop(1, `hsla(${bucket}, 88%, 52%, 0)`);
+
+  sctx.fillStyle = grad;
+  sctx.beginPath();
+  sctx.arc(half, half, half, 0, Math.PI * 2);
+  sctx.fill();
+
+  constellationSpriteCache.set(bucket, sprite);
+  return sprite;
 }
 
 const initialViewport = getViewportSize();
@@ -62,6 +151,8 @@ let currentDpr = 1;
 
 let desiredFireflyCount = 8;
 let desiredMothCount = 1;
+let prevActiveFireflyCount = 0;
+let prevActiveMothCount = 0;
 let activeCreatures = [];
 const damageMarks = [];
 
@@ -75,12 +166,99 @@ let isInteractiveZone = false;
 let cursorX = -9999;
 let cursorY = -9999;
 
+let cachedPanelRects = [];
+let rafId = null;
+let lastTimestamp = performance.now();
+let lastRenderTimestamp = 0;
+
 let nextEcosystemEventId = 1;
 let lastEcosystemEventEmitMs = 0;
 let activeEcosystemEvent = null;
 let activeEcosystemEventExpiresMs = 0;
-const seenTangledMothRefs = new WeakSet();
+let seenTangledMothRefs = new WeakSet();
 let lastKnownCocoonCount = 0;
+
+// Состояние пасхалки «Наблюдатель»
+const watcherEvent = {
+  phase: 'idle',
+  x: 0,
+  y: 0,
+  timer: 0,
+  checkTimer: WATCHER_CONFIG.checkIntervalSec,
+  cooldownTimer: 0,
+  watchRemaining: 0,
+  openProgress: 0,
+  eyeReveal: 0,
+  closeElapsed: 0,
+  healElapsed: 0,
+  scareReturnTimer: 0,
+  scarePulseId: 0,
+  holeMark: null,
+  eyes: []
+};
+
+// Состояние пасхалки «Живое созвездие»
+const constellationEvent = {
+  phase: 'idle',
+  x: 0,
+  y: 0,
+  baseRadiusX: 74,
+  baseRadiusY: 58,
+  ringAngle: 0,
+  rotDir: 1,
+  time: 0,
+  timer: 0,
+  checkTimer: CONSTELLATION_CONFIG.checkIntervalSec,
+  cooldownTimer: 0,
+  swapTimer: 3.0,
+  glowAlpha: 0,
+  flashProgress: 0,
+  cursorBoost: 0,
+  overrideHue: null,
+  climaxPulseId: 0,
+  dispersePulseId: 0,
+  participants: []
+};
+
+// Состояние совместных событий пауков («Диалог», «Общая нить», «Зеркальный танец»)
+const spiderEvent = {
+  type: null, // 'dialogue' | 'shared_thread' | 'dance'
+  phase: 'idle',
+  checkTimer: SPIDER_EVENT_CONFIG.checkIntervalSec,
+  dialogueCooldown: 0,
+  threadCooldown: 0,
+  danceCooldown: 0,
+  elapsed: 0,
+  timer: 0,
+  centerX: 0,
+  centerY: 0,
+  gentlePos: { x: 0, y: 0 },
+  acidPos: { x: 0, y: 0 },
+  gentleAnchor: { x: 0, y: 0 },
+  acidAnchor: { x: 0, y: 0 },
+  // Диалог
+  speaker: 'gentle',
+  activeGesture: null,
+  gestureProgress: 0,
+  gestureDuration: 1.15,
+  dialogueQueue: [],
+  dialoguePauseTimer: 0,
+  // Общая нить
+  threadProgress: 0,
+  threadAlpha: 0,
+  threadDangles: [],
+  gentleThreadT: 0.12,
+  acidThreadT: 0.88,
+  gentleThreadTarget: null,
+  acidThreadTarget: null,
+  threadMoveTimer: 0,
+  threadChatTimer: 0,
+  // Зеркальный танец
+  syncBlend: 0,
+  syncPhase: 0,
+  heartSpawnTimer: 0,
+  hearts: []
+};
 
 function isSpiderLeaving(spider, isChecked) {
   return Boolean(
@@ -99,6 +277,1296 @@ function isGentleSpiderLeaving() {
   return isSpiderLeaving(gentleSpider, chkGentleSpider.checked);
 }
 
+function isCreatureLeaving(creature) {
+  return Boolean(creature && creature.isExiting && !creature.exitComplete);
+}
+
+function areOnlyMothsActive() {
+  return Boolean(
+    chkMoth.checked &&
+    !chkGentleSpider.checked &&
+    !chkAcidSpider.checked &&
+    !chkFirefly.checked &&
+    !isGentleSpiderLeaving() &&
+    !isAcidSpiderLeaving()
+  );
+}
+
+function areOnlyFirefliesActive() {
+  return Boolean(
+    chkFirefly.checked &&
+    desiredFireflyCount >= 3 &&
+    !chkGentleSpider.checked &&
+    !chkAcidSpider.checked &&
+    !chkMoth.checked &&
+    !isGentleSpiderLeaving() &&
+    !isAcidSpiderLeaving()
+  );
+}
+
+function areOnlySpidersActive() {
+  const anySmallLeaving = activeCreatures.some(
+    (c) => c && (c.id === 'moth' || c.id === 'firefly') && isCreatureLeaving(c)
+  );
+  return Boolean(
+    chkGentleSpider.checked &&
+    chkAcidSpider.checked &&
+    !chkMoth.checked &&
+    !chkFirefly.checked &&
+    !anySmallLeaving &&
+    !gentleSpider.exitComplete &&
+    !acidSpider.exitComplete &&
+    !gentleSpider.isEnteringFromEdge &&
+    !acidSpider.isEnteringFromEdge &&
+    !gentleSpider.predatorMode &&
+    !acidSpider.isClicked
+  );
+}
+
+// --- Логика совместных событий пауков ---
+
+function resetSpiderEventToIdle(applyCooldown = false) {
+  const finishedType = spiderEvent.type;
+  spiderEvent.type = null;
+  spiderEvent.phase = 'idle';
+  spiderEvent.elapsed = 0;
+  spiderEvent.timer = 0;
+  spiderEvent.activeGesture = null;
+  spiderEvent.gestureProgress = 0;
+  spiderEvent.dialogueQueue = [];
+  spiderEvent.dialoguePauseTimer = 0;
+  spiderEvent.threadProgress = 0;
+  spiderEvent.threadAlpha = 0;
+  spiderEvent.threadDangles = [];
+  spiderEvent.gentleThreadTarget = null;
+  spiderEvent.acidThreadTarget = null;
+  spiderEvent.threadMoveTimer = 0;
+  spiderEvent.threadChatTimer = 0;
+  spiderEvent.syncBlend = 0;
+  spiderEvent.syncPhase = 0;
+  spiderEvent.checkTimer = SPIDER_EVENT_CONFIG.checkIntervalSec;
+
+  if (applyCooldown) {
+    if (finishedType === 'dialogue') {
+      spiderEvent.dialogueCooldown = randBetween(
+        SPIDER_EVENT_CONFIG.dialogueCooldownMin,
+        SPIDER_EVENT_CONFIG.dialogueCooldownMax
+      );
+    } else if (finishedType === 'shared_thread') {
+      spiderEvent.threadCooldown = randBetween(
+        SPIDER_EVENT_CONFIG.threadCooldownMin,
+        SPIDER_EVENT_CONFIG.threadCooldownMax
+      );
+    } else if (finishedType === 'dance') {
+      spiderEvent.danceCooldown = randBetween(
+        SPIDER_EVENT_CONFIG.danceCooldownMin,
+        SPIDER_EVENT_CONFIG.danceCooldownMax
+      );
+    }
+  }
+}
+
+function cancelSpiderEvent(immediate = false) {
+  if (spiderEvent.phase === 'idle') return;
+  if (immediate) {
+    spiderEvent.hearts.length = 0;
+  }
+  resetSpiderEventToIdle(false);
+}
+
+function startSpiderDialogue() {
+  const turns = 3 + Math.floor(Math.random() * 2); // 3-4 пары жестов
+  const queue = [];
+  let firstSpeaker = Math.random() < 0.5 ? 'gentle' : 'acid';
+
+  for (let i = 0; i < turns; i += 1) {
+    const gesture = DIALOGUE_GESTURES[Math.floor(Math.random() * DIALOGUE_GESTURES.length)];
+    const secondSpeaker = firstSpeaker === 'gentle' ? 'acid' : 'gentle';
+    queue.push({ speaker: firstSpeaker, gesture, duration: randBetween(1.0, 1.35) });
+    queue.push({ speaker: secondSpeaker, gesture, duration: randBetween(1.0, 1.35) });
+    if (Math.random() < 0.45) {
+      firstSpeaker = secondSpeaker;
+    }
+  }
+
+  spiderEvent.type = 'dialogue';
+  spiderEvent.phase = 'talking';
+  spiderEvent.elapsed = 0;
+  spiderEvent.dialogueQueue = queue;
+  spiderEvent.dialoguePauseTimer = 0.25;
+  spiderEvent.activeGesture = null;
+  spiderEvent.gestureProgress = 0;
+}
+
+function getSharedThreadPoint(t) {
+  const isWeaving = spiderEvent.phase === 'weaving';
+  const x1 = isWeaving ? gentleSpider.x : spiderEvent.gentleAnchor.x;
+  const y1 = isWeaving ? gentleSpider.y : spiderEvent.gentleAnchor.y;
+  const x2 = isWeaving ? acidSpider.x : spiderEvent.acidAnchor.x;
+  const y2 = isWeaving ? acidSpider.y : spiderEvent.acidAnchor.y;
+
+  const inv = 1 - t;
+  const baseSag = 16 + Math.sin(spiderEvent.elapsed * 1.4) * 2.5;
+  const weightSag = spiderEvent.phase === 'hold' ? 7.5 : 2.5;
+  const midX = (x1 + x2) * 0.5 + Math.sin(spiderEvent.elapsed * 0.9) * 2.0;
+  const midY = (y1 + y2) * 0.5 + baseSag + weightSag;
+
+  const px = inv * inv * x1 + 2 * inv * t * midX + t * t * x2;
+  const py = inv * inv * y1 + 2 * inv * t * midY + t * t * y2;
+  return { x: px, y: py };
+}
+
+function startSpiderSharedThread() {
+  const padX = Math.min(180, viewportWidth * 0.24);
+  const padY = Math.min(140, viewportHeight * 0.24);
+  const cx = randBetween(padX, Math.max(padX + 20, viewportWidth - padX));
+  const cy = randBetween(padY, Math.max(padY + 20, viewportHeight - padY));
+
+  const dangleCount = 5 + Math.floor(Math.random() * 4);
+  const dangles = [];
+  for (let i = 0; i < dangleCount; i += 1) {
+    dangles.push({
+      t: clampVal(0.14 + (i / Math.max(1, dangleCount - 1)) * 0.72 + randBetween(-0.04, 0.04), 0.1, 0.9),
+      len: randBetween(14, 34),
+      phase: randBetween(0, Math.PI * 2),
+      freq: randBetween(1.1, 2.2),
+      amp: randBetween(2.2, 5.2),
+      alpha: randBetween(0.2, 0.36)
+    });
+  }
+
+  spiderEvent.type = 'shared_thread';
+  spiderEvent.phase = 'approach';
+  spiderEvent.elapsed = 0;
+  spiderEvent.timer = 9.0;
+  spiderEvent.centerX = cx;
+  spiderEvent.centerY = cy;
+  spiderEvent.gentlePos = { x: cx - 32, y: cy };
+  spiderEvent.acidPos = { x: cx + 32, y: cy };
+  spiderEvent.gentleAnchor = {
+    x: clampVal(cx - randBetween(125, 175), 60, viewportWidth - 60),
+    y: clampVal(cy - randBetween(35, 75), 60, viewportHeight - 60)
+  };
+  spiderEvent.acidAnchor = {
+    x: clampVal(cx + randBetween(125, 175), 60, viewportWidth - 60),
+    y: clampVal(cy + randBetween(35, 75), 60, viewportHeight - 60)
+  };
+  spiderEvent.threadProgress = 0;
+  spiderEvent.threadAlpha = 0;
+  spiderEvent.threadDangles = dangles;
+  spiderEvent.gentleThreadT = 0.12;
+  spiderEvent.acidThreadT = 0.88;
+  spiderEvent.gentleThreadTarget = null;
+  spiderEvent.acidThreadTarget = null;
+  spiderEvent.threadMoveTimer = 0.8;
+  spiderEvent.threadChatTimer = 1.6;
+}
+
+function startSpiderDance() {
+  const padX = Math.min(170, viewportWidth * 0.22);
+  const padY = Math.min(140, viewportHeight * 0.22);
+  const cx = randBetween(padX, Math.max(padX + 20, viewportWidth - padX));
+  const cy = randBetween(padY, Math.max(padY + 20, viewportHeight - padY));
+
+  spiderEvent.type = 'dance';
+  spiderEvent.phase = 'approach';
+  spiderEvent.elapsed = 0;
+  spiderEvent.timer = 10.0;
+  spiderEvent.centerX = cx;
+  spiderEvent.centerY = cy;
+  spiderEvent.gentlePos = { x: cx - 44, y: cy };
+  spiderEvent.acidPos = { x: cx + 44, y: cy };
+  spiderEvent.syncBlend = 0;
+  spiderEvent.syncPhase = 0;
+  spiderEvent.heartSpawnTimer = 0.25;
+}
+
+function spawnDanceHeart() {
+  if (spiderEvent.hearts.length >= 16) return;
+  const mx = (gentleSpider.x + acidSpider.x) * 0.5;
+  const my = (gentleSpider.y + acidSpider.y) * 0.5;
+  spiderEvent.hearts.push({
+    x: mx + randBetween(-46, 46),
+    y: my + randBetween(-28, 16),
+    vx: randBetween(-10, 10),
+    vy: -randBetween(16, 28),
+    swayPhase: randBetween(0, Math.PI * 2),
+    swaySpeed: randBetween(2.2, 3.8),
+    size: randBetween(4.2, 6.8),
+    life: 1.0,
+    decay: randBetween(0.32, 0.48),
+    hue: randBetween(332, 352)
+  });
+}
+
+function updateDanceHearts(dt) {
+  for (let i = spiderEvent.hearts.length - 1; i >= 0; i -= 1) {
+    const h = spiderEvent.hearts[i];
+    h.swayPhase += dt * h.swaySpeed;
+    h.x += (h.vx + Math.sin(h.swayPhase) * 12) * dt;
+    h.y += h.vy * dt;
+    h.life -= h.decay * dt;
+    if (h.life <= 0) {
+      spiderEvent.hearts.splice(i, 1);
+    }
+  }
+}
+
+function updateSpiderEvent(dt) {
+  updateDanceHearts(dt);
+
+  if (spiderEvent.dialogueCooldown > 0) {
+    spiderEvent.dialogueCooldown = Math.max(0, spiderEvent.dialogueCooldown - dt);
+  }
+  if (spiderEvent.threadCooldown > 0) {
+    spiderEvent.threadCooldown = Math.max(0, spiderEvent.threadCooldown - dt);
+  }
+  if (spiderEvent.danceCooldown > 0) {
+    spiderEvent.danceCooldown = Math.max(0, spiderEvent.danceCooldown - dt);
+  }
+
+  const onlySpiders = areOnlySpidersActive();
+
+  if (spiderEvent.phase === 'idle') {
+    if (!onlySpiders) {
+      spiderEvent.checkTimer = SPIDER_EVENT_CONFIG.checkIntervalSec;
+      return;
+    }
+    spiderEvent.checkTimer -= dt;
+    if (spiderEvent.checkTimer <= 0) {
+      spiderEvent.checkTimer = SPIDER_EVENT_CONFIG.checkIntervalSec;
+
+      if (
+        acidSpider.archetype === 'explorer' &&
+        spiderEvent.danceCooldown <= 0 &&
+        Math.random() < SPIDER_EVENT_CONFIG.danceChance
+      ) {
+        startSpiderDance();
+        return;
+      }
+
+      if (
+        spiderEvent.threadCooldown <= 0 &&
+        Math.random() < SPIDER_EVENT_CONFIG.threadChance
+      ) {
+        startSpiderSharedThread();
+        return;
+      }
+
+      if (
+        spiderEvent.dialogueCooldown <= 0 &&
+        Math.random() < SPIDER_EVENT_CONFIG.dialogueChance
+      ) {
+        startSpiderDialogue();
+      }
+    }
+    return;
+  }
+
+  if (!onlySpiders) {
+    cancelSpiderEvent(false);
+    return;
+  }
+
+  if (
+    spiderEvent.type !== 'dance' &&
+    (gentleSpider.state === 'scared' ||
+      acidSpider.state === 'approach_cursor' ||
+      acidSpider.state === 'grab_stance')
+  ) {
+    cancelSpiderEvent(false);
+    return;
+  }
+
+  spiderEvent.elapsed += dt;
+
+  if (spiderEvent.type === 'dialogue') {
+    if (spiderEvent.dialoguePauseTimer > 0) {
+      spiderEvent.dialoguePauseTimer -= dt;
+      spiderEvent.activeGesture = null;
+      spiderEvent.gestureProgress = 0;
+      if (spiderEvent.dialoguePauseTimer <= 0) {
+        const nextStep = spiderEvent.dialogueQueue.shift();
+        if (!nextStep) {
+          resetSpiderEventToIdle(true);
+          return;
+        }
+        spiderEvent.speaker = nextStep.speaker;
+        spiderEvent.activeGesture = nextStep.gesture;
+        spiderEvent.gestureDuration = nextStep.duration;
+        spiderEvent.gestureProgress = 0;
+      }
+      return;
+    }
+
+    spiderEvent.gestureProgress += dt / Math.max(0.2, spiderEvent.gestureDuration);
+    if (spiderEvent.gestureProgress >= 1) {
+      spiderEvent.activeGesture = null;
+      spiderEvent.gestureProgress = 0;
+      spiderEvent.dialoguePauseTimer = randBetween(0.32, 0.58);
+    }
+    return;
+  }
+
+  if (spiderEvent.type === 'shared_thread') {
+    spiderEvent.timer -= dt;
+    if (spiderEvent.phase === 'approach') {
+      const dg = Math.hypot(gentleSpider.x - spiderEvent.gentlePos.x, gentleSpider.y - spiderEvent.gentlePos.y);
+      const da = Math.hypot(acidSpider.x - spiderEvent.acidPos.x, acidSpider.y - spiderEvent.acidPos.y);
+      if ((dg <= 24 && da <= 24) || spiderEvent.timer <= 0) {
+        spiderEvent.phase = 'greet';
+        spiderEvent.timer = 1.6;
+      }
+      return;
+    }
+    if (spiderEvent.phase === 'greet') {
+      if (spiderEvent.timer <= 0) {
+        spiderEvent.phase = 'weaving';
+        spiderEvent.timer = 4.4;
+      }
+      return;
+    }
+    if (spiderEvent.phase === 'weaving') {
+      spiderEvent.threadProgress = Math.min(1, spiderEvent.threadProgress + dt * 0.38);
+      spiderEvent.threadAlpha = Math.min(0.42, spiderEvent.threadAlpha + dt * 0.24);
+      const dg = Math.hypot(gentleSpider.x - spiderEvent.gentleAnchor.x, gentleSpider.y - spiderEvent.gentleAnchor.y);
+      const da = Math.hypot(acidSpider.x - spiderEvent.acidAnchor.x, acidSpider.y - spiderEvent.acidAnchor.y);
+      if ((dg <= 22 && da <= 22 && spiderEvent.threadProgress >= 1) || spiderEvent.timer <= 0) {
+        spiderEvent.threadProgress = 1;
+        spiderEvent.phase = 'hold';
+        spiderEvent.timer = randBetween(20, 26);
+        spiderEvent.gentleThreadT = 0.14;
+        spiderEvent.acidThreadT = 0.86;
+        spiderEvent.gentleThreadTarget = getSharedThreadPoint(spiderEvent.gentleThreadT);
+        spiderEvent.acidThreadTarget = getSharedThreadPoint(spiderEvent.acidThreadT);
+        spiderEvent.threadMoveTimer = randBetween(1.8, 3.2);
+        spiderEvent.threadChatTimer = randBetween(1.2, 2.4);
+      }
+      return;
+    }
+    if (spiderEvent.phase === 'hold') {
+      spiderEvent.threadMoveTimer -= dt;
+      if (spiderEvent.threadMoveTimer <= 0) {
+        spiderEvent.gentleThreadT = randBetween(0.08, 0.36);
+        spiderEvent.acidThreadT = randBetween(0.64, 0.92);
+        spiderEvent.threadMoveTimer = randBetween(2.8, 4.8);
+      }
+      spiderEvent.gentleThreadTarget = getSharedThreadPoint(spiderEvent.gentleThreadT);
+      spiderEvent.acidThreadTarget = getSharedThreadPoint(spiderEvent.acidThreadT);
+
+      if (spiderEvent.activeGesture) {
+        spiderEvent.gestureProgress += dt / 1.1;
+        if (spiderEvent.gestureProgress >= 1) {
+          spiderEvent.activeGesture = null;
+          spiderEvent.gestureProgress = 0;
+          spiderEvent.threadChatTimer = randBetween(1.4, 2.8);
+        }
+      } else {
+        spiderEvent.threadChatTimer -= dt;
+        if (spiderEvent.threadChatTimer <= 0) {
+          spiderEvent.speaker = spiderEvent.speaker === 'gentle' ? 'acid' : 'gentle';
+          spiderEvent.activeGesture = DIALOGUE_GESTURES[Math.floor(Math.random() * DIALOGUE_GESTURES.length)];
+          spiderEvent.gestureProgress = 0;
+        }
+      }
+
+      if (spiderEvent.timer <= 2.4) {
+        spiderEvent.threadAlpha = Math.max(0, spiderEvent.threadAlpha - dt * 0.2);
+      }
+      if (spiderEvent.timer <= 0) {
+        resetSpiderEventToIdle(true);
+      }
+    }
+    return;
+  }
+
+  if (spiderEvent.type === 'dance') {
+    spiderEvent.timer -= dt;
+    if (spiderEvent.phase === 'approach') {
+      const dg = Math.hypot(gentleSpider.x - spiderEvent.gentlePos.x, gentleSpider.y - spiderEvent.gentlePos.y);
+      const da = Math.hypot(acidSpider.x - spiderEvent.acidPos.x, acidSpider.y - spiderEvent.acidPos.y);
+      if ((dg <= 20 && da <= 20) || spiderEvent.timer <= 0) {
+        spiderEvent.phase = 'inspect';
+        spiderEvent.timer = 2.1;
+      }
+      return;
+    }
+    if (spiderEvent.phase === 'inspect') {
+      if (spiderEvent.timer <= 0) {
+        spiderEvent.phase = 'async_dance';
+        spiderEvent.timer = 3.4;
+      }
+      return;
+    }
+    if (spiderEvent.phase === 'async_dance') {
+      if (spiderEvent.timer <= 0) {
+        spiderEvent.phase = 'sync_dance';
+        spiderEvent.timer = 5.4;
+        spiderEvent.syncBlend = 0;
+        spiderEvent.syncPhase = spiderEvent.elapsed * 3.6;
+        spiderEvent.heartSpawnTimer = 0.2;
+      }
+      return;
+    }
+    if (spiderEvent.phase === 'sync_dance') {
+      spiderEvent.syncBlend = Math.min(1, spiderEvent.syncBlend + dt * 1.4);
+      spiderEvent.syncPhase += dt * 3.8;
+      spiderEvent.heartSpawnTimer -= dt;
+      if (spiderEvent.heartSpawnTimer <= 0) {
+        spawnDanceHeart();
+        spiderEvent.heartSpawnTimer = randBetween(0.32, 0.58);
+      }
+      if (spiderEvent.timer <= 0) {
+        resetSpiderEventToIdle(true);
+      }
+    }
+  }
+}
+
+function drawMiniHeart(ctx, x, y, size, alpha, hue) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalAlpha = clampVal(alpha, 0, 1);
+  ctx.fillStyle = `hsla(${hue}, 88%, 82%, 0.92)`;
+  ctx.strokeStyle = `hsla(${hue}, 75%, 94%, 0.65)`;
+  ctx.lineWidth = 0.7;
+
+  const s = size;
+  ctx.beginPath();
+  ctx.moveTo(0, s * 0.35);
+  ctx.bezierCurveTo(-s * 0.55, -s * 0.35, -s * 1.1, s * 0.3, 0, s * 1.05);
+  ctx.bezierCurveTo(s * 1.1, s * 0.3, s * 0.55, -s * 0.35, 0, s * 0.35);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSpiderSharedThread() {
+  if (
+    spiderEvent.type !== 'shared_thread' ||
+    (spiderEvent.phase !== 'weaving' && spiderEvent.phase !== 'hold') ||
+    spiderEvent.threadAlpha <= 0.008
+  ) {
+    return;
+  }
+
+  const alpha = spiderEvent.threadAlpha;
+  const steps = 16;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  // Основная живая нить (приглушённый натуральный цвет паутины)
+  ctx.strokeStyle = `rgba(235, 238, 246, ${alpha})`;
+  ctx.lineWidth = 0.95;
+  ctx.beginPath();
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const pt = getSharedThreadPoint(t);
+    if (i === 0) ctx.moveTo(pt.x, pt.y);
+    else ctx.lineTo(pt.x, pt.y);
+  }
+  ctx.stroke();
+
+  // Свисающие ниточки с маятниковой физикой
+  if (spiderEvent.threadProgress > 0.35 && Array.isArray(spiderEvent.threadDangles)) {
+    const dangleGrow = clampVal((spiderEvent.threadProgress - 0.35) / 0.65, 0, 1);
+    for (const d of spiderEvent.threadDangles) {
+      const top = getSharedThreadPoint(d.t);
+      const len = d.len * dangleGrow;
+      const sway = Math.sin(spiderEvent.elapsed * d.freq + d.phase) * d.amp;
+      const midX = top.x + sway * 0.45;
+      const midY = top.y + len * 0.55;
+      const endX = top.x + sway;
+      const endY = top.y + len;
+
+      ctx.strokeStyle = `rgba(235, 238, 246, ${alpha * (d.alpha / 0.42)})`;
+      ctx.lineWidth = 0.72;
+      ctx.beginPath();
+      ctx.moveTo(top.x, top.y);
+      ctx.quadraticCurveTo(midX, midY, endX, endY);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawSpiderDanceHearts() {
+  if (spiderEvent.hearts.length > 0) {
+    for (const h of spiderEvent.hearts) {
+      const fadeIn = clampVal((1 - h.life) * 5, 0, 1);
+      const fadeOut = clampVal(h.life * 2.2, 0, 1);
+      drawMiniHeart(ctx, h.x, h.y, h.size, fadeIn * fadeOut * 0.9, h.hue);
+    }
+  }
+}
+
+// --- Логика пасхалки «Наблюдатель» ---
+
+function createWatcherEyes() {
+  const baseSlots = [
+    { ox: -21, oy: -12, rx: 9.2, ry: 6.1, tilt: -0.15 },
+    { ox: 18, oy: -14, rx: 8.5, ry: 5.7, tilt: 0.13 },
+    { ox: -15, oy: 12, rx: 7.7, ry: 5.3, tilt: 0.09 },
+    { ox: 21, oy: 10, rx: 8.6, ry: 5.6, tilt: -0.11 }
+  ];
+
+  const closeOrder = [0, 1, 2, 3].sort(() => Math.random() - 0.5);
+
+  return baseSlots.map((slot, idx) => {
+    const orderRank = closeOrder.indexOf(idx);
+    return {
+      baseOx: slot.ox + randBetween(-3.0, 3.0),
+      baseOy: slot.oy + randBetween(-2.4, 2.4),
+      rx: slot.rx * randBetween(0.94, 1.08),
+      ry: slot.ry * randBetween(0.94, 1.08),
+      tilt: slot.tilt + randBetween(-0.08, 0.08),
+      driftPhase: randBetween(0, Math.PI * 2),
+      driftSpeed: randBetween(0.55, 1.15),
+      driftAmpX: randBetween(1.4, 2.7),
+      driftAmpY: randBetween(1.1, 2.2),
+      lookX: 0,
+      lookY: 0,
+      trackSpeed: randBetween(3.2, 6.4),
+      gazeOffsetX: randBetween(-0.18, 0.18),
+      gazeOffsetY: randBetween(-0.14, 0.14),
+      blinkTimer: randBetween(1.8, 5.4),
+      blinkDuration: randBetween(0.14, 0.24),
+      blinkElapsed: 0,
+      blinking: false,
+      distractTimer: 0,
+      distractCooldown: randBetween(4.5, 11.0),
+      distractX: 0,
+      distractY: 0,
+      hueShift: randBetween(-6, 7),
+      appearDelay: randBetween(0, 0.28),
+      closeDelay: orderRank * randBetween(0.32, 0.58) + randBetween(0, 0.18),
+      closeSpeed: randBetween(1.15, 1.85),
+      closeAmount: 0
+    };
+  });
+}
+
+function createWatcherHoleMark(x, y) {
+  const count = 24;
+  const baseRx = randBetween(56, 66);
+  const baseRy = randBetween(43, 52);
+  const points = [];
+
+  for (let i = 0; i < count; i += 1) {
+    const a = (Math.PI * 2 * i) / count;
+    const spike = i % 2 === 0 ? randBetween(0.96, 1.24) : randBetween(0.68, 0.94);
+    const wave = 1 + Math.sin(a * 3 + 0.6) * 0.11 + Math.cos(a * 5 - 0.3) * 0.08;
+    const radialWaveDelay = (0.5 + 0.5 * Math.sin(a * 2 + 1.1)) * 0.42;
+    points.push({
+      x: Math.cos(a) * baseRx * wave * spike,
+      y: Math.sin(a) * baseRy * wave * spike,
+      healDelay: radialWaveDelay + randBetween(0, 0.32),
+      healSpeed: randBetween(0.72, 1.18),
+      healAmount: 0
+    });
+  }
+
+  const tears = [];
+  for (let i = 0; i < count; i += 3) {
+    if (Math.random() < 0.65) {
+      const p = points[i];
+      const ang = Math.atan2(p.y, p.x) + randBetween(-0.22, 0.22);
+      const len = randBetween(6, 15);
+      tears.push({
+        x1: p.x * 0.96,
+        y1: p.y * 0.96,
+        x2: p.x + Math.cos(ang) * len,
+        y2: p.y + Math.sin(ang) * len,
+        width: randBetween(0.9, 1.5)
+      });
+    }
+  }
+
+  return {
+    shape: 'watcher_hole',
+    isWatcherHole: true,
+    x,
+    y,
+    angle: randBetween(-0.22, 0.22),
+    baseRx,
+    baseRy,
+    points,
+    tears,
+    isHealing: false,
+    healElapsed: 0,
+    openProgress: 0,
+    eyeReveal: 0,
+    eyes: watcherEvent.eyes
+  };
+}
+
+function removeWatcherHoleMark() {
+  for (let i = damageMarks.length - 1; i >= 0; i -= 1) {
+    if (damageMarks[i] && damageMarks[i].isWatcherHole) {
+      damageMarks.splice(i, 1);
+    }
+  }
+  watcherEvent.holeMark = null;
+}
+
+function resetWatcherToIdle(withCooldown = false) {
+  removeWatcherHoleMark();
+  watcherEvent.phase = 'idle';
+  watcherEvent.timer = 0;
+  watcherEvent.watchRemaining = 0;
+  watcherEvent.openProgress = 0;
+  watcherEvent.eyeReveal = 0;
+  watcherEvent.closeElapsed = 0;
+  watcherEvent.healElapsed = 0;
+  watcherEvent.scareReturnTimer = 0;
+  watcherEvent.eyes = [];
+  watcherEvent.checkTimer = WATCHER_CONFIG.checkIntervalSec;
+  if (withCooldown) {
+    watcherEvent.cooldownTimer = randBetween(WATCHER_CONFIG.cooldownMin, WATCHER_CONFIG.cooldownMax);
+  }
+}
+
+function cancelWatcherEvent(immediate = false) {
+  if (watcherEvent.phase === 'idle') return;
+  if (immediate || watcherEvent.phase === 'pending' || watcherEvent.phase === 'gathering') {
+    resetWatcherToIdle(false);
+    return;
+  }
+  if (watcherEvent.phase !== 'closing') {
+    watcherEvent.phase = 'closing';
+    watcherEvent.closeElapsed = 0;
+    watcherEvent.healElapsed = 0;
+  }
+}
+
+function updateWatcherEyes(dt, allowTracking) {
+  const hasValidCursor = cursorX > -5000 && cursorY > -5000;
+  const hx = watcherEvent.x;
+  const hy = watcherEvent.y;
+
+  for (const eye of watcherEvent.eyes) {
+    eye.driftPhase += dt * eye.driftSpeed;
+
+    if (eye.blinking) {
+      eye.blinkElapsed += dt;
+      if (eye.blinkElapsed >= eye.blinkDuration) {
+        eye.blinking = false;
+        eye.blinkElapsed = 0;
+        eye.blinkTimer = randBetween(2.2, 6.8);
+      }
+    } else {
+      eye.blinkTimer -= dt;
+      if (eye.blinkTimer <= 0) {
+        eye.blinking = true;
+        eye.blinkElapsed = 0;
+        eye.blinkDuration = randBetween(0.13, 0.24);
+      }
+    }
+
+    if (eye.distractTimer > 0) {
+      eye.distractTimer = Math.max(0, eye.distractTimer - dt);
+    } else {
+      eye.distractCooldown -= dt;
+      if (eye.distractCooldown <= 0) {
+        eye.distractTimer = randBetween(0.9, 2.3);
+        eye.distractCooldown = randBetween(5.5, 13.0);
+        const randAng = randBetween(0, Math.PI * 2);
+        const randMag = randBetween(0.25, 0.85);
+        eye.distractX = Math.cos(randAng) * randMag;
+        eye.distractY = Math.sin(randAng) * randMag;
+      }
+    }
+
+    let targetX = eye.distractX;
+    let targetY = eye.distractY;
+
+    if (allowTracking && hasValidCursor && eye.distractTimer <= 0) {
+      const ex = hx + eye.baseOx;
+      const ey = hy + eye.baseOy;
+      const dx = cursorX - ex;
+      const dy = cursorY - ey;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 1) {
+        const mag = clampVal(dist / 220, 0.15, 1.0);
+        targetX = clampVal((dx / dist) * mag + eye.gazeOffsetX, -1, 1);
+        targetY = clampVal((dy / dist) * mag + eye.gazeOffsetY, -1, 1);
+      }
+    }
+
+    const blend = Math.min(1, dt * eye.trackSpeed);
+    eye.lookX += (targetX - eye.lookX) * blend;
+    eye.lookY += (targetY - eye.lookY) * blend;
+  }
+}
+
+function updateWatcherEvent(dt, activeMoths) {
+  const onlyMoths = areOnlyMothsActive() && Array.isArray(activeMoths) && activeMoths.length > 0;
+
+  if (watcherEvent.cooldownTimer > 0) {
+    watcherEvent.cooldownTimer = Math.max(0, watcherEvent.cooldownTimer - dt);
+  }
+
+  if (watcherEvent.phase === 'idle') {
+    if (!onlyMoths || watcherEvent.cooldownTimer > 0) {
+      watcherEvent.checkTimer = WATCHER_CONFIG.checkIntervalSec;
+      return;
+    }
+    watcherEvent.checkTimer -= dt;
+    if (watcherEvent.checkTimer <= 0) {
+      watcherEvent.checkTimer = WATCHER_CONFIG.checkIntervalSec;
+      if (Math.random() < WATCHER_CONFIG.triggerChance) {
+        watcherEvent.phase = 'pending';
+        watcherEvent.timer = randBetween(WATCHER_CONFIG.pendingMin, WATCHER_CONFIG.pendingMax);
+      }
+    }
+    return;
+  }
+
+  if (!onlyMoths && watcherEvent.phase !== 'closing') {
+    cancelWatcherEvent(false);
+  }
+
+  if (watcherEvent.phase === 'pending') {
+    watcherEvent.timer -= dt;
+    if (watcherEvent.timer <= 0) {
+      const padX = Math.min(150, viewportWidth * 0.22);
+      const padY = Math.min(120, viewportHeight * 0.22);
+      watcherEvent.x = randBetween(padX, Math.max(padX + 20, viewportWidth - padX - 40));
+      watcherEvent.y = randBetween(padY, Math.max(padY + 20, viewportHeight - padY - 40));
+      watcherEvent.timer = WATCHER_CONFIG.gatherTimeout;
+      watcherEvent.openProgress = 0;
+      watcherEvent.eyeReveal = 0;
+      watcherEvent.closeElapsed = 0;
+      watcherEvent.healElapsed = 0;
+      watcherEvent.phase = 'gathering';
+    }
+    return;
+  }
+
+  if (watcherEvent.phase === 'gathering') {
+    watcherEvent.timer -= dt;
+    let gatheredCount = 0;
+    for (const m of activeMoths) {
+      if (m && Math.hypot(m.x - watcherEvent.x, m.y - watcherEvent.y) <= 68) {
+        gatheredCount += 1;
+      }
+    }
+    if (gatheredCount >= activeMoths.length || watcherEvent.timer <= 0) {
+      watcherEvent.eyes = createWatcherEyes();
+      watcherEvent.holeMark = createWatcherHoleMark(watcherEvent.x, watcherEvent.y);
+      damageMarks.push(watcherEvent.holeMark);
+      watcherEvent.openProgress = 0.04;
+      watcherEvent.timer = WATCHER_CONFIG.chewDuration;
+      watcherEvent.phase = 'chewing';
+    }
+    return;
+  }
+
+  if (watcherEvent.phase === 'chewing') {
+    watcherEvent.timer -= dt;
+    watcherEvent.openProgress = clampVal(
+      1 - watcherEvent.timer / Math.max(0.1, WATCHER_CONFIG.chewDuration),
+      0.04,
+      1
+    );
+    if (watcherEvent.holeMark) {
+      watcherEvent.holeMark.openProgress = watcherEvent.openProgress;
+    }
+    if (watcherEvent.timer <= 0) {
+      watcherEvent.openProgress = 1;
+      if (watcherEvent.holeMark) watcherEvent.holeMark.openProgress = 1;
+      watcherEvent.timer = randBetween(WATCHER_CONFIG.pauseBeforeEyesMin, WATCHER_CONFIG.pauseBeforeEyesMax);
+      watcherEvent.phase = 'pause_before_eyes';
+    }
+    return;
+  }
+
+  if (watcherEvent.phase === 'pause_before_eyes') {
+    watcherEvent.timer -= dt;
+    if (watcherEvent.timer <= 0) {
+      watcherEvent.watchRemaining = randBetween(WATCHER_CONFIG.watchDurationMin, WATCHER_CONFIG.watchDurationMax);
+      watcherEvent.phase = 'watching';
+    }
+    return;
+  }
+
+  const hasValidCursor = cursorX > -5000 && cursorY > -5000;
+  const distToHole = hasValidCursor ? Math.hypot(cursorX - watcherEvent.x, cursorY - watcherEvent.y) : Infinity;
+
+  if (watcherEvent.phase === 'watching') {
+    watcherEvent.watchRemaining -= dt;
+    watcherEvent.eyeReveal = Math.min(1, watcherEvent.eyeReveal + dt * 0.95);
+    updateWatcherEyes(dt, true);
+
+    if (watcherEvent.holeMark) {
+      watcherEvent.holeMark.eyeReveal = watcherEvent.eyeReveal;
+    }
+
+    if (hasValidCursor && distToHole <= WATCHER_CONFIG.scareRadius) {
+      watcherEvent.phase = 'scared';
+      watcherEvent.scareReturnTimer = randBetween(WATCHER_CONFIG.scareReturnMin, WATCHER_CONFIG.scareReturnMax);
+      watcherEvent.scarePulseId += 1;
+      return;
+    }
+
+    if (watcherEvent.watchRemaining <= 0) {
+      watcherEvent.phase = 'closing';
+      watcherEvent.closeElapsed = 0;
+      watcherEvent.healElapsed = 0;
+    }
+    return;
+  }
+
+  if (watcherEvent.phase === 'scared') {
+    watcherEvent.watchRemaining -= dt * 0.65;
+    watcherEvent.eyeReveal = Math.max(0, watcherEvent.eyeReveal - dt * 4.8);
+    updateWatcherEyes(dt, false);
+
+    if (watcherEvent.holeMark) {
+      watcherEvent.holeMark.eyeReveal = watcherEvent.eyeReveal;
+    }
+
+    if (watcherEvent.watchRemaining <= 0) {
+      watcherEvent.phase = 'closing';
+      watcherEvent.closeElapsed = 0;
+      watcherEvent.healElapsed = 0;
+      return;
+    }
+
+    if (!hasValidCursor || distToHole > WATCHER_CONFIG.scareRadius + 24) {
+      watcherEvent.scareReturnTimer -= dt;
+      if (watcherEvent.scareReturnTimer <= 0) {
+        watcherEvent.phase = 'watching';
+      }
+    } else {
+      watcherEvent.scareReturnTimer = randBetween(WATCHER_CONFIG.scareReturnMin, WATCHER_CONFIG.scareReturnMax);
+    }
+    return;
+  }
+
+  if (watcherEvent.phase === 'closing') {
+    let anyEyeOpen = false;
+    if (watcherEvent.eyeReveal > 0 && watcherEvent.eyes.length > 0) {
+      watcherEvent.closeElapsed += dt;
+      updateWatcherEyes(dt, false);
+      for (const eye of watcherEvent.eyes) {
+        if (watcherEvent.closeElapsed >= eye.closeDelay) {
+          eye.closeAmount = Math.min(1, eye.closeAmount + dt * eye.closeSpeed);
+        }
+        if (eye.closeAmount < 1) {
+          anyEyeOpen = true;
+        }
+      }
+      if (!anyEyeOpen) {
+        watcherEvent.eyeReveal = 0;
+      }
+    }
+
+    const mark = watcherEvent.holeMark;
+    if (!anyEyeOpen && mark && Array.isArray(mark.points)) {
+      mark.isHealing = true;
+      watcherEvent.healElapsed += dt;
+      mark.healElapsed = watcherEvent.healElapsed;
+
+      let anyVertexOpen = false;
+      for (const pt of mark.points) {
+        if (watcherEvent.healElapsed >= pt.healDelay) {
+          pt.healAmount = Math.min(1, pt.healAmount + dt * pt.healSpeed);
+        }
+        if (pt.healAmount < 1) {
+          anyVertexOpen = true;
+        }
+      }
+      if (!anyVertexOpen) {
+        resetWatcherToIdle(true);
+        return;
+      }
+    } else if (!anyEyeOpen) {
+      resetWatcherToIdle(true);
+      return;
+    }
+
+    if (mark) {
+      mark.eyeReveal = watcherEvent.eyeReveal;
+    }
+  }
+}
+
+function updateDamageMarks(dt) {
+  for (let i = damageMarks.length - 1; i >= 0; i -= 1) {
+    const mark = damageMarks[i];
+    if (!mark || mark.isWatcherHole || !mark.healing) continue;
+
+    if (mark.healDelay > 0) {
+      mark.healDelay = Math.max(0, mark.healDelay - dt);
+      continue;
+    }
+
+    mark.healProgress = (mark.healProgress || 0) + dt * (mark.healSpeed || 0.85);
+    const doneLimit = mark.shape === 'slit' ? 1.0 : 1.35;
+    if (mark.healProgress >= doneLimit) {
+      damageMarks.splice(i, 1);
+    }
+  }
+}
+
+// --- Логика пасхалки «Живое созвездие» ---
+
+function resetConstellationToIdle(withCooldown = false) {
+  constellationEvent.phase = 'idle';
+  constellationEvent.timer = 0;
+  constellationEvent.time = 0;
+  constellationEvent.glowAlpha = 0;
+  constellationEvent.flashProgress = 0;
+  constellationEvent.cursorBoost = 0;
+  constellationEvent.overrideHue = null;
+  constellationEvent.participants = [];
+  constellationEvent.checkTimer = CONSTELLATION_CONFIG.checkIntervalSec;
+  if (withCooldown) {
+    constellationEvent.cooldownTimer = randBetween(
+      CONSTELLATION_CONFIG.cooldownMin,
+      CONSTELLATION_CONFIG.cooldownMax
+    );
+  }
+}
+
+function cancelConstellationEvent(immediate = false) {
+  if (constellationEvent.phase === 'idle') return;
+  if (immediate || constellationEvent.phase === 'pending' || constellationEvent.phase === 'gathering') {
+    resetConstellationToIdle(false);
+    return;
+  }
+  if (constellationEvent.phase !== 'dispersing') {
+    constellationEvent.phase = 'dispersing';
+    constellationEvent.timer = CONSTELLATION_CONFIG.disperseDuration;
+    constellationEvent.dispersePulseId += 1;
+  }
+}
+
+function applyConstellationColorShift(newHue) {
+  if (
+    constellationEvent.phase !== 'gathering' &&
+    constellationEvent.phase !== 'orbiting' &&
+    constellationEvent.phase !== 'climax'
+  ) {
+    return;
+  }
+  const cleanHue = ((newHue % 360) + 360) % 360;
+  constellationEvent.overrideHue = cleanHue;
+  for (let i = 0; i < constellationEvent.participants.length; i += 1) {
+    const p = constellationEvent.participants[i];
+    if (p && p.firefly && !p.firefly.isHidden && !p.firefly.isConsumed) {
+      const slightSpread = ((i - (constellationEvent.participants.length - 1) * 0.5) * 14);
+      const targetH = ((cleanHue + slightSpread) % 360 + 360) % 360;
+      p.firefly.receiveClickWave(targetH, i * 0.09, 6.5);
+    }
+  }
+}
+
+function selectConstellationParticipants(activeFireflies) {
+  const available = activeFireflies.filter(
+    (f) => f && !f.isHidden && !f.isConsumed && !f.isTangled && !f.isEntering && !f.isExiting
+  );
+  if (available.length < 3) return [];
+
+  const maxCount = Math.min(5, available.length);
+  const count = 3 + Math.floor(Math.random() * (maxCount - 2));
+  const seed = available[Math.floor(Math.random() * available.length)];
+
+  const chosen = available
+    .slice()
+    .sort((a, b) => Math.hypot(a.x - seed.x, a.y - seed.y) - Math.hypot(b.x - seed.x, b.y - seed.y))
+    .slice(0, count);
+
+  return chosen.map((f, idx) => {
+    const baseAngle = (Math.PI * 2 * idx) / count + randBetween(-0.22, 0.22);
+    return {
+      firefly: f,
+      slotAngle: baseAngle,
+      targetSlotAngle: baseAngle,
+      radiusScale: randBetween(0.78, 1.24),
+      targetRadiusScale: randBetween(0.82, 1.2),
+      wobblePhase: randBetween(0, Math.PI * 2),
+      wobbleSpeed: randBetween(1.1, 2.2),
+      intensityPhase: randBetween(0, Math.PI * 2),
+      intensitySpeed: randBetween(1.4, 2.6),
+      intensity: 0.65,
+      targetX: f.x,
+      targetY: f.y
+    };
+  });
+}
+
+function updateConstellationTargets(dt, radiusMul = 1.0) {
+  const ev = constellationEvent;
+  const rotSpeed = (0.58 + ev.cursorBoost * 0.52) * ev.rotDir;
+  ev.ringAngle += dt * rotSpeed;
+
+  for (const p of ev.participants) {
+    let diff = p.targetSlotAngle - p.slotAngle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    p.slotAngle += diff * Math.min(1, dt * 2.4);
+    p.radiusScale += (p.targetRadiusScale - p.radiusScale) * Math.min(1, dt * 2.2);
+
+    p.wobblePhase += dt * p.wobbleSpeed;
+    p.intensityPhase += dt * p.intensitySpeed;
+    p.intensity = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(p.intensityPhase));
+
+    const ang = ev.ringAngle + p.slotAngle + Math.sin(p.wobblePhase * 0.7) * 0.14;
+    const radialJitter = 1 + Math.sin(p.wobblePhase) * 0.13;
+    const rx = ev.baseRadiusX * p.radiusScale * radialJitter * radiusMul;
+    const ry = ev.baseRadiusY * p.radiusScale * radialJitter * radiusMul;
+
+    p.targetX = clampVal(ev.x + Math.cos(ang) * rx, 48, Math.max(60, viewportWidth - 48));
+    p.targetY = clampVal(ev.y + Math.sin(ang) * ry, 48, Math.max(60, viewportHeight - 48));
+  }
+}
+
+function updateConstellationEvent(dt, activeFireflies) {
+  const ev = constellationEvent;
+  const onlyFireflies = areOnlyFirefliesActive() && Array.isArray(activeFireflies) && activeFireflies.length >= 3;
+
+  if (ev.cooldownTimer > 0) {
+    ev.cooldownTimer = Math.max(0, ev.cooldownTimer - dt);
+  }
+
+  if (ev.phase === 'idle') {
+    if (!onlyFireflies || ev.cooldownTimer > 0) {
+      ev.checkTimer = CONSTELLATION_CONFIG.checkIntervalSec;
+      return;
+    }
+    ev.checkTimer -= dt;
+    if (ev.checkTimer <= 0) {
+      ev.checkTimer = CONSTELLATION_CONFIG.checkIntervalSec;
+      if (Math.random() < CONSTELLATION_CONFIG.triggerChance) {
+        ev.phase = 'pending';
+        ev.timer = randBetween(CONSTELLATION_CONFIG.pendingMin, CONSTELLATION_CONFIG.pendingMax);
+      }
+    }
+    return;
+  }
+
+  if (!onlyFireflies && ev.phase !== 'dispersing') {
+    cancelConstellationEvent(false);
+  }
+
+  if (ev.phase !== 'pending' && ev.phase !== 'dispersing') {
+    const activeSet = new Set(activeFireflies);
+    ev.participants = ev.participants.filter(
+      (p) => p && p.firefly && activeSet.has(p.firefly) && !p.firefly.isHidden && !p.firefly.isConsumed
+    );
+    if (ev.participants.length < 3) {
+      cancelConstellationEvent(false);
+    }
+  }
+
+  ev.time += dt;
+
+  const hasValidCursor = cursorX > -5000 && cursorY > -5000;
+  const ringCheckR = Math.max(ev.baseRadiusX, ev.baseRadiusY) * 1.15;
+  const cursorInside = Boolean(
+    hasValidCursor &&
+    (ev.phase === 'orbiting' || ev.phase === 'climax') &&
+    Math.hypot(cursorX - ev.x, cursorY - ev.y) <= ringCheckR
+  );
+  const targetBoost = cursorInside ? 1.0 : 0.0;
+  ev.cursorBoost += (targetBoost - ev.cursorBoost) * Math.min(1, dt * 4.5);
+
+  if (ev.phase === 'pending') {
+    ev.timer -= dt;
+    if (ev.timer <= 0) {
+      const selected = selectConstellationParticipants(activeFireflies);
+      if (selected.length < 3) {
+        resetConstellationToIdle(false);
+        return;
+      }
+      const padX = Math.min(170, viewportWidth * 0.22);
+      const padY = Math.min(140, viewportHeight * 0.22);
+      ev.x = randBetween(padX, Math.max(padX + 20, viewportWidth - padX - 40));
+      ev.y = randBetween(padY, Math.max(padY + 20, viewportHeight - padY - 40));
+      ev.baseRadiusX = randBetween(64, 86);
+      ev.baseRadiusY = randBetween(48, 70);
+      ev.rotDir = Math.random() < 0.5 ? -1 : 1;
+      ev.ringAngle = randBetween(0, Math.PI * 2);
+      ev.overrideHue = null;
+      ev.glowAlpha = 0;
+      ev.flashProgress = 0;
+      ev.participants = selected;
+      ev.timer = CONSTELLATION_CONFIG.gatherTimeout;
+      ev.phase = 'gathering';
+      updateConstellationTargets(0, 1.0);
+    }
+    return;
+  }
+
+  if (ev.phase === 'gathering') {
+    ev.timer -= dt;
+    updateConstellationTargets(dt, 1.0);
+    ev.glowAlpha = Math.min(0.35, ev.glowAlpha + dt * 0.22);
+
+    let arrived = 0;
+    for (const p of ev.participants) {
+      if (Math.hypot(p.firefly.x - p.targetX, p.firefly.y - p.targetY) <= 28) {
+        arrived += 1;
+      }
+    }
+    if (arrived >= ev.participants.length || ev.timer <= 0) {
+      ev.timer = randBetween(CONSTELLATION_CONFIG.orbitDurationMin, CONSTELLATION_CONFIG.orbitDurationMax);
+      ev.swapTimer = randBetween(CONSTELLATION_CONFIG.swapIntervalMin, CONSTELLATION_CONFIG.swapIntervalMax);
+      ev.phase = 'orbiting';
+    }
+    return;
+  }
+
+  if (ev.phase === 'orbiting') {
+    ev.timer -= dt;
+    ev.swapTimer -= dt;
+    ev.glowAlpha = Math.min(1.0, ev.glowAlpha + dt * 0.55);
+
+    if (ev.swapTimer <= 0 && ev.participants.length >= 3) {
+      ev.swapTimer = randBetween(CONSTELLATION_CONFIG.swapIntervalMin, CONSTELLATION_CONFIG.swapIntervalMax);
+      const i = Math.floor(Math.random() * ev.participants.length);
+      let j = Math.floor(Math.random() * ev.participants.length);
+      if (j === i) j = (i + 1) % ev.participants.length;
+
+      const tmpAngle = ev.participants[i].targetSlotAngle;
+      ev.participants[i].targetSlotAngle = ev.participants[j].targetSlotAngle;
+      ev.participants[j].targetSlotAngle = tmpAngle;
+
+      for (const p of ev.participants) {
+        p.targetRadiusScale = randBetween(0.76, 1.24);
+      }
+    }
+
+    updateConstellationTargets(dt, 1.0);
+
+    if (ev.timer <= 0) {
+      ev.phase = 'climax';
+      ev.timer = CONSTELLATION_CONFIG.climaxDuration;
+      ev.flashProgress = 0;
+      ev.climaxPulseId += 1;
+    }
+    return;
+  }
+
+  if (ev.phase === 'climax') {
+    ev.timer -= dt;
+    const progress = clampVal(1 - ev.timer / Math.max(0.1, CONSTELLATION_CONFIG.climaxDuration), 0, 1);
+    ev.flashProgress = progress;
+
+    const radiusMul = progress < 0.45
+      ? 1.0 - (progress / 0.45) * 0.32
+      : 0.68 + ((progress - 0.45) / 0.55) * 0.55;
+    updateConstellationTargets(dt, radiusMul);
+
+    if (ev.timer <= 0) {
+      ev.phase = 'dispersing';
+      ev.timer = CONSTELLATION_CONFIG.disperseDuration;
+      ev.dispersePulseId += 1;
+    }
+    return;
+  }
+
+  if (ev.phase === 'dispersing') {
+    ev.timer -= dt;
+    ev.glowAlpha = Math.max(0, ev.glowAlpha - dt * 1.45);
+    ev.flashProgress = Math.min(1, ev.flashProgress + dt * 1.2);
+    if (ev.timer <= 0) {
+      resetConstellationToIdle(true);
+    }
+  }
+}
+
+function drawConstellationGlow() {
+  const ev = constellationEvent;
+  if (ev.phase === 'idle' || ev.phase === 'pending') return;
+  if (ev.glowAlpha <= 0.01 && ev.flashProgress <= 0.01) return;
+  if (!Array.isArray(ev.participants) || ev.participants.length < 2) return;
+
+  const alpha = clampVal(ev.glowAlpha, 0, 1);
+  const boost = ev.cursorBoost || 0;
+  const breathe = 0.82 + 0.18 * Math.sin(ev.time * 2.1);
+
+  let leadHue = ev.overrideHue;
+  if (leadHue === null) {
+    let sinSum = 0;
+    let cosSum = 0;
+    for (const p of ev.participants) {
+      const rad = (p.firefly.hue * Math.PI) / 180;
+      sinSum += Math.sin(rad);
+      cosSum += Math.cos(rad);
+    }
+    leadHue = ((Math.atan2(sinSum, cosSum) * 180) / Math.PI + 360) % 360;
+  }
+
+  ctx.save();
+
+  const centerR = Math.max(ev.baseRadiusX, ev.baseRadiusY) * (1.25 + boost * 0.2);
+  for (let i = 0; i < ev.participants.length; i += 1) {
+    const p = ev.participants[i];
+    const f = p.firefly;
+    const hue = ev.overrideHue !== null ? ((ev.overrideHue + i * 16) % 360) : f.hue;
+    const bx = ev.x + (f.x - ev.x) * 0.36;
+    const by = ev.y + (f.y - ev.y) * 0.36;
+    const blobR = centerR * (0.68 + 0.2 * p.intensity);
+    const blobAlpha = (0.09 + 0.055 * p.intensity + boost * 0.055) * alpha * breathe;
+
+    if (blobAlpha > 0.005) {
+      const sprite = getConstellationGlowSprite(hue);
+      ctx.globalAlpha = clampVal(blobAlpha, 0, 0.45);
+      ctx.drawImage(sprite, bx - blobR, by - blobR, blobR * 2, blobR * 2);
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  if (alpha > 0.08 && ev.phase !== 'dispersing') {
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 0.9 + boost * 0.45;
+    const len = ev.participants.length;
+    for (let i = 0; i < len; i += 1) {
+      const a = ev.participants[i].firefly;
+      const b = ev.participants[(i + 1) % len].firefly;
+      const lineHue = ev.overrideHue !== null ? ev.overrideHue : ((a.hue + b.hue) * 0.5) % 360;
+      const lineAlpha = (0.16 + 0.14 * breathe + boost * 0.16) * alpha;
+
+      ctx.strokeStyle = `hsla(${lineHue}, 96%, 80%, ${lineAlpha})`;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+  }
+
+  if (ev.phase === 'climax' || (ev.phase === 'dispersing' && ev.flashProgress < 1)) {
+    const t = clampVal(ev.flashProgress, 0, 1);
+    const peak = Math.sin(t * Math.PI);
+    const boostMul = 1 + boost * 0.55;
+    const flashR = centerR * (0.45 + t * 1.65) * (1 + boost * 0.18);
+    const coreA = clampVal(0.45 * peak * boostMul, 0, 0.85);
+
+    if (coreA > 0.01) {
+      const flashSprite = getConstellationGlowSprite(leadHue);
+      ctx.globalAlpha = coreA;
+      ctx.drawImage(flashSprite, ev.x - flashR, ev.y - flashR, flashR * 2, flashR * 2);
+      ctx.globalAlpha = 1;
+    }
+
+    if (peak > 0.08) {
+      ctx.strokeStyle = `hsla(${leadHue}, 100%, 84%, ${clampVal(0.38 * peak * boostMul, 0, 0.78)})`;
+      ctx.lineWidth = 1.6 + boost * 0.9;
+      ctx.beginPath();
+      ctx.arc(ev.x, ev.y, flashR * 0.72, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
 function resetSingleMoth(moth, options = {}) {
   if (!moth) return;
   const { keepCocooned = false } = options;
@@ -110,6 +1578,7 @@ function resetSingleMoth(moth, options = {}) {
     moth.tangleAnchorX = null;
     moth.tangleAnchorY = null;
   }
+  seenTangledMothRefs.delete(moth);
   if (!keepCocooned) {
     moth.cocoonProgress = 0;
     moth.opacity = 1;
@@ -119,6 +1588,9 @@ function resetSingleMoth(moth, options = {}) {
   } else if (moth.state === 'targeted') {
     moth.state = 'flutter';
   }
+  moth.isEntering = false;
+  moth.isExiting = false;
+  moth.exitComplete = false;
 }
 
 function resetSingleFirefly(firefly) {
@@ -140,9 +1612,12 @@ function resetSingleFirefly(firefly) {
   }
   firefly.isConsumed = false;
   firefly.consumeFadeTimer = 0;
+  firefly.isEntering = false;
+  firefly.isExiting = false;
+  firefly.exitComplete = false;
 }
 
-function removeCocoonsForMoths(targetMothsSet) {
+function removeCocoonsForMoths(allowedMothsSet) {
   if (!Array.isArray(acidSpider.cocoons) || acidSpider.cocoons.length === 0) return;
 
   for (let i = acidSpider.cocoons.length - 1; i >= 0; i -= 1) {
@@ -151,7 +1626,8 @@ function removeCocoonsForMoths(targetMothsSet) {
       acidSpider.cocoons.splice(i, 1);
       continue;
     }
-    if (!targetMothsSet || !c.moth || !targetMothsSet.has(c.moth)) {
+    const shouldRemove = !allowedMothsSet || !c.moth || !allowedMothsSet.has(c.moth);
+    if (shouldRemove) {
       if (acidSpider.activeCocoon === c) {
         acidSpider.activeCocoon = null;
       }
@@ -168,13 +1644,13 @@ function cleanupInactivePools() {
   const activeMothsSet = new Set(chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : []);
 
   for (const f of firefliesPool) {
-    if (!activeFirefliesSet.has(f)) {
+    if (!activeFirefliesSet.has(f) && !isCreatureLeaving(f)) {
       resetSingleFirefly(f);
     }
   }
 
   for (const m of mothsPool) {
-    if (!activeMothsSet.has(m)) {
+    if (!activeMothsSet.has(m) && !isCreatureLeaving(m)) {
       resetSingleMoth(m, { keepCocooned: false });
     }
   }
@@ -326,20 +1802,29 @@ function buildActiveList() {
   if (chkAcidSpider.checked || isAcidSpiderLeaving()) {
     list.push(acidSpider);
   }
-  if (chkFirefly.checked) {
-    for (let i = 0; i < desiredFireflyCount; i += 1) {
-      list.push(firefliesPool[i]);
+
+  const nextFireflyCount = chkFirefly.checked ? desiredFireflyCount : 0;
+  for (let i = 0; i < MAX_FIREFLIES; i += 1) {
+    const f = firefliesPool[i];
+    if (i < nextFireflyCount || isCreatureLeaving(f)) {
+      list.push(f);
     }
   }
-  if (chkMoth.checked) {
-    for (let i = 0; i < desiredMothCount; i += 1) {
-      const m = mothsPool[i];
+
+  const nextMothCount = chkMoth.checked ? desiredMothCount : 0;
+  for (let i = 0; i < MAX_MOTHS; i += 1) {
+    const m = mothsPool[i];
+    if (i < nextMothCount) {
       if (m && (m.state === 'eliminated' || (m.state === 'cocooned' && !acidSpider.cocoons.some((c) => c && c.moth === m)))) {
         resetSingleMoth(m, { keepCocooned: false });
-        if (typeof m.reset === 'function') {
+        if (typeof m.enterFromEdge === 'function') {
+          m.enterFromEdge(viewportWidth, viewportHeight);
+        } else if (typeof m.reset === 'function') {
           m.reset(viewportWidth, viewportHeight, true);
         }
       }
+      list.push(m);
+    } else if (isCreatureLeaving(m)) {
       list.push(m);
     }
   }
@@ -352,7 +1837,48 @@ function rebuildActiveCreatures() {
   viewportWidth = size.width;
   viewportHeight = size.height;
 
+  const nextFireflyCount = chkFirefly.checked ? desiredFireflyCount : 0;
+  const nextMothCount = chkMoth.checked ? desiredMothCount : 0;
+  const activeGentleForSpawn = (chkGentleSpider.checked || isGentleSpiderLeaving()) && !gentleSpider.exitComplete
+    ? gentleSpider
+    : null;
+
   cleanupInactivePools();
+
+  for (let i = 0; i < MAX_FIREFLIES; i += 1) {
+    const f = firefliesPool[i];
+    if (!f) continue;
+    if (i < nextFireflyCount) {
+      if (i >= prevActiveFireflyCount || f.isExiting) {
+        if (typeof f.enterFromEdge === 'function') {
+          f.enterFromEdge(viewportWidth, viewportHeight, activeGentleForSpawn);
+        }
+      }
+    } else if (i < prevActiveFireflyCount) {
+      if (typeof f.beginExitToEdge === 'function') {
+        f.beginExitToEdge(viewportWidth, viewportHeight);
+      }
+    }
+  }
+
+  for (let i = 0; i < MAX_MOTHS; i += 1) {
+    const m = mothsPool[i];
+    if (!m) continue;
+    if (i < nextMothCount) {
+      if (i >= prevActiveMothCount || m.isExiting) {
+        if (typeof m.enterFromEdge === 'function') {
+          m.enterFromEdge(viewportWidth, viewportHeight);
+        }
+      }
+    } else if (i < prevActiveMothCount) {
+      if (typeof m.beginExitToEdge === 'function') {
+        m.beginExitToEdge(viewportWidth, viewportHeight, damageMarks);
+      }
+    }
+  }
+
+  prevActiveFireflyCount = nextFireflyCount;
+  prevActiveMothCount = nextMothCount;
 
   if (isInitialBoot) {
     if (chkGentleSpider.checked && typeof gentleSpider.enterFromEdge === 'function') {
@@ -366,15 +1892,22 @@ function rebuildActiveCreatures() {
     }
     isInitialBoot = false;
   } else {
-    if (chkGentleSpider.checked && !wasGentleSpiderChecked && typeof gentleSpider.enterFromEdge === 'function') {
-      if (typeof gentleSpider.releaseGentleSpiderCreatures === 'function') {
-        gentleSpider.releaseGentleSpiderCreatures(mothsPool, firefliesPool);
+    if (chkGentleSpider.checked && !wasGentleSpiderChecked) {
+      const gentleWasLeaving =
+        !gentleSpider.exitComplete &&
+        (gentleSpider.state === 'brush_cleanup' || gentleSpider.state === 'exiting');
+      if (gentleWasLeaving && typeof gentleSpider.cancelExitAndResume === 'function') {
+        gentleSpider.cancelExitAndResume(viewportWidth, viewportHeight);
+      } else if (typeof gentleSpider.enterFromEdge === 'function') {
+        if (typeof gentleSpider.releaseGentleSpiderCreatures === 'function') {
+          gentleSpider.releaseGentleSpiderCreatures(mothsPool, firefliesPool);
+        }
+        gentleSpider.exitComplete = false;
+        gentleSpider.enterFromEdge(viewportWidth, viewportHeight, 'top-left', {
+          moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [],
+          fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
+        });
       }
-      gentleSpider.exitComplete = false;
-      gentleSpider.enterFromEdge(viewportWidth, viewportHeight, 'top-left', {
-        moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [],
-        fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
-      });
     } else if (!chkGentleSpider.checked && wasGentleSpiderChecked && typeof gentleSpider.beginBrushCleanupAndExit === 'function') {
       gentleSpider.beginBrushCleanupAndExit(viewportWidth, viewportHeight, {
         acidSpider: chkAcidSpider.checked ? acidSpider : null,
@@ -383,15 +1916,26 @@ function rebuildActiveCreatures() {
       });
     }
 
-    if (chkAcidSpider.checked && !wasAcidSpiderChecked && typeof acidSpider.respawnForSession === 'function') {
-      if (typeof acidSpider.releaseTangledCreaturesFromWeb === 'function') {
-        acidSpider.releaseTangledCreaturesFromWeb(null, mothsPool, firefliesPool);
+    if (chkAcidSpider.checked && !wasAcidSpiderChecked) {
+      const acidWasLeaving =
+        !acidSpider.exitComplete &&
+        (acidSpider.state === 'brush_cleanup' || acidSpider.state === 'exiting');
+      if (acidWasLeaving && typeof acidSpider.cancelExitAndResume === 'function') {
+        acidSpider.cancelExitAndResume(viewportWidth, viewportHeight, {
+          gentleSpider: chkGentleSpider.checked ? gentleSpider : null,
+          moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [],
+          fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
+        });
+      } else if (typeof acidSpider.respawnForSession === 'function') {
+        if (typeof acidSpider.releaseTangledCreaturesFromWeb === 'function') {
+          acidSpider.releaseTangledCreaturesFromWeb(null, mothsPool, firefliesPool);
+        }
+        acidSpider.respawnForSession(viewportWidth, viewportHeight, {
+          gentleSpider: chkGentleSpider.checked ? gentleSpider : null,
+          moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [],
+          fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
+        });
       }
-      acidSpider.respawnForSession(viewportWidth, viewportHeight, {
-        gentleSpider: chkGentleSpider.checked ? gentleSpider : null,
-        moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [],
-        fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
-      });
     } else if (!chkAcidSpider.checked && wasAcidSpiderChecked && typeof acidSpider.beginBrushCleanupAndExit === 'function') {
       acidSpider.beginBrushCleanupAndExit(viewportWidth, viewportHeight, {
         gentleSpider: chkGentleSpider.checked ? gentleSpider : null,
@@ -404,9 +1948,23 @@ function rebuildActiveCreatures() {
   wasGentleSpiderChecked = chkGentleSpider.checked;
   wasAcidSpiderChecked = chkAcidSpider.checked;
 
+  if (!areOnlyMothsActive()) {
+    cancelWatcherEvent(false);
+  }
+  if (!areOnlyFirefliesActive()) {
+    cancelConstellationEvent(false);
+  }
+
   activeCreatures = buildActiveList();
+  if (!areOnlySpidersActive()) {
+    cancelSpiderEvent(false);
+  }
+
   syncSteppers();
   resizeCanvas();
+  if (isPaused) {
+    render();
+  }
 }
 
 function positionPopoverAboveButton(popoverEl, anchorBtn) {
@@ -426,6 +1984,26 @@ function positionPopoverAboveButton(popoverEl, anchorBtn) {
   popoverEl.style.setProperty('--popover-left', `${Math.round(clampedLeft)}px`);
   const arrowLeft = Math.max(14, Math.min(popW - 18, btnCenterInDock - clampedLeft - 4.5));
   popoverEl.style.setProperty('--arrow-left', `${Math.round(arrowLeft)}px`);
+}
+
+function refreshPanelRectsCache() {
+  const rects = [];
+  const pushRect = (el) => {
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      rects.push(r);
+    }
+  };
+
+  pushRect(panelWrap);
+  if (!isPanelCollapsed && openMenu === 'spiders') {
+    pushRect(spidersMenu);
+  }
+  if (!isPanelCollapsed && openMenu === 'creatures') {
+    pushRect(creaturesMenu);
+  }
+  cachedPanelRects = rects;
 }
 
 function syncUI() {
@@ -454,6 +2032,7 @@ function syncUI() {
   btnPause.title = isPaused ? 'Пуск' : 'Пауза';
   btnPause.setAttribute('aria-label', isPaused ? 'Пуск' : 'Пауза');
   syncSteppers();
+  refreshPanelRectsCache();
 }
 
 function applyCanvasDprTransform() {
@@ -473,11 +2052,210 @@ function resizeCanvas() {
 
   applyCanvasDprTransform();
 
+  if (watcherEvent.phase !== 'idle') {
+    const padX = Math.min(90, viewportWidth * 0.15);
+    const padY = Math.min(80, viewportHeight * 0.15);
+    watcherEvent.x = clampVal(watcherEvent.x, padX, Math.max(padX + 10, viewportWidth - padX));
+    watcherEvent.y = clampVal(watcherEvent.y, padY, Math.max(padY + 10, viewportHeight - padY));
+    if (watcherEvent.holeMark) {
+      watcherEvent.holeMark.x = watcherEvent.x;
+      watcherEvent.holeMark.y = watcherEvent.y;
+    }
+  }
+
+  if (constellationEvent.phase !== 'idle') {
+    const padX = Math.min(110, viewportWidth * 0.16);
+    const padY = Math.min(100, viewportHeight * 0.16);
+    constellationEvent.x = clampVal(constellationEvent.x, padX, Math.max(padX + 10, viewportWidth - padX));
+    constellationEvent.y = clampVal(constellationEvent.y, padY, Math.max(padY + 10, viewportHeight - padY));
+  }
+
   for (const c of activeCreatures) {
     if (c && typeof c.resize === 'function') {
       c.resize(viewportWidth, viewportHeight);
     }
   }
+  refreshPanelRectsCache();
+  if (isPaused) {
+    render();
+  }
+}
+
+function drawWatcherHole(mark) {
+  const open = clampVal(mark.openProgress ?? 0, 0, 1);
+  if (open <= 0.01 || !Array.isArray(mark.points) || mark.points.length < 3) return;
+
+  const smoothOpen = open * open * (3 - 2 * open);
+
+  ctx.save();
+  ctx.translate(mark.x, mark.y);
+  ctx.rotate(mark.angle || 0);
+
+  const traceJaggedPath = (scaleMul) => {
+    ctx.beginPath();
+    mark.points.forEach((pt, idx) => {
+      let vScale = scaleMul;
+      if (mark.isHealing) {
+        const h = clampVal(pt.healAmount ?? 0, 0, 1);
+        const smoothH = h * h * (3 - 2 * h);
+        vScale *= (1 - smoothH);
+      }
+      const px = pt.x * vScale;
+      const py = pt.y * vScale;
+      if (idx === 0) {
+        ctx.moveTo(px, py);
+      } else {
+        ctx.lineTo(px, py);
+      }
+    });
+    ctx.closePath();
+  };
+
+  const tearFactor = mark.isHealing
+    ? clampVal(1 - (mark.healElapsed || 0) * 2.4, 0, 1)
+    : 1;
+  if (Array.isArray(mark.tears) && smoothOpen > 0.3 && tearFactor > 0.02) {
+    ctx.strokeStyle = `rgba(12, 12, 18, ${0.85 * tearFactor})`;
+    for (const t of mark.tears) {
+      const tx2 = t.x1 + (t.x2 - t.x1) * tearFactor;
+      const ty2 = t.y1 + (t.y2 - t.y1) * tearFactor;
+      ctx.lineWidth = t.width;
+      ctx.beginPath();
+      ctx.moveTo(t.x1 * smoothOpen, t.y1 * smoothOpen);
+      ctx.lineTo(tx2 * smoothOpen, ty2 * smoothOpen);
+      ctx.stroke();
+    }
+  }
+
+  traceJaggedPath(smoothOpen);
+  ctx.fillStyle = 'rgba(6, 6, 8, 0.96)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(28, 28, 36, 0.95)';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  const reveal = clampVal(mark.eyeReveal ?? 0, 0, 1);
+  if (reveal > 0.01 && !mark.isHealing && Array.isArray(mark.eyes) && mark.eyes.length > 0) {
+    ctx.save();
+    traceJaggedPath(smoothOpen * 0.95);
+    ctx.clip();
+
+    for (const eye of mark.eyes) {
+      const localReveal = clampVal((reveal - eye.appearDelay) / Math.max(0.15, 1 - eye.appearDelay), 0, 1);
+      const closeFactor = 1 - clampVal(eye.closeAmount ?? 0, 0, 1);
+      const effectiveReveal = localReveal * closeFactor;
+      if (effectiveReveal <= 0.01) continue;
+
+      const smoothReveal = effectiveReveal * effectiveReveal * (3 - 2 * effectiveReveal);
+      const driftX = Math.sin(eye.driftPhase) * eye.driftAmpX;
+      const driftY = Math.cos(eye.driftPhase * 0.82) * eye.driftAmpY;
+      const ex = (eye.baseOx + driftX) * smoothOpen;
+      const ey = (eye.baseOy + driftY + (1 - smoothReveal) * 3.5) * smoothOpen;
+
+      let blinkFactor = 1;
+      if (eye.blinking) {
+        const bT = clampVal(eye.blinkElapsed / Math.max(0.05, eye.blinkDuration), 0, 1);
+        blinkFactor = 1 - Math.sin(bT * Math.PI);
+      }
+
+      const openness = clampVal(smoothReveal * blinkFactor, 0.02, 1);
+      const rx = eye.rx * (0.86 + 0.14 * smoothReveal);
+      const ry = eye.ry * openness;
+
+      ctx.save();
+      ctx.translate(ex, ey);
+      ctx.rotate(eye.tilt);
+
+      const glowR = rx * 2.55;
+      const glow = ctx.createRadialGradient(0, 0, rx * 0.2, 0, 0, glowR);
+      glow.addColorStop(0, `hsla(${49 + eye.hueShift}, 100%, 60%, ${0.38 * smoothReveal * openness})`);
+      glow.addColorStop(0.55, `hsla(${44 + eye.hueShift}, 94%, 46%, ${0.14 * smoothReveal * openness})`);
+      glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+      ctx.fill();
+
+      const traceAlmond = () => {
+        ctx.beginPath();
+        ctx.moveTo(-rx, 0);
+        ctx.quadraticCurveTo(0, -ry * 1.42, rx, 0);
+        ctx.quadraticCurveTo(0, ry * 1.42, -rx, 0);
+        ctx.closePath();
+      };
+
+      traceAlmond();
+      const irisGrad = ctx.createRadialGradient(
+        eye.lookX * rx * 0.24,
+        eye.lookY * ry * 0.22,
+        0.8,
+        0,
+        0,
+        rx * 1.06
+      );
+      irisGrad.addColorStop(0, `hsla(${56 + eye.hueShift}, 100%, 78%, ${0.99 * smoothReveal})`);
+      irisGrad.addColorStop(0.52, `hsla(${48 + eye.hueShift}, 98%, 56%, ${0.98 * smoothReveal})`);
+      irisGrad.addColorStop(0.86, `hsla(${37 + eye.hueShift}, 90%, 35%, ${0.95 * smoothReveal})`);
+      irisGrad.addColorStop(1, `hsla(${28 + eye.hueShift}, 76%, 16%, ${0.94 * smoothReveal})`);
+      ctx.fillStyle = irisGrad;
+      ctx.fill();
+
+      if (openness > 0.14) {
+        ctx.save();
+        traceAlmond();
+        ctx.clip();
+
+        const px = eye.lookX * rx * 0.42;
+        const py = eye.lookY * ry * 0.34;
+        const pupilRx = rx * 0.23;
+        const pupilRy = Math.min(ry * 0.94, eye.ry * 0.82);
+
+        ctx.strokeStyle = `hsla(${56 + eye.hueShift}, 100%, 86%, ${0.65 * smoothReveal})`;
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        ctx.ellipse(px, py, pupilRx + 1.25, pupilRy + 0.9, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = `rgba(4, 3, 7, ${0.99 * smoothReveal})`;
+        ctx.beginPath();
+        ctx.ellipse(px, py, pupilRx, pupilRy, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = `rgba(255, 254, 236, ${0.92 * smoothReveal * openness})`;
+        ctx.beginPath();
+        ctx.arc(px - pupilRx * 0.65, py - pupilRy * 0.35, 1.45, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = `rgba(255, 248, 212, ${0.58 * smoothReveal * openness})`;
+        ctx.beginPath();
+        ctx.arc(px + pupilRx * 0.55, py + pupilRy * 0.38, 0.72, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+      }
+
+      traceAlmond();
+      ctx.strokeStyle = `rgba(6, 5, 10, ${0.96 * smoothReveal})`;
+      ctx.lineWidth = 1.45;
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    const depthR = Math.max(mark.baseRx, mark.baseRy) * smoothOpen;
+    const depthGrad = ctx.createRadialGradient(0, 0, depthR * 0.42, 0, 0, depthR * 1.08);
+    depthGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    depthGrad.addColorStop(0.78, 'rgba(3, 3, 6, 0.32)');
+    depthGrad.addColorStop(1, 'rgba(3, 3, 6, 0.94)');
+    ctx.fillStyle = depthGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, depthR * 1.12, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  ctx.restore();
 }
 
 function drawDamageMarks() {
@@ -488,6 +2266,11 @@ function drawDamageMarks() {
   ctx.lineJoin = 'round';
 
   for (const mark of damageMarks) {
+    if (mark.shape === 'watcher_hole') {
+      drawWatcherHole(mark);
+      continue;
+    }
+
     const scale = 1.45;
     ctx.save();
     ctx.translate(mark.x, mark.y);
@@ -495,29 +2278,47 @@ function drawDamageMarks() {
     ctx.scale(scale, scale);
 
     if (mark.shape === 'slit') {
-      const halfLen = mark.len * 0.52;
-      const halfThick = Math.max(2.6, mark.r * 0.34);
+      const h = mark.healing ? clampVal(mark.healProgress || 0, 0, 1) : 0;
+      const smoothH = h * h * (3 - 2 * h);
+      const lenScale = 1 - smoothH;
+      const thickScale = 1 - clampVal(smoothH * 1.25, 0, 1);
+      if (lenScale > 0.02) {
+        const halfLen = mark.len * 0.52 * lenScale;
+        const halfThick = Math.max(0.4, Math.max(2.6, mark.r * 0.34) * thickScale);
 
-      ctx.fillStyle = 'rgba(6, 6, 8, 0.94)';
-      ctx.strokeStyle = 'rgba(28, 28, 36, 0.95)';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(-halfLen, 0);
-      ctx.quadraticCurveTo(0, -halfThick, halfLen, 0);
-      ctx.quadraticCurveTo(0, halfThick, -halfLen, 0);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+        ctx.fillStyle = 'rgba(6, 6, 8, 0.94)';
+        ctx.strokeStyle = 'rgba(28, 28, 36, 0.95)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(-halfLen, 0);
+        ctx.quadraticCurveTo(0, -halfThick, halfLen, 0);
+        ctx.quadraticCurveTo(0, halfThick, -halfLen, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
     } else if (Array.isArray(mark.points) && mark.points.length > 0) {
       ctx.fillStyle = 'rgba(6, 6, 8, 0.94)';
       ctx.strokeStyle = 'rgba(28, 28, 36, 0.95)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       mark.points.forEach((pt, idx) => {
+        let vScale = 1;
+        if (mark.healing) {
+          const localH = clampVal(
+            ((mark.healProgress || 0) - (pt.healDelay || 0)) * (pt.healSpeed || 1),
+            0,
+            1
+          );
+          const smoothH = localH * localH * (3 - 2 * localH);
+          vScale = 1 - smoothH;
+        }
+        const px = pt.x * vScale;
+        const py = pt.y * vScale;
         if (idx === 0) {
-          ctx.moveTo(pt.x, pt.y);
+          ctx.moveTo(px, py);
         } else {
-          ctx.lineTo(pt.x, pt.y);
+          ctx.lineTo(px, py);
         }
       });
       ctx.closePath();
@@ -556,21 +2357,23 @@ function render() {
     }
   }
 
-  // 1. Мотыльки (включая кокон) — под пауками
+  drawSpiderSharedThread();
+
   for (const c of activeCreatures) {
     if (c && c.id === 'moth') {
       drawCreatureBodyOnly(c);
     }
   }
 
-  // 2. Пауки — поверх мотыльков/коконов и паутин
   for (const c of activeCreatures) {
     if (c && (c.id === 'spider' || c.id === 'realistic_spider')) {
       drawCreatureBodyOnly(c);
     }
   }
 
-  // 3. Светлячки — поверх пауков
+  drawSpiderDanceHearts();
+  drawConstellationGlow();
+
   for (const c of activeCreatures) {
     if (c && c.id === 'firefly') {
       drawCreatureBodyOnly(c);
@@ -578,17 +2381,13 @@ function render() {
   }
 }
 
-function isRectContainingPoint(el, px, py) {
-  if (!el) return false;
-  const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return false;
-  return px >= rect.left && px <= rect.right && py >= rect.top && py <= rect.bottom;
-}
-
 function isPointInPanel(px, py) {
-  if (isRectContainingPoint(panelWrap, px, py)) return true;
-  if (openMenu === 'spiders' && isRectContainingPoint(spidersMenu, px, py)) return true;
-  if (openMenu === 'creatures' && isRectContainingPoint(creaturesMenu, px, py)) return true;
+  for (let i = 0; i < cachedPanelRects.length; i += 1) {
+    const r = cachedPanelRects[i];
+    if (px >= r.left && px <= r.right && py >= r.top && py <= r.bottom) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -610,71 +2409,98 @@ function clearCursorPosition() {
   updateMousePassthrough(cursorX, cursorY);
 }
 
-let lastTimestamp = performance.now();
+function startLoop() {
+  if (rafId !== null || isPaused || document.hidden) return;
+  lastTimestamp = performance.now();
+  lastRenderTimestamp = 0;
+  rafId = requestAnimationFrame(loop);
+}
+
+function stopLoop() {
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+}
 
 function loop(now) {
-  if (!document.hidden) {
-    const size = getViewportSize();
-    const nextDpr = Math.max(1, window.devicePixelRatio || 1);
-    if (size.width !== viewportWidth || size.height !== viewportHeight || nextDpr !== currentDpr) {
-      resizeCanvas();
-    }
+  rafId = null;
+  if (isPaused || document.hidden) return;
 
-    const dt = Math.min((now - lastTimestamp) / 1000, 0.05);
-    if (!isPaused) {
-      const activeFireflies = chkFirefly.checked
-        ? firefliesPool.slice(0, desiredFireflyCount)
-        : [];
-      const activeMoths = chkMoth.checked
-        ? mothsPool.slice(0, desiredMothCount)
-        : [];
-      const activeGentleSpider = (chkGentleSpider.checked || isGentleSpiderLeaving()) && !gentleSpider.exitComplete
-        ? gentleSpider
-        : null;
-      const activeAcidSpider = (chkAcidSpider.checked || isAcidSpiderLeaving()) && !acidSpider.exitComplete
-        ? acidSpider
-        : null;
-      const createdWebs = collectCreatedWebs(
-        chkGentleSpider.checked ? gentleSpider : null,
-        chkAcidSpider.checked ? acidSpider : null
-      );
-      const ecosystemEvent = pollEcosystemEvent(now, activeMoths, activeAcidSpider);
+  rafId = requestAnimationFrame(loop);
 
-      for (const c of activeCreatures) {
-        if (!c || typeof c.update !== 'function') continue;
-        c.update(dt, cursorX, cursorY, viewportWidth, viewportHeight, {
-          boundsWidth: viewportWidth,
-          boundsHeight: viewportHeight,
-          damageMarks,
-          gentleSpider: activeGentleSpider,
-          acidSpider: activeAcidSpider,
-          fireflies: activeFireflies,
-          moths: activeMoths,
-          createdWebs,
-          ecosystemEvent
-        });
-      }
-
-      const exitingFinished =
-        (!chkGentleSpider.checked && gentleSpider.exitComplete) ||
-        (!chkAcidSpider.checked && acidSpider.exitComplete);
-      if (exitingFinished) {
-        rebuildActiveCreatures();
-      }
-    }
-    render();
-    if (cursorX > -5000 && cursorY > -5000) {
-      updateMousePassthrough(cursorX, cursorY);
-    }
+  if (lastRenderTimestamp !== 0 && now - lastRenderTimestamp < FRAME_INTERVAL_MS) {
+    return;
   }
+  lastRenderTimestamp = lastRenderTimestamp === 0
+    ? now
+    : now - ((now - lastRenderTimestamp) % FRAME_INTERVAL_MS);
+
+  const dt = Math.min((now - lastTimestamp) / 1000, 0.05);
   lastTimestamp = now;
 
-  requestAnimationFrame(loop);
+  const activeFireflies = chkFirefly.checked
+    ? firefliesPool.slice(0, desiredFireflyCount)
+    : [];
+  const activeMoths = chkMoth.checked
+    ? mothsPool.slice(0, desiredMothCount)
+    : [];
+  const activeGentleSpider = (chkGentleSpider.checked || isGentleSpiderLeaving()) && !gentleSpider.exitComplete
+    ? gentleSpider
+    : null;
+  const activeAcidSpider = (chkAcidSpider.checked || isAcidSpiderLeaving()) && !acidSpider.exitComplete
+    ? acidSpider
+    : null;
+  const createdWebs = collectCreatedWebs(
+    chkGentleSpider.checked ? gentleSpider : null,
+    chkAcidSpider.checked ? acidSpider : null
+  );
+  const ecosystemEvent = pollEcosystemEvent(now, activeMoths, activeAcidSpider);
+
+  updateWatcherEvent(dt, activeMoths);
+  updateDamageMarks(dt);
+  updateConstellationEvent(dt, activeFireflies);
+  updateSpiderEvent(dt);
+
+  for (const c of activeCreatures) {
+    if (!c || typeof c.update !== 'function') continue;
+    c.update(dt, cursorX, cursorY, viewportWidth, viewportHeight, {
+      boundsWidth: viewportWidth,
+      boundsHeight: viewportHeight,
+      damageMarks,
+      gentleSpider: activeGentleSpider,
+      acidSpider: activeAcidSpider,
+      fireflies: activeFireflies,
+      moths: activeMoths,
+      createdWebs,
+      ecosystemEvent,
+      watcherEvent: watcherEvent.phase !== 'idle' ? watcherEvent : null,
+      constellationEvent: constellationEvent.phase !== 'idle' ? constellationEvent : null,
+      spiderEvent: spiderEvent.phase !== 'idle' ? spiderEvent : null
+    });
+  }
+
+  const spiderExitingFinished =
+    (!chkGentleSpider.checked && gentleSpider.exitComplete) ||
+    (!chkAcidSpider.checked && acidSpider.exitComplete);
+  const smallCreatureExitingFinished = activeCreatures.some(
+    (c) => c && (c.id === 'moth' || c.id === 'firefly') && c.exitComplete
+  );
+  if (spiderExitingFinished || smallCreatureExitingFinished) {
+    rebuildActiveCreatures();
+  }
+
+  render();
+  if (cursorX > -5000 && cursorY > -5000) {
+    updateMousePassthrough(cursorX, cursorY);
+  }
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
-    lastTimestamp = performance.now();
+  if (document.hidden) {
+    stopLoop();
+  } else if (!isPaused) {
+    startLoop();
   }
 });
 
@@ -687,6 +2513,8 @@ window.addEventListener('resize', () => {
     syncUI();
   }
 });
+
+panelWrap.addEventListener('transitionend', refreshPanelRectsCache);
 
 window.addEventListener('mousemove', (e) => {
   cursorX = e.clientX;
@@ -724,9 +2552,17 @@ canvas.addEventListener('click', (e) => {
     if (nearestCreature.id === 'moth' && chkAcidSpider.checked && typeof acidSpider.attackMoth === 'function') {
       acidSpider.attackMoth(nearestCreature, true, activeMoths);
     } else if (nearestCreature.id === 'firefly' && typeof nearestCreature.toggleClicked === 'function') {
+      const isDancing = constellationEvent.participants.some((p) => p && p.firefly === nearestCreature);
       nearestCreature.toggleClicked(firefliesPool);
+      if (!isDancing && constellationEvent.phase !== 'idle') {
+        const nextHue = nearestCreature.clickWaveHue ?? nearestCreature.hue;
+        applyConstellationColorShift(nextHue);
+      }
     } else if (typeof nearestCreature.toggleClicked === 'function') {
       nearestCreature.toggleClicked(viewportWidth, viewportHeight);
+      if (gentleSpider.predatorMode || acidSpider.isClicked) {
+        cancelSpiderEvent(false);
+      }
     }
   }
 });
@@ -799,10 +2635,13 @@ btnMothPlus.addEventListener('click', (e) => {
 
 btnPause.addEventListener('click', () => {
   isPaused = !isPaused;
-  if (!isPaused) {
-    lastTimestamp = performance.now();
-  }
   syncUI();
+  if (isPaused) {
+    stopLoop();
+    render();
+  } else {
+    startLoop();
+  }
 });
 
 btnClearWeb.addEventListener('click', () => {
@@ -810,22 +2649,31 @@ btnClearWeb.addEventListener('click', () => {
   viewportWidth = size.width;
   viewportHeight = size.height;
 
+  cancelWatcherEvent(true);
+  cancelConstellationEvent(true);
+  cancelSpiderEvent(true);
+
   activeEcosystemEvent = null;
   activeEcosystemEventExpiresMs = 0;
+  seenTangledMothRefs = new WeakSet();
   lastKnownCocoonCount = 0;
 
   damageMarks.length = 0;
+  const clearedSet = new Set();
+
   for (const c of activeCreatures) {
     if (c && typeof c.clearWebs === 'function') {
       c.clearWebs(mothsPool, firefliesPool, viewportWidth, viewportHeight);
+      clearedSet.add(c);
     }
   }
-  if (typeof gentleSpider.clearWebs === 'function') {
+  if (!clearedSet.has(gentleSpider) && typeof gentleSpider.clearWebs === 'function') {
     gentleSpider.clearWebs(mothsPool, firefliesPool, viewportWidth, viewportHeight);
   }
-  if (typeof acidSpider.clearWebs === 'function') {
+  if (!clearedSet.has(acidSpider) && typeof acidSpider.clearWebs === 'function') {
     acidSpider.clearWebs(mothsPool, firefliesPool, viewportWidth, viewportHeight);
   }
+
   removeCocoonsForMoths(null);
   if (typeof acidSpider.clearPreyTarget === 'function') {
     acidSpider.clearPreyTarget();
@@ -837,7 +2685,13 @@ btnClearWeb.addEventListener('click', () => {
   acidSpider.threatDisplayTimer = 0;
 
   for (const f of firefliesPool) {
-    resetSingleFirefly(f);
+    if (!isCreatureLeaving(f)) {
+      resetSingleFirefly(f);
+    }
+  }
+
+  if (isPaused) {
+    render();
   }
 });
 
@@ -847,4 +2701,4 @@ btnQuit.addEventListener('click', () => {
 
 rebuildActiveCreatures();
 syncUI();
-requestAnimationFrame(loop);
+startLoop();
