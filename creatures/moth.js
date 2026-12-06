@@ -60,7 +60,13 @@ class Moth {
     this.hitRadius = options.hitRadius ?? 24;
     this.fearRadius = 95;
     this.hunterFearRadius = 112;
-    this.reset(boundsWidth, boundsHeight, true);
+    this.reset(boundsWidth, boundsHeight, true);// Сценарий 2: Перелив крыльев в хороводе светлячков
+    this.lightDanceBlend = 0;
+    this.lightDancePhase = 0;
+
+    // Сценарий 3: Короткий импульс испуга от Домовика-имитатора
+    this.fleeBoostTimer = 0;
+    this.fleeAngle = 0;
   }
 
   buildCocoonPattern() {
@@ -232,7 +238,20 @@ class Moth {
       this.tangleAnchorY = clamp(this.tangleAnchorY, this.margin, safeH);
     }
   }
-
+fleeFromPoint(px, py) {
+    const ang = Math.atan2(this.y - py, this.x - px) + (Math.random() - 0.5) * 0.5;
+    this.fleeAngle = ang;
+    this.fleeBoostTimer = 1.25;
+    if (this.state === 'piercing') {
+      this.state = 'flutter';
+      this.pauseTimer = 0;
+      this.wingFold = 0;
+    }
+    if (typeof this.angle === 'number') this.angle = ang;
+    if (typeof this.heading === 'number') this.heading = ang;
+    if (typeof this.vx === 'number') this.vx = Math.cos(ang) * 145;
+    if (typeof this.vy === 'number') this.vy = Math.sin(ang) * 145;
+  }
   isPointNear(px, py) {
     if (this.isEntering || this.isExiting || this.exitComplete) return false;
     if (this.state === 'cocooned' || this.state === 'eliminated') return false;
@@ -590,7 +609,24 @@ class Moth {
   }
 
   update(dt, cursorX, cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
-    if (this.exitComplete) return;
+    if (this.exitComplete) return;// Сценарий 2: Плавный перелив крылышек в хороводе светлячков
+    const mEv = context && context.mothLightEvent;
+    const inLightDance = Boolean(mEv && mEv.phase === 'orbiting' && mEv.targetMoth === this);
+    if (inLightDance) {
+      this.lightDanceBlend = Math.min(1, this.lightDanceBlend + dt * 2.2);
+      this.lightDancePhase += dt * 4.6;
+    } else if (this.lightDanceBlend > 0) {
+      this.lightDanceBlend = Math.max(0, this.lightDanceBlend - dt * 1.8);
+    }
+// Сценарий 3: Рывок отлёта при испуге
+    if (this.fleeBoostTimer > 0) {
+      this.fleeBoostTimer = Math.max(0, this.fleeBoostTimer - dt);
+      const speed = 155 * (0.4 + 0.6 * (this.fleeBoostTimer / 1.25));
+      const maxX = Math.max(this.margin + 10, (boundsWidth || 1280) - this.margin);
+      const maxY = Math.max(this.margin + 10, (boundsHeight || 720) - this.margin);
+      this.x = clamp(this.x + Math.cos(this.fleeAngle) * speed * dt, this.margin, maxX);
+      this.y = clamp(this.y + Math.sin(this.fleeAngle) * speed * dt, this.margin, maxY);
+    }
 
     const activeDamageMarks = Array.isArray(context.damageMarks) ? context.damageMarks : null;
     const w = Math.max(220, boundsWidth || context.boundsWidth || 1280);
@@ -854,14 +890,31 @@ class Moth {
 
     const shiftA = 0.5 + 0.5 * Math.sin(this.colorPhase);
     const shiftB = 0.5 + 0.5 * Math.cos(this.colorPhase * 0.85 + 1.2);
-    const wingTopColor =
-      shiftA > 0.5
-        ? `rgba(116, 58, 185, ${0.78 + 0.14 * shiftB})`
-        : `rgba(42, 74, 196, ${0.78 + 0.14 * shiftB})`;
-    const wingBotColor =
-      shiftB > 0.5
-        ? 'rgba(26, 28, 48, 0.88)'
-        : 'rgba(78, 42, 138, 0.86)';
+    const dance = clamp(this.lightDanceBlend || 0, 0, 1);
+    const shimmer = 0.5 + 0.5 * Math.sin(this.lightDancePhase || 0);
+
+    const baseTopR = shiftA > 0.5 ? 116 : 42;
+    const baseTopG = shiftA > 0.5 ? 58 : 74;
+    const baseTopB = shiftA > 0.5 ? 185 : 196;
+    const targetTopR = Math.round(255);
+    const targetTopG = Math.round(188 + shimmer * 64);
+    const targetTopB = Math.round(222 + shimmer * 33);
+    const topR = Math.round(baseTopR + (targetTopR - baseTopR) * dance);
+    const topG = Math.round(baseTopG + (targetTopG - baseTopG) * dance);
+    const topB = Math.round(baseTopB + (targetTopB - baseTopB) * dance);
+
+    const baseBotR = shiftB > 0.5 ? 26 : 78;
+    const baseBotG = shiftB > 0.5 ? 28 : 42;
+    const baseBotB = shiftB > 0.5 ? 48 : 138;
+    const targetBotR = Math.round(244 + shimmer * 11);
+    const targetBotG = Math.round(162 + shimmer * 80);
+    const targetBotB = Math.round(205 + shimmer * 48);
+    const botR = Math.round(baseBotR + (targetBotR - baseBotR) * dance);
+    const botG = Math.round(baseBotG + (targetBotG - baseBotG) * dance);
+    const botB = Math.round(baseBotB + (targetBotB - baseBotB) * dance);
+
+    const wingTopColor = `rgba(${topR}, ${topG}, ${topB}, ${0.78 + 0.14 * shiftB + 0.08 * dance})`;
+    const wingBotColor = `rgba(${botR}, ${botG}, ${botB}, ${0.86 + 0.08 * dance})`;
 
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';

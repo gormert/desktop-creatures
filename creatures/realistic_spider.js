@@ -1,67 +1,20 @@
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
-}
+const {
+  GENTLE_CUSTOM_WEB_BASE_RADIUS,
+  clamp,
+  randomBetween,
+  lerp,
+  heightSafe,
+  normalizeAngle,
+  lerpHexColor,
+  lerpRgbColor,
+  solveJoint
+} = require('./utils.js');
+const {
+  createPredatorWeb,
+  drawHunterCocoons,
+  drawHunterWebs
+} = require('./hunter_webs.js');
 
-function randomBetween(min, max) {
-  return min + Math.random() * (max - min);
-}
-
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
-function heightSafe(boundsHeight, margin) {
-  return Math.max(margin + 10, boundsHeight - margin);
-}
-
-function normalizeAngle(angle) {
-  let a = angle;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
-}
-
-function hexToRgb(hex) {
-  const clean = hex.replace('#', '');
-  const num = parseInt(clean, 16);
-  return {
-    r: (num >> 16) & 255,
-    g: (num >> 8) & 255,
-    b: num & 255
-  };
-}
-
-function lerpHexColor(hexA, hexB, t) {
-  const k = clamp(t, 0, 1);
-  const a = hexToRgb(hexA);
-  const b = hexToRgb(hexB);
-  const r = Math.round(a.r + (b.r - a.r) * k);
-  const g = Math.round(a.g + (b.g - a.g) * k);
-  const bl = Math.round(a.b + (b.b - a.b) * k);
-  return `rgb(${r}, ${g}, ${bl})`;
-}
-
-function lerpRgbColor(rgbA, rgbB, t) {
-  const k = clamp(t, 0, 1);
-  const parse = (str) => {
-    if (typeof str !== 'string' || !str) return [0, 0, 0];
-    if (str.startsWith('#')) {
-      const { r, g, b } = hexToRgb(str);
-      return [r, g, b];
-    }
-    const matched = str.match(/\d+/g);
-    if (!matched || matched.length < 3) return [0, 0, 0];
-    return matched.slice(0, 3).map(Number);
-  };
-  const [r1, g1, b1] = parse(rgbA);
-  const [r2, g2, b2] = parse(rgbB);
-  const r = Math.round(r1 + (r2 - r1) * k);
-  const g = Math.round(g1 + (g2 - g1) * k);
-  const b = Math.round(b1 + (b2 - b1) * k);
-  return `rgb(${r}, ${g}, ${b})`;
-}
-
-const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
 
 const PERSONALITY_ARCHETYPES = {
   aggressive: {
@@ -230,6 +183,7 @@ class RealisticSpider {
     this.weightShift = 0;
 
     this.isClicked = false;
+    this.archetypeClickCount = 0;
     this.time = randomBetween(0, 10);
 
     this.rollPersonality(options.archetype || null);
@@ -1095,33 +1049,11 @@ class RealisticSpider {
       }
     }
 
-    const snareWebs = this.collectSnareWebs(context);
     const tr = this.temperament;
     const isBusyHunting = this.state === 'hunt_moth' || this.state === 'wrap_cocoon';
 
     for (const moth of moths) {
       if (!this.isMothValidTarget(moth, moths)) continue;
-
-      if (!moth.tangledInWeb && moth.state !== 'targeted' && snareWebs.length > 0) {
-        for (const web of snareWebs) {
-          const dWeb = Math.hypot(moth.x - web.x, moth.y - web.y);
-          if (dWeb <= web.radius && Math.random() < dt * 2.1) {
-            const anchorPt = typeof moth.findClosestWebThreadPoint === 'function'
-              ? moth.findClosestWebThreadPoint(web)
-              : { x: moth.x, y: moth.y };
-            moth.tangledInWeb = web.ref;
-            moth.tangleTimer = 3.8;
-            moth.tangleAnchorX = anchorPt.x;
-            moth.tangleAnchorY = anchorPt.y;
-            moth.x = anchorPt.x;
-            moth.y = anchorPt.y;
-            if (!isBusyHunting) {
-              this.attackMoth(moth, true, moths);
-            }
-            break;
-          }
-        }
-      }
 
       if (moth.tangledInWeb && !isBusyHunting) {
         this.autoHuntCooldown = 1.6;
@@ -1257,6 +1189,15 @@ class RealisticSpider {
     if (this.state === 'exiting' || this.state === 'brush_cleanup' || this.exitComplete) return;
     const w = Math.max(200, boundsWidth || 1280);
     const h = Math.max(200, boundsHeight || 720);
+    this.archetypeClickCount = (this.archetypeClickCount || 0) + 1;
+    if (this.archetypeClickCount >= 3) {
+      this.archetypeClickCount = 0;
+      const otherKeys = ARCHETYPE_KEYS.filter((k) => k !== this.archetype);
+      const nextKey = otherKeys.length > 0
+        ? otherKeys[Math.floor(Math.random() * otherKeys.length)]
+        : null;
+      this.rollPersonality(nextKey);
+    }
     this.isClicked = !this.isClicked;
     if (this.isClicked) {
       if (this.state === 'weave') {
@@ -1325,463 +1266,15 @@ class RealisticSpider {
     this.targetY = fallback.y;
   }
 
-  makeThread(x1, y1, x2, y2, cx, cy, appearAt, alpha, width) {
-    const jitterX = randomBetween(-4.5, 4.5);
-    const jitterY = randomBetween(-4.5, 4.5);
-    return {
-      x1: x1 + randomBetween(-2.2, 2.2),
-      y1: y1 + randomBetween(-2.2, 2.2),
-      cx: cx + jitterX,
-      cy: cy + jitterY + randomBetween(1.5, 6.5),
-      x2: x2 + randomBetween(-2.2, 2.2),
-      y2: y2 + randomBetween(-2.2, 2.2),
-      appearAt: clamp(appearAt + randomBetween(-0.03, 0.03), 0, 0.9),
-      alpha: clamp(alpha * randomBetween(0.84, 1.16), 0.14, 0.6),
-      width: clamp(width * randomBetween(0.88, 1.15), 0.55, 1.1),
-      swayPhase: randomBetween(0, Math.PI * 2),
-      swayFreq: randomBetween(1.1, 2.4),
-      swayAmp: randomBetween(0.7, 2.1)
-    };
-  }
-
   buildPredatorWeb(boundsWidth, boundsHeight, context = {}) {
-    const safeH = heightSafe(boundsHeight, this.margin);
-    const maxW = Math.max(this.margin + 20, boundsWidth - this.margin);
-    const cx = clamp(this.x + randomBetween(-8, 8), this.margin, maxW);
-    const cy = clamp(this.y + randomBetween(-8, 8), this.margin, safeH);
-
-    const styles = ['predator_net', 'tripwire_fang', 'asym_web', 'funnel_snare', 'baffle_grid'];
-    const style = styles[Math.floor(Math.random() * styles.length)];
-    const baseRot = randomBetween(0, Math.PI * 2);
-    const scaleJitter = randomBetween(0.88, 1.14);
-
-    const rotLocal = (lx, ly) => {
-      const sx = lx * scaleJitter + randomBetween(-4, 4);
-      const sy = ly * scaleJitter + randomBetween(-4, 4);
-      const cosA = Math.cos(baseRot);
-      const sinA = Math.sin(baseRot);
-      return {
-        x: clamp(cx + sx * cosA - sy * sinA, this.margin, maxW),
-        y: clamp(cy + sx * sinA + sy * cosA, this.margin, safeH)
-      };
-    };
-
-    const anchors = [];
-    const threads = [];
-
-    if (style === 'predator_net') {
-      const anchorCount = 5 + Math.floor(Math.random() * 4);
-      for (let i = 0; i < anchorCount; i += 1) {
-        const angle = baseRot + (Math.PI * 2 * i) / anchorCount + randomBetween(-0.28, 0.28);
-        const dist = randomBetween(58, 112) * scaleJitter;
-        const ax = clamp(cx + Math.cos(angle) * dist, this.margin, maxW);
-        const ay = clamp(cy + Math.sin(angle) * dist, this.margin, safeH);
-        anchors.push({ x: ax, y: ay });
-
-        threads.push(
-          this.makeThread(
-            cx,
-            cy,
-            ax,
-            ay,
-            (cx + ax) * 0.5,
-            (cy + ay) * 0.5 + 3,
-            (i / anchorCount) * 0.36,
-            0.45,
-            0.8
-          )
-        );
-      }
-
-      for (let i = 0; i < anchors.length; i += 1) {
-        const a = anchors[i];
-        const next = anchors[(i + 1) % anchors.length];
-        if (Math.random() > 0.14) {
-          threads.push(
-            this.makeThread(
-              a.x,
-              a.y,
-              next.x,
-              next.y,
-              (a.x + next.x) * 0.5,
-              (a.y + next.y) * 0.5 + 5,
-              0.36 + (i / anchorCount) * 0.34,
-              0.36,
-              0.75
-            )
-          );
-        }
-
-        if (i % 2 === 0 || Math.random() < 0.35) {
-          const across = anchors[(i + 2) % anchors.length];
-          threads.push(
-            this.makeThread(
-              a.x,
-              a.y,
-              across.x,
-              across.y,
-              cx,
-              cy,
-              0.55 + (i / anchorCount) * 0.35,
-              0.3,
-              0.7
-            )
-          );
-        }
-      }
-    } else if (style === 'tripwire_fang') {
-      const rawPoints = [
-        rotLocal(-88, -32),
-        rotLocal(-34, -68),
-        rotLocal(28, -48),
-        rotLocal(92, -16),
-        rotLocal(54, 46),
-        rotLocal(-6, 76),
-        rotLocal(-68, 42)
-      ];
-
-      for (let i = 0; i < rawPoints.length; i += 1) {
-        anchors.push(rawPoints[i]);
-        const p1 = rawPoints[i];
-        const p2 = rawPoints[(i + 1) % rawPoints.length];
-        threads.push(
-          this.makeThread(
-            p1.x,
-            p1.y,
-            p2.x,
-            p2.y,
-            (p1.x + p2.x) * 0.5,
-            (p1.y + p2.y) * 0.5,
-            (i / rawPoints.length) * 0.42,
-            0.44,
-            0.82
-          )
-        );
-      }
-
-      const snareHub = rotLocal(-12 + randomBetween(-8, 8), 6 + randomBetween(-8, 8));
-      for (let i = 0; i < rawPoints.length; i += 1) {
-        if (i % 2 === 1 && Math.random() < 0.55) continue;
-        const pt = rawPoints[i];
-        threads.push(
-          this.makeThread(
-            snareHub.x,
-            snareHub.y,
-            pt.x,
-            pt.y,
-            (snareHub.x + pt.x) * 0.5,
-            (snareHub.y + pt.y) * 0.5,
-            0.35 + (i / rawPoints.length) * 0.4,
-            0.34,
-            0.72
-          )
-        );
-      }
-
-      const innerIdx = [0, 2, 4, 6];
-      for (let j = 0; j < innerIdx.length; j += 1) {
-        const a = rawPoints[innerIdx[j]];
-        const b = rawPoints[innerIdx[(j + 1) % innerIdx.length]];
-        threads.push(
-          this.makeThread(
-            a.x,
-            a.y,
-            b.x,
-            b.y,
-            (a.x + b.x) * 0.5,
-            (a.y + b.y) * 0.5,
-            0.55 + j * 0.1,
-            0.28,
-            0.68
-          )
-        );
-      }
-    } else if (style === 'asym_web') {
-      const spine = [
-        rotLocal(-104, -24),
-        rotLocal(-42, -38),
-        rotLocal(22, -26),
-        rotLocal(98, 14)
-      ];
-      const lower = [
-        rotLocal(-78, 36),
-        rotLocal(-18, 56),
-        rotLocal(48, 48),
-        rotLocal(84, 34)
-      ];
-
-      for (let i = 0; i < spine.length; i += 1) {
-        anchors.push(spine[i], lower[i]);
-
-        if (i < spine.length - 1) {
-          threads.push(
-            this.makeThread(
-              spine[i].x,
-              spine[i].y,
-              spine[i + 1].x,
-              spine[i + 1].y,
-              (spine[i].x + spine[i + 1].x) * 0.5,
-              (spine[i].y + spine[i + 1].y) * 0.5 - 5,
-              i * 0.12,
-              0.44,
-              0.85
-            ),
-            this.makeThread(
-              lower[i].x,
-              lower[i].y,
-              lower[i + 1].x,
-              lower[i + 1].y,
-              (lower[i].x + lower[i + 1].x) * 0.5,
-              (lower[i].y + lower[i + 1].y) * 0.5 + 7,
-              0.16 + i * 0.12,
-              0.36,
-              0.75
-            )
-          );
-        }
-
-        threads.push(
-          this.makeThread(
-            spine[i].x,
-            spine[i].y,
-            lower[i].x,
-            lower[i].y,
-            (spine[i].x + lower[i].x) * 0.5 + 4,
-            (spine[i].y + lower[i].y) * 0.5,
-            0.34 + i * 0.11,
-            0.32,
-            0.72
-          )
-        );
-
-        if (i < spine.length - 1 && Math.random() > 0.2) {
-          threads.push(
-            this.makeThread(
-              spine[i].x,
-              spine[i].y,
-              lower[i + 1].x,
-              lower[i + 1].y,
-              (spine[i].x + lower[i + 1].x) * 0.5,
-              (spine[i].y + lower[i + 1].y) * 0.5,
-              0.5 + i * 0.12,
-              0.25,
-              0.68
-            )
-          );
-        }
-      }
-    } else if (style === 'funnel_snare') {
-      const mouthTop = rotLocal(-96, -54 + randomBetween(-8, 8));
-      const mouthMidTop = rotLocal(-84, -18 + randomBetween(-6, 6));
-      const mouthMidBot = rotLocal(-82, 22 + randomBetween(-6, 6));
-      const mouthBot = rotLocal(-92, 58 + randomBetween(-8, 8));
-
-      const throatTop = rotLocal(26, -15 + randomBetween(-4, 4));
-      const throatBot = rotLocal(28, 17 + randomBetween(-4, 4));
-      const tunnelTip = rotLocal(86, 3 + randomBetween(-6, 6));
-
-      const mouthPts = [mouthTop, mouthMidTop, mouthMidBot, mouthBot];
-      anchors.push(mouthTop, throatTop, tunnelTip, throatBot, mouthBot);
-
-      for (let i = 0; i < mouthPts.length - 1; i += 1) {
-        const a = mouthPts[i];
-        const b = mouthPts[i + 1];
-        threads.push(
-          this.makeThread(
-            a.x,
-            a.y,
-            b.x,
-            b.y,
-            (a.x + b.x) * 0.5 - 5,
-            (a.y + b.y) * 0.5,
-            i * 0.1,
-            0.42,
-            0.8
-          )
-        );
-      }
-
-      threads.push(
-        this.makeThread(
-          mouthTop.x,
-          mouthTop.y,
-          throatTop.x,
-          throatTop.y,
-          (mouthTop.x + throatTop.x) * 0.5,
-          (mouthTop.y + throatTop.y) * 0.5 + 8,
-          0.22,
-          0.46,
-          0.85
-        ),
-        this.makeThread(
-          mouthBot.x,
-          mouthBot.y,
-          throatBot.x,
-          throatBot.y,
-          (mouthBot.x + throatBot.x) * 0.5,
-          (mouthBot.y + throatBot.y) * 0.5 + 9,
-          0.28,
-          0.46,
-          0.85
-        ),
-        this.makeThread(
-          throatTop.x,
-          throatTop.y,
-          tunnelTip.x,
-          tunnelTip.y,
-          (throatTop.x + tunnelTip.x) * 0.5,
-          (throatTop.y + tunnelTip.y) * 0.5 + 4,
-          0.46,
-          0.4,
-          0.78
-        ),
-        this.makeThread(
-          throatBot.x,
-          throatBot.y,
-          tunnelTip.x,
-          tunnelTip.y,
-          (throatBot.x + tunnelTip.x) * 0.5,
-          (throatBot.y + tunnelTip.y) * 0.5 + 5,
-          0.52,
-          0.4,
-          0.78
-        )
-      );
-
-      for (let i = 0; i < mouthPts.length; i += 1) {
-        if (Math.random() < 0.25) continue;
-        const pt = mouthPts[i];
-        const midTarget = i < 2 ? throatTop : throatBot;
-        threads.push(
-          this.makeThread(
-            pt.x,
-            pt.y,
-            midTarget.x,
-            midTarget.y,
-            (pt.x + midTarget.x) * 0.5,
-            (pt.y + midTarget.y) * 0.5 + 5,
-            0.58 + i * 0.09,
-            0.3,
-            0.7
-          )
-        );
-      }
-    } else {
-      const topRow = [
-        rotLocal(-86, -34 + randomBetween(-6, 6)),
-        rotLocal(-28, -42 + randomBetween(-6, 6)),
-        rotLocal(34, -36 + randomBetween(-6, 6)),
-        rotLocal(90, -28 + randomBetween(-6, 6))
-      ];
-      const botRow = [
-        rotLocal(-80, 32 + randomBetween(-6, 6)),
-        rotLocal(-22, 40 + randomBetween(-6, 6)),
-        rotLocal(38, 34 + randomBetween(-6, 6)),
-        rotLocal(86, 28 + randomBetween(-6, 6))
-      ];
-      const guyAnchors = [
-        rotLocal(-54, -74),
-        rotLocal(46, -72),
-        rotLocal(-48, 74),
-        rotLocal(52, 72)
-      ];
-
-      anchors.push(...topRow, ...botRow);
-
-      for (let i = 0; i < topRow.length - 1; i += 1) {
-        threads.push(
-          this.makeThread(
-            topRow[i].x,
-            topRow[i].y,
-            topRow[i + 1].x,
-            topRow[i + 1].y,
-            (topRow[i].x + topRow[i + 1].x) * 0.5,
-            (topRow[i].y + topRow[i + 1].y) * 0.5 + 6,
-            i * 0.1,
-            0.42,
-            0.8
-          ),
-          this.makeThread(
-            botRow[i].x,
-            botRow[i].y,
-            botRow[i + 1].x,
-            botRow[i + 1].y,
-            (botRow[i].x + botRow[i + 1].x) * 0.5,
-            (botRow[i].y + botRow[i + 1].y) * 0.5 + 8,
-            0.14 + i * 0.1,
-            0.38,
-            0.76
-          )
-        );
-      }
-
-      for (let i = 0; i < topRow.length; i += 1) {
-        threads.push(
-          this.makeThread(
-            topRow[i].x,
-            topRow[i].y,
-            botRow[i].x,
-            botRow[i].y,
-            (topRow[i].x + botRow[i].x) * 0.5,
-            (topRow[i].y + botRow[i].y) * 0.5 + 4,
-            0.34 + i * 0.1,
-            0.34,
-            0.72
-          )
-        );
-
-        if (i < topRow.length - 1 && Math.random() > 0.22) {
-          threads.push(
-            this.makeThread(
-              topRow[i].x,
-              topRow[i].y,
-              botRow[i + 1].x,
-              botRow[i + 1].y,
-              (topRow[i].x + botRow[i + 1].x) * 0.5,
-              (topRow[i].y + botRow[i + 1].y) * 0.5 + 3,
-              0.52 + i * 0.11,
-              0.27,
-              0.68
-            )
-          );
-        }
-      }
-
-      const guyPairs = [
-        [topRow[0], guyAnchors[0], -3],
-        [topRow[2], guyAnchors[1], -3],
-        [botRow[0], guyAnchors[2], 5],
-        [botRow[2], guyAnchors[3], 5]
-      ];
-      guyPairs.forEach(([src, dst, yShift], idx) => {
-        if (Math.random() < 0.2) return;
-        threads.push(
-          this.makeThread(
-            src.x,
-            src.y,
-            dst.x,
-            dst.y,
-            (src.x + dst.x) * 0.5,
-            (src.y + dst.y) * 0.5 + yShift,
-            0.62 + idx * 0.06,
-            0.3,
-            0.68
-          )
-        );
-      });
-    }
-
-    const newWeb = {
-      style,
-      centerX: cx,
-      centerY: cy,
-      radius: 98,
-      progress: 0,
-      threads,
-      waypoints: anchors,
-      waypointIndex: 0,
-      createdAt: this.time
-    };
+    const newWeb = createPredatorWeb(
+      this.x,
+      this.y,
+      this.margin,
+      boundsWidth,
+      boundsHeight,
+      this.time
+    );
 
     if (this.webs.length >= MAX_HUNTER_WEBS) {
       const removed = this.webs.shift();
@@ -2550,164 +2043,13 @@ class RealisticSpider {
 
   drawCocoonsAndWebs(ctx) {
     if (this.state === 'exiting' || this.exitComplete) return;
-    const waveTime = performance.now() * 0.001;
-
-    for (let idx = 0; idx < this.cocoons.length; idx += 1) {
-      const c = this.cocoons[idx];
-      if (!c || c.alpha <= 0.01) continue;
-
-      if (!c.pattern) {
-        const spokesCount = 5 + Math.floor(Math.random() * 4);
-        const baseAngle = randomBetween(0, Math.PI * 2);
-        const tilt = randomBetween(-0.4, 0.4);
-        const scaleX = randomBetween(0.64, 0.82);
-        const scaleY = randomBetween(0.95, 1.16);
-        const ringCount = Math.random() < 0.65 ? 2 : 1;
-        const spokeSpecs = Array.from({ length: spokesCount }, (_, sIdx) => ({
-          angle: baseAngle + (Math.PI * 2 * sIdx) / spokesCount + randomBetween(-0.14, 0.14),
-          lenScale: randomBetween(0.82, 1.18),
-          phase: randomBetween(0, Math.PI * 2),
-          freq: randomBetween(1.2, 2.2),
-          amp: randomBetween(1.1, 2.1),
-          sag: randomBetween(0.6, 2.4)
-        }));
-
-        c.pattern = {
-          spokesCount,
-          tilt,
-          scaleX,
-          scaleY,
-          ringCount,
-          spokeSpecs
-        };
-      }
-
-      const p = c.pattern;
-      const netRadius = 48 * Math.max(0.2, c.weaveProgress);
-
-      ctx.save();
-      ctx.globalAlpha = c.alpha;
-      ctx.lineCap = 'round';
-
-      if (c.weaveProgress > 0.05) {
-        for (let i = 0; i < p.spokeSpecs.length; i += 1) {
-          const sp = p.spokeSpecs[i];
-          const endX = c.x + Math.cos(sp.angle) * netRadius * sp.lenScale;
-          const endY = c.y + Math.sin(sp.angle) * netRadius * sp.lenScale;
-          const tremorX = Math.sin(waveTime * sp.freq + sp.phase) * sp.amp;
-          const tremorY = Math.cos(waveTime * (sp.freq * 0.85) + sp.phase) * sp.amp + sp.sag;
-
-          ctx.strokeStyle = `rgba(242, 246, 252, ${0.42 * c.weaveProgress})`;
-          ctx.lineWidth = 0.85;
-          ctx.beginPath();
-          ctx.moveTo(c.x, c.y);
-          ctx.quadraticCurveTo(
-            (c.x + endX) * 0.5 + tremorX,
-            (c.y + endY) * 0.5 + tremorY,
-            endX,
-            endY
-          );
-          ctx.stroke();
-        }
-
-        for (let ring = 1; ring <= p.ringCount; ring += 1) {
-          const r = netRadius * (ring * (p.ringCount === 1 ? 0.56 : 0.46));
-          ctx.strokeStyle = `rgba(235, 240, 250, ${0.32 * c.weaveProgress})`;
-          ctx.lineWidth = 0.75;
-          ctx.beginPath();
-          for (let i = 0; i <= p.spokesCount; i += 1) {
-            const sp = p.spokeSpecs[i % p.spokesCount];
-            const tremorX = Math.sin(waveTime * sp.freq + sp.phase + ring) * sp.amp;
-            const tremorY = Math.cos(waveTime * sp.freq + sp.phase + ring) * sp.amp + 1.5 * ring;
-            const px = c.x + Math.cos(sp.angle) * r + tremorX;
-            const py = c.y + Math.sin(sp.angle) * r + tremorY;
-            if (i === 0) ctx.moveTo(px, py);
-            else ctx.lineTo(px, py);
-          }
-          ctx.stroke();
-        }
-      }
-
-      ctx.fillStyle = 'rgba(226, 224, 234, 0.9)';
-      ctx.strokeStyle = 'rgba(128, 122, 148, 0.8)';
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.ellipse(c.x, c.y, c.radius * p.scaleX, c.radius * p.scaleY, p.tilt, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.restore();
-    }
+    drawHunterCocoons(ctx, this.cocoons);
   }
 
   drawWeb(ctx) {
     if (this.state === 'exiting' || this.exitComplete) return;
-    if (!Array.isArray(this.webs) || this.webs.length === 0) return;
-
-    ctx.save();
-    ctx.lineCap = 'round';
-
-    for (const web of this.webs) {
-      if (!web || web.progress <= 0) continue;
-
-      for (const th of web.threads) {
-        if (web.progress <= th.appearAt) continue;
-        const localT = clamp((web.progress - th.appearAt) / 0.24, 0, 1);
-        const steps = 10;
-        const maxStep = Math.max(1, Math.floor(steps * localT));
-        const swayX = Math.sin(this.time * th.swayFreq + th.swayPhase) * th.swayAmp;
-        const swayY = Math.cos(this.time * (th.swayFreq * 0.8) + th.swayPhase) * th.swayAmp;
-
-        ctx.strokeStyle = `rgba(244, 247, 252, ${th.alpha * localT})`;
-        ctx.lineWidth = th.width;
-        ctx.beginPath();
-
-        for (let s = 0; s <= maxStep; s += 1) {
-          const t = s / steps;
-          const inv = 1 - t;
-          const bendWeight = 4 * t * inv;
-          const px = inv * inv * th.x1 + 2 * inv * t * th.cx + t * t * th.x2 + swayX * bendWeight;
-          const py = inv * inv * th.y1 + 2 * inv * t * th.cy + t * t * th.y2 + swayY * bendWeight;
-          if (s === 0) {
-            ctx.moveTo(px, py);
-          } else {
-            ctx.lineTo(px, py);
-          }
-        }
-        ctx.stroke();
-      }
-    }
-
-    if (this.state === 'weave' && this.activeWeb && this.activeWeb.progress < 1) {
-      const web = this.activeWeb;
-      const spinnerPos = this.localToWorld(0, -14, this.x, this.y, this.heading);
-      const wp = web.waypoints[web.waypointIndex] || { x: web.centerX, y: web.centerY };
-
-      ctx.strokeStyle = 'rgba(248, 250, 255, 0.78)';
-      ctx.lineWidth = 0.75;
-      ctx.setLineDash([3, 2]);
-      ctx.beginPath();
-      ctx.moveTo(spinnerPos.x, spinnerPos.y);
-      ctx.lineTo(wp.x, wp.y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
-    ctx.restore();
-  }
-
-  solveJoint(hipX, hipY, footX, footY, len1, len2, bendSign) {
-    const dx = footX - hipX;
-    const dy = footY - hipY;
-    const dist = Math.max(4, Math.min(len1 + len2 - 1.5, Math.hypot(dx, dy)));
-    const baseAng = Math.atan2(dy, dx);
-    const cosA = clamp((len1 * len1 + dist * dist - len2 * len2) / (2 * len1 * dist), -1, 1);
-    const angOffset = Math.acos(cosA) * bendSign;
-
-    return {
-      jointX: hipX + Math.cos(baseAng + angOffset) * len1,
-      jointY: hipY + Math.sin(baseAng + angOffset) * len1
-    };
+    const spinnerPos = this.localToWorld(0, -14, this.x, this.y, this.heading);
+    drawHunterWebs(ctx, this.webs, this.state, this.activeWeb, spinnerPos, this.time);
   }
 
   draw(ctx, options = {}) {
@@ -2831,7 +2173,7 @@ class RealisticSpider {
       }
 
       const bendSign = cfg.side === 1 ? -1 : 1;
-      const joint = this.solveJoint(
+      const joint = solveJoint(
         hipWorld.x,
         hipWorld.y,
         targetFootX,

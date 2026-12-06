@@ -196,7 +196,75 @@ const watcherEvent = {
   holeMark: null,
   eyes: []
 };
+const mothLightEvent = {
+  phase: 'idle',
+  timer: 0,
+  cooldown: 45, // первый запуск чуть быстрее, дальше откат 2-3 мин
+  targetMoth: null,
+  participants: []
+};
 
+function updateMothLightEvent(dt, activeMothsList, activeFirefliesList) {
+  const noSpiders =
+    (!chkGentleSpider.checked && gentleSpider.exitComplete) &&
+    (!chkAcidSpider.checked && acidSpider.exitComplete);
+
+  const activeMoths = Array.isArray(activeMothsList)
+    ? activeMothsList.filter((m) => m && !m.exitComplete && !m.tangledInWeb)
+    : [];
+  const freeFireflies = Array.isArray(activeFirefliesList)
+    ? activeFirefliesList.filter((f) => f && !f.exitComplete && !f.isHidden && !f.isConsumed && !f.isTangled && (f.gratitudeTimer || 0) <= 0)
+    : [];
+
+  if (!noSpiders || activeMoths.length === 0 || freeFireflies.length < 2) {
+    mothLightEvent.phase = 'idle';
+    mothLightEvent.targetMoth = null;
+    mothLightEvent.participants = [];
+    return;
+  }
+
+  if (mothLightEvent.phase === 'idle') {
+    mothLightEvent.cooldown = Math.max(0, mothLightEvent.cooldown - dt);
+    if (mothLightEvent.cooldown <= 0) {
+      const target = activeMoths[Math.floor(Math.random() * activeMoths.length)];
+      const sorted = freeFireflies
+        .slice()
+        .sort((a, b) => Math.hypot(a.x - target.x, a.y - target.y) - Math.hypot(b.x - target.x, b.y - target.y));
+      const count = Math.min(sorted.length, Math.random() < 0.5 ? 2 : 3);
+
+      mothLightEvent.targetMoth = target;
+      mothLightEvent.participants = sorted.slice(0, count).map((ff, idx) => ({
+        firefly: ff,
+        angle: (Math.PI * 2 * idx) / count,
+        radius: 36 + idx * 7,
+        speed: (idx % 2 === 0 ? 1 : -1) * (2.2 + Math.random() * 0.7),
+        targetX: target.x,
+        targetY: target.y
+      }));
+      mothLightEvent.phase = 'orbiting';
+      mothLightEvent.timer = 5.5 + Math.random() * 1.8;
+    }
+    return;
+  }
+
+  if (mothLightEvent.phase === 'orbiting') {
+    mothLightEvent.timer -= dt;
+    const m = mothLightEvent.targetMoth;
+    if (!m || m.exitComplete || m.tangledInWeb || mothLightEvent.timer <= 0) {
+      mothLightEvent.phase = 'idle';
+      mothLightEvent.targetMoth = null;
+      mothLightEvent.participants = [];
+      mothLightEvent.cooldown = 120 + Math.random() * 60;
+      return;
+    }
+
+    for (const p of mothLightEvent.participants) {
+      p.angle += p.speed * dt;
+      p.targetX = m.x + Math.cos(p.angle) * p.radius;
+      p.targetY = m.y + Math.sin(p.angle) * (p.radius * 0.78);
+    }
+  }
+}
 // Состояние пасхалки «Живое созвездие»
 const constellationEvent = {
   phase: 'idle',
@@ -1196,18 +1264,38 @@ function updateWatcherEvent(dt, activeMoths) {
 }
 
 function updateDamageMarks(dt) {
+  const hunterAbsent = !chkAcidSpider.checked && acidSpider.exitComplete;
+
   for (let i = damageMarks.length - 1; i >= 0; i -= 1) {
     const mark = damageMarks[i];
-    if (!mark || mark.isWatcherHole || !mark.healing) continue;
+    if (!mark || mark.isWatcherHole) continue;
+
+    // Без Мисливця мелкие дыры начинают затягиваться сами — хаотично и быстрее
+    if (hunterAbsent && !mark.healing) {
+      mark.healing = true;
+      mark.healProgress = 0;
+      mark.healDelay = randBetween(120, 180);
+      mark.healSpeed = randBetween(1.15, 2.25);
+    }
+
+    if (!mark.healing) continue;
 
     if (mark.healDelay > 0) {
       mark.healDelay = Math.max(0, mark.healDelay - dt);
       continue;
     }
 
-    mark.healProgress = (mark.healProgress || 0) + dt * (mark.healSpeed || 0.85);
+    const speedMult = hunterAbsent ? 1.45 : 1.0;
+    mark.healProgress = (mark.healProgress || 0) + dt * (mark.healSpeed || 0.85) * speedMult;
     const doneLimit = mark.shape === 'slit' ? 1.0 : 1.35;
     if (mark.healProgress >= doneLimit) {
+      const ownerUid = mark.mothUid ?? mark.ownerId;
+      if (ownerUid !== undefined && Array.isArray(mothsPool)) {
+        const ownerMoth = mothsPool.find((m) => m && m.uid === ownerUid);
+        if (ownerMoth && typeof ownerMoth.holesMade === 'number') {
+          ownerMoth.holesMade = Math.max(0, ownerMoth.holesMade - 1);
+        }
+      }
       damageMarks.splice(i, 1);
     }
   }
@@ -2460,6 +2548,7 @@ function loop(now) {
   updateWatcherEvent(dt, activeMoths);
   updateDamageMarks(dt);
   updateConstellationEvent(dt, activeFireflies);
+  updateMothLightEvent(dt, activeMoths, activeFireflies);
   updateSpiderEvent(dt);
 
   for (const c of activeCreatures) {
@@ -2476,6 +2565,7 @@ function loop(now) {
       ecosystemEvent,
       watcherEvent: watcherEvent.phase !== 'idle' ? watcherEvent : null,
       constellationEvent: constellationEvent.phase !== 'idle' ? constellationEvent : null,
+      mothLightEvent,
       spiderEvent: spiderEvent.phase !== 'idle' ? spiderEvent : null
     });
   }
@@ -2652,6 +2742,9 @@ btnClearWeb.addEventListener('click', () => {
   cancelWatcherEvent(true);
   cancelConstellationEvent(true);
   cancelSpiderEvent(true);
+  mothLightEvent.phase = 'idle';
+  mothLightEvent.targetMoth = null;
+  mothLightEvent.participants = [];
 
   activeEcosystemEvent = null;
   activeEcosystemEventExpiresMs = 0;
