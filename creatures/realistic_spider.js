@@ -60,7 +60,7 @@ const PERSONALITY_ARCHETYPES = {
 };
 
 const ARCHETYPE_KEYS = Object.keys(PERSONALITY_ARCHETYPES);
-const MAX_HUNTER_WEBS = 2;
+const MAX_HUNTER_WEBS = 3;
 const AUTO_HUNT_HOLE_THRESHOLD = 10;
 
 class RealisticSpider {
@@ -72,6 +72,8 @@ class RealisticSpider {
     this.standoffDistance = options.standoffDistance ?? 68;
     this.hitRadius = options.hitRadius ?? 50;
     this.gentleClearanceRadius = options.gentleClearanceRadius ?? 46;
+    this.stickClearanceRadius = options.stickClearanceRadius ?? 110;
+    this.activeStickInsects = [];
 
     this.temperament = {
       aggression: 0.6,
@@ -343,6 +345,10 @@ class RealisticSpider {
     if (!spiderEvent || spiderEvent.phase === 'idle' || this.isEnteringFromEdge || this.isClicked) {
       this.clearSpiderEventAnim(dt);
       return false;
+    }
+   if (this.state === 'weave') {
+      this.rememberInterruptedWeb();
+      this.state = 'prowl';
     }
 
     const partnerX = gentleSpider ? gentleSpider.x : spiderEvent.centerX;
@@ -822,6 +828,14 @@ class RealisticSpider {
     };
   }
 
+  isNearStickInsect(x, y, radius = 155) {
+    if (!Array.isArray(this.activeStickInsects) || this.activeStickInsects.length === 0) return false;
+    for (const s of this.activeStickInsects) {
+      if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
+      if (Math.hypot(x - s.x, y - s.y) < radius) return true;
+    }
+    return false;
+  }
   constrainPosition(boundsWidth, boundsHeight, context = {}, allowEdge = false) {
     if (allowEdge || this.state === 'exiting' || this.state === 'brush_cleanup' || this.isEnteringFromEdge) return;
 
@@ -866,6 +880,27 @@ class RealisticSpider {
           const push = (this.gentleClearanceRadius - gDist) * 0.55;
           this.x = clamp(this.x + gnx * push, this.margin, maxW);
           this.y = clamp(this.y + gny * push, this.margin, safeH);
+        }
+      }
+    }
+    const stickList = Array.isArray(context.stickInsects) ? context.stickInsects : this.activeStickInsects;
+    if ((this.state === 'prowl' || this.state === 'weave') && Array.isArray(stickList)) {
+      for (const s of stickList) {
+        if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
+        const sdx = this.x - s.x;
+        const sdy = this.y - s.y;
+        const sDist = Math.hypot(sdx, sdy);
+        if (sDist < this.stickClearanceRadius) {
+          const snx = sDist > 0.001 ? sdx / sDist : Math.cos(this.heading);
+          const sny = sDist > 0.001 ? sdy / sDist : Math.sin(this.heading);
+          const push = (this.stickClearanceRadius - sDist) * 0.28;
+          this.x = clamp(this.x + snx * push, this.margin, maxW);
+          this.y = clamp(this.y + sny * push, this.margin, safeH);
+
+          // Если в режиме prowl упёрлись в Кристала — сразу меняем цель, чтобы не дрожать на границе
+          if (this.state === 'prowl' && Math.hypot(this.targetX - s.x, this.targetY - s.y) < this.stickClearanceRadius + 20) {
+            this.pickNextTarget(boundsWidth, boundsHeight);
+          }
         }
       }
     }
@@ -1071,7 +1106,7 @@ class RealisticSpider {
       if (!isBusyHunting && this.autoHuntCooldown <= 0) {
         const distToMoth = Math.hypot(moth.x - this.x, moth.y - this.y);
         const noticeRadius = 165 + tr.aggression * 90 + tr.vigilance * 45;
-        const huntChancePerSec = 0.045 + tr.aggression * 0.15 + tr.impulsivity * 0.09;
+        const huntChancePerSec = (0.045 + tr.aggression * 0.15 + tr.impulsivity * 0.09) * (1 - (this.idleBlend || 0) * 0.65);
         if (distToMoth <= noticeRadius && Math.random() < dt * huntChancePerSec) {
           this.autoHuntCooldown = 3.0;
           this.attackMoth(moth, tr.aggression >= 0.6 || tr.impulsivity >= 0.65, moths);
@@ -1254,7 +1289,7 @@ class RealisticSpider {
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const tx = randomBetween(this.margin, maxW);
       const ty = randomBetween(this.margin, safeH);
-      if (Math.hypot(tx, ty) > 265) {
+      if (Math.hypot(tx, ty) > 265 && !this.isNearStickInsect(tx, ty, 130)) {
         this.targetX = tx;
         this.targetY = ty;
         return;
@@ -1273,7 +1308,8 @@ class RealisticSpider {
       this.margin,
       boundsWidth,
       boundsHeight,
-      this.time
+      this.time,
+      this.webs
     );
 
     if (this.webs.length >= MAX_HUNTER_WEBS) {
@@ -1354,6 +1390,12 @@ class RealisticSpider {
         this.resumingPendingWeb = false;
       } else {
         this.resumingPendingWeb = false;
+        if (this.isNearStickInsect(this.x, this.y, 160)) {
+      this.state = 'prowl';
+      this.pickNextTarget(boundsWidth, boundsHeight);
+      this.stateTimer = 2.5;
+      return;
+    }
         this.buildPredatorWeb(boundsWidth, boundsHeight, context);
       }
     } else if (nextState === 'approach_cursor') {
@@ -1584,6 +1626,8 @@ class RealisticSpider {
 
     const w = Math.max(200, boundsWidth || context.boundsWidth || 1280);
     const h = Math.max(200, boundsHeight || context.boundsHeight || 720);
+    this.idleBlend = context.idleBlend || 0;
+    this.activeStickInsects = Array.isArray(context.stickInsects) ? context.stickInsects : [];
 
     if (this.state === 'brush_cleanup') {
       this.brushContext = context;
@@ -1696,6 +1740,31 @@ class RealisticSpider {
     }
 
     this.clearSpiderEventAnim(dt);
+// Реакция на 3 взмаха по своей паутине — подбегаем проверить сеть
+ if (
+   !this.isEnteringFromEdge &&
+   !inCursorZone &&
+   (this.state === 'prowl' || this.state === 'weave') &&
+   Array.isArray(context.webPulses)
+ ) {
+   const myPulse = context.webPulses.find((p) => p && !p.handledBySpider && p.owner === 'realistic_spider');
+   if (myPulse) {
+     myPulse.handledBySpider = true;
+     if (this.state === 'weave') {
+       this.rememberInterruptedWeb();
+     }
+     const safeH = heightSafe(h, this.margin);
+     const maxW = Math.max(this.margin + 20, w - this.margin);
+     this.state = 'prowl';
+     this.targetX = clamp(myPulse.x, this.margin, maxW);
+     this.targetY = clamp(myPulse.y, this.margin, safeH);
+     this.inspectingWeb = myPulse.webRef || null;
+     this.ambushStillTimer = 0;
+     this.scoutPauseTimer = 0;
+     this.webInspectTimer = 0;
+     this.stateTimer = 4.2;
+   }
+ }
 
     const targetIrritationPulse =
       inCursorZone && this.cursorReaction === 'irritation'
@@ -1945,7 +2014,7 @@ class RealisticSpider {
             !this.resumingPendingWeb &&
             tr.impulsivity >= 0.6 &&
             this.impulseCooldown <= 0 &&
-            Math.random() < dt * (0.4 + tr.impulsivity * 0.8)
+            Math.random() < dt * (0.4 + tr.impulsivity * 0.8) * (1 - (this.idleBlend || 0) * 0.72)
           ) {
             this.impulseCooldown = randomBetween(1.6, 3.4);
             this.impulseBurstTimer = 0.5;
@@ -2046,10 +2115,10 @@ class RealisticSpider {
     drawHunterCocoons(ctx, this.cocoons);
   }
 
-  drawWeb(ctx) {
+  drawWeb(ctx, webEnv = {}) {
     if (this.state === 'exiting' || this.exitComplete) return;
     const spinnerPos = this.localToWorld(0, -14, this.x, this.y, this.heading);
-    drawHunterWebs(ctx, this.webs, this.state, this.activeWeb, spinnerPos, this.time);
+    drawHunterWebs(ctx, this.webs, this.state, this.activeWeb, spinnerPos, this.time, webEnv);
   }
 
   draw(ctx, options = {}) {

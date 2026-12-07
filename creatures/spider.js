@@ -1,46 +1,20 @@
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
-}
-
-function randomBetween(min, max) {
-  return min + Math.random() * (max - min);
-}
-
-function heightSafe(boundsHeight, margin) {
-  return Math.max(margin + 10, boundsHeight - margin);
-}
-
-function normalizeAngle(angle) {
-  let a = angle;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
-}
-
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
-function lerpHue(h1, h2, t) {
-  const a = ((h1 % 360) + 360) % 360;
-  const b = ((h2 % 360) + 360) % 360;
-  let diff = b - a;
-  if (diff > 180) diff -= 360;
-  if (diff < -180) diff += 360;
-  return (((a + diff * t) % 360) + 360) % 360;
-}
-
-function hslToString(h, s, l, alpha = 1) {
-  const hc = (((h % 360) + 360) % 360).toFixed(1);
-  const sc = clamp(s, 0, 100).toFixed(1);
-  const lc = clamp(l, 0, 100).toFixed(1);
-  if (alpha >= 0.999) {
-    return `hsl(${hc}, ${sc}%, ${lc}%)`;
-  }
-  return `hsla(${hc}, ${sc}%, ${lc}%, ${clamp(alpha, 0, 1).toFixed(3)})`;
-}
-
-const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
+const {
+  GENTLE_CUSTOM_WEB_BASE_RADIUS,
+  clamp,
+  randomBetween,
+  lerp,
+  heightSafe,
+  normalizeAngle,
+  lerpHue,
+  hslToString,
+  solveJoint
+} = require('./utils.js');
+const {
+  WEB_STYLES,
+  generateWebSegments,
+  drawCornerWeb,
+  drawCustomWeb
+} = require('./spider_webs.js');
 const CURSOR_MEMORY_MAX_AGE_SEC = 420; // 7 минут
 
 const DEFAULT_TEMPERAMENT = {
@@ -51,13 +25,6 @@ const DEFAULT_TEMPERAMENT = {
   patience: 0.65 // терпение
 };
 
-const WEB_STYLES = [
-  'trapezoid_snare',
-  'pentagon_star',
-  'narrow_sheaf',
-  'corner_pocket',
-  'tattered_web'
-];
 
 class Spider {
   constructor(options = {}) {
@@ -66,6 +33,8 @@ class Spider {
     this.webMargin = options.webMargin ?? 75;
     this.hitRadius = options.hitRadius ?? 48;
     this.hunterClearanceRadius = options.hunterClearanceRadius ?? 68;
+    this.stickClearanceRadius = options.stickClearanceRadius ?? 115;
+    this.activeStickInsects = [];
 
     this.temperament = { ...DEFAULT_TEMPERAMENT };
     if (options.temperament) {
@@ -187,6 +156,11 @@ class Spider {
     this.mothCheckCooldown = 0;
     this.mothObserveTimer = 0;
     this.observedCustomMoth = null;
+this.imitateAcidTimer = 0;
+    this.imitatePulsePhase = 0;
+    this.mothImitateCooldown = 0;
+    this.gratitudeCooldown = 0;
+    this.gratitudeFirefly = null;
 
     // Два режима коммуникации: false — серый хранитель-освободитель, true — красный хищник
     this.predatorMode = false;
@@ -627,7 +601,47 @@ class Spider {
     if (this.mothCheckCooldown > 0) {
       this.mothCheckCooldown = Math.max(0, this.mothCheckCooldown - dt);
     }
-    if (this.predatorMode || this.isEnteringFromEdge || this.state === 'scared' || this.state === 'exiting' || this.state === 'brush_cleanup') {
+    if (this.mothImitateCooldown > 0) {
+      this.mothImitateCooldown = Math.max(0, this.mothImitateCooldown - dt);
+    }
+
+    // Если сейчас идёт анимация имитации Мисливця
+    if (this.imitateAcidTimer > 0) {
+      this.imitateAcidTimer = Math.max(0, this.imitateAcidTimer - dt);
+      this.imitatePulsePhase += dt * 4.5;
+
+      if (this.observedCustomMoth && !this.observedCustomMoth.exitComplete) {
+        const ang = Math.atan2(this.observedCustomMoth.y - this.y, this.observedCustomMoth.x - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 10));
+      }
+
+      if (this.imitateAcidTimer <= 0) {
+        const moth = this.observedCustomMoth;
+        if (moth) {
+          if (typeof moth.clearEntanglement === 'function') {
+            moth.clearEntanglement();
+          } else {
+            moth.tangledInWeb = null;
+          }
+          if (typeof moth.fleeFromPoint === 'function') {
+            moth.fleeFromPoint(this.x, this.y);
+          }
+        }
+        this.observedCustomMoth = null;
+        this.mothObserveTimer = 0;
+        this.mothImitateCooldown = 7.0;
+      }
+      return true;
+    }
+
+    if (
+      this.predatorMode ||
+      this.isEnteringFromEdge ||
+      this.state === 'scared' ||
+      this.state === 'exiting' ||
+      this.state === 'brush_cleanup' ||
+      this.mothImitateCooldown > 0
+    ) {
       this.mothObserveTimer = 0;
       this.observedCustomMoth = null;
       return false;
@@ -643,65 +657,39 @@ class Spider {
     const t = this.temperament;
     const hunterActive = Boolean(context.acidSpider && !context.acidSpider.exitComplete && context.acidSpider.state !== 'exiting');
 
-    if (this.state === 'weave') {
-      if (this.mothCheckCooldown <= 0 && Math.random() < dt * (0.25 + t.curiosity * 0.35)) {
-        const ang = Math.atan2(trappedMoth.y - this.y, trappedMoth.x - this.x);
-        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 2.6));
-        this.mothCheckCooldown = 2.8;
-      }
-      return false;
-    }
+    // Когда Мисливця нет на экране — подходим к моли и можем имитировать кислотного
+    if (!hunterActive) {
+      this.observedCustomMoth = trappedMoth;
+      const dist = this.moveToward(
+        trappedMoth.x,
+        trappedMoth.y,
+        74 + t.activity * 24,
+        dt,
+        boundsWidth,
+        boundsHeight,
+        7.5,
+        false,
+        null
+      );
 
-    if (this.mothObserveTimer > 0) {
-      this.mothObserveTimer = Math.max(0, this.mothObserveTimer - dt);
-      if (this.observedCustomMoth && this.observedCustomMoth.tangledInWeb === this.customWeb) {
-        const ang = Math.atan2(this.observedCustomMoth.y - this.y, this.observedCustomMoth.x - this.x);
-        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 4.2));
-      }
-      if (this.mothObserveTimer <= 0) {
-        const helpReleaseChance = clamp(0.32 + t.curiosity * 0.25 + (hunterActive ? 0 : 0.22) - t.patience * 0.14, 0.12, 0.78);
-        if (this.observedCustomMoth && this.observedCustomMoth.tangledInWeb === this.customWeb && Math.random() < helpReleaseChance) {
-          if (typeof this.observedCustomMoth.clearEntanglement === 'function') {
-            this.observedCustomMoth.clearEntanglement();
-          } else {
-            this.observedCustomMoth.tangledInWeb = null;
-            this.observedCustomMoth.tangleTimer = 0;
-            this.observedCustomMoth.tangleAnchorX = null;
-            this.observedCustomMoth.tangleAnchorY = null;
+      if (dist <= 38) {
+        const imitateChance = clamp(0.28 + t.activity * 0.55, 0.25, 0.85);
+        if (Math.random() < imitateChance) {
+          this.imitateAcidTimer = randomBetween(2.2, 3.0);
+          this.imitatePulsePhase = 0;
+        } else {
+          if (typeof trappedMoth.clearEntanglement === 'function') {
+            trappedMoth.clearEntanglement();
           }
-          if (this.observedCustomMoth.state === 'targeted') {
-            this.observedCustomMoth.state = 'flutter';
-          }
-        }
-        this.observedCustomMoth = null;
-        this.mothCheckCooldown = 4.0;
-      }
-      return true;
-    }
-
-    if (this.mothCheckCooldown <= 0) {
-      const noticeChance = (hunterActive ? 0.16 : 0.38) + t.curiosity * 0.28 + t.activity * 0.14;
-      if (Math.random() < dt * noticeChance) {
-        this.observedCustomMoth = trappedMoth;
-        const speed = 58 + t.activity * 24;
-        const dist = this.moveToward(
-          trappedMoth.x,
-          trappedMoth.y,
-          speed,
-          dt,
-          boundsWidth,
-          boundsHeight,
-          6.8,
-          false,
-          context.acidSpider || null
-        );
-        if (dist <= 26) {
-          this.mothObserveTimer = 0.75 + t.patience * 0.55;
-        }
-        return true;
+          this.observedCustomMoth = null;
+        this.mothImitateCooldown = 6.0;
       }
     }
+    return true;
+  }
 
+    this.mothObserveTimer = 0;
+    this.observedCustomMoth = null;
     return false;
   }
 
@@ -1081,8 +1069,14 @@ class Spider {
     if (this.releaseAnimTimer > 0) {
       this.releaseAnimTimer = Math.max(0, this.releaseAnimTimer - dt);
       if (this.releaseAnimTimer <= 0 && this.tangledTargetFirefly) {
-        if (this.tangledTargetFirefly.isTangled && !this.tangledTargetFirefly.isHidden && !this.tangledTargetFirefly.isConsumed) {
-          this.tangledTargetFirefly.releaseFromWeb();
+        const freed = this.tangledTargetFirefly;
+        if (freed.isTangled && !freed.isHidden && !freed.isConsumed) {
+          freed.releaseFromWeb();
+          if (this.gratitudeCooldown <= 0 && typeof freed.startGratitudeOrbit === 'function') {
+            freed.startGratitudeOrbit(this);
+            this.gratitudeFirefly = freed;
+            this.gratitudeCooldown = randomBetween(180, 300); // 3-5 минут
+          }
         }
         this.tangledTargetFirefly = null;
       }
@@ -1255,6 +1249,15 @@ class Spider {
     return chosen;
   }
 
+  isNearStickInsect(x, y, radius = 160) {
+    if (!Array.isArray(this.activeStickInsects) || this.activeStickInsects.length === 0) return false;
+    for (const s of this.activeStickInsects) {
+      if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
+      if (Math.hypot(x - s.x, y - s.y) < radius) return true;
+    }
+    return false;
+  }
+
   pickWeaveDestination(boundsWidth, boundsHeight) {
     const t = this.temperament;
     const safeH = heightSafe(boundsHeight, this.webMargin);
@@ -1265,7 +1268,7 @@ class Spider {
       fav &&
       Math.hypot(fav.x - this.homeX, fav.y - this.homeY) > 175 &&
       !this.isTooCloseToWovenSpots(fav.x, fav.y, 125) &&
-      !this.isNearCursorMemory(fav.x, fav.y, 145)
+      !this.isNearCursorMemory(fav.x, fav.y, 145) && !this.isNearStickInsect(fav.x, fav.y, 160)
     ) {
       return {
         x: clamp(fav.x + randomBetween(-28, 28), this.webMargin, maxW),
@@ -1281,7 +1284,7 @@ class Spider {
       if (
         distFromHome >= minHomeDist &&
         !this.isTooCloseToWovenSpots(candidateX, candidateY, 150) &&
-        !this.isNearCursorMemory(candidateX, candidateY, 145)
+        !this.isNearCursorMemory(candidateX, candidateY, 145) && !this.isNearStickInsect(candidateX, candidateY, 160)
       ) {
         return { x: candidateX, y: candidateY };
       }
@@ -1323,7 +1326,8 @@ class Spider {
     this.roamPauseTimer = 0.75;
     this.brushTarget = null;
     this.mothObserveTimer = 0;
-    this.observedCustomMoth = null;
+    this.observedCustomMoth = null;this.imitateAcidTimer = 0;
+    this.gratitudeFirefly = null;
     this.clearFireflyTaskState();
     this.clearSpiderEventAnim(0);
 
@@ -1616,14 +1620,21 @@ class Spider {
     const wReturn = distHome > 165 ? (0.58 + t.caution * 0.9 - rhythm * 0.15) * repeatCut('return_home') : 0.08;
     const wLongIdle = (0.10 + t.patience * 0.32 + (1 - t.activity) * 0.26 - rhythm * 0.12) * hw.long_idle * homeFatigue * repeatCut('long_idle');
 
-    const total = wRest + wInspect + wProwl + wRoam + wWeave + wReturn + wLongIdle;
+    const idle = this.idleBlend || 0;
+    const adjRest = wRest * (1 + idle * 1.4);
+    const adjLongIdle = wLongIdle * (1 + idle * 2.2);
+    const adjRoam = wRoam * (1 - idle * 0.65);
+    const adjWeave = wWeave * (1 - idle * 0.6);
+    const adjReturn = wReturn * (1 + idle * 1.2);
+
+    const total = adjRest + wInspect + wProwl + adjRoam + adjWeave + adjReturn + adjLongIdle;
     let roll = Math.random() * total;
 
-    if (roll < wRest) {
+    if (roll < adjRest) {
       this.enterState('home', boundsWidth, boundsHeight, { mode: 'rest' });
       return;
     }
-    roll -= wRest;
+    roll -= adjRest;
 
     if (roll < wInspect) {
       this.enterState('home', boundsWidth, boundsHeight, { mode: 'inspect_home_web' });
@@ -1646,13 +1657,13 @@ class Spider {
     }
     roll -= wProwl;
 
-    if (roll < wRoam) {
+    if (roll < adjRoam) {
       this.enterState('explore', boundsWidth, boundsHeight, { mode: 'roam_explore' });
       return;
     }
-    roll -= wRoam;
+    roll -= adjRoam;
 
-    if (roll < wWeave) {
+    if (roll < adjWeave) {
       const mustRelocate = distHome < 175 || this.isNearCursorMemory(this.x, this.y, 130);
       if (mustRelocate && Math.random() > t.caution * 0.22) {
         const dest = this.pickWeaveDestination(boundsWidth, boundsHeight);
@@ -1666,9 +1677,9 @@ class Spider {
       }
       return;
     }
-    roll -= wWeave;
+    roll -= adjWeave;
 
-    if (roll < wReturn) {
+    if (roll < adjReturn) {
       this.enterState('return_home', boundsWidth, boundsHeight);
       return;
     }
@@ -1677,7 +1688,17 @@ class Spider {
   }
 
   computeTargetPalette(boundsWidth, boundsHeight) {
-    const t = this.temperament;
+    const t = this.temperament;if (this.imitateAcidTimer > 0 && this.state !== 'scared') {
+      const pulse = 0.5 + 0.5 * Math.sin(this.imitatePulsePhase);
+      return {
+        rate: 3.4,
+        bodyH: lerp(88, 118, pulse), bodyS: 78, bodyL: lerp(20, 30, pulse),
+        legH: lerp(78, 108, pulse), legS: 86, legL: lerp(32, 46, pulse),
+        bootH: lerp(56, 74, pulse), bootS: 96, bootL: 60,
+        hiH: lerp(64, 82, pulse), hiS: 98, hiL: 74, hiA: 0.30,
+        eyeH: 56, eyeS: 100, eyeL: 88
+      };
+    }
 
     if (this.predatorMode && this.state !== 'scared') {
       const stateBoost = this.state === 'weave' || this.state === 'explore' ? 8 : 0;
@@ -1833,236 +1854,6 @@ class Spider {
     cs.eyeL = lerp(cs.eyeL, target.eyeL, blend);
   }
 
-  rotPoint(ox, oy, lx, ly, cosA, sinA, scale) {
-    const sx = lx * scale;
-    const sy = ly * scale;
-    return {
-      x: ox + sx * cosA - sy * sinA,
-      y: oy + sx * sinA + sy * cosA
-    };
-  }
-
-  generateWebSegments(style, ox, oy, scale, rotation) {
-    const segments = [];
-    const cosA = Math.cos(rotation);
-    const sinA = Math.sin(rotation);
-    const jx = () => randomBetween(-6.5, 6.5);
-    const jy = () => randomBetween(-6.5, 6.5);
-
-    const addLine = (x1, y1, x2, y2, appearAt, alpha = 0.44, width = 0.92) => {
-      const p1 = this.rotPoint(ox, oy, x1 + jx() * 0.45, y1 + jy() * 0.45, cosA, sinA, scale);
-      const p2 = this.rotPoint(ox, oy, x2 + jx() * 0.45, y2 + jy() * 0.45, cosA, sinA, scale);
-      segments.push({
-        type: 'line',
-        x1: p1.x,
-        y1: p1.y,
-        x2: p2.x,
-        y2: p2.y,
-        appearAt: clamp(appearAt + randomBetween(-0.025, 0.025), 0, 0.92),
-        alpha: clamp(alpha * randomBetween(0.85, 1.15), 0.16, 0.6),
-        width: clamp(width * randomBetween(0.88, 1.16), 0.55, 1.08),
-        swayPhase: randomBetween(0, Math.PI * 2),
-        swayFreq: randomBetween(0.9, 1.9),
-        swayAmp: randomBetween(0.45, 1.25)
-      });
-    };
-
-    const addCurve = (x1, y1, cx, cy, x2, y2, appearAt, alpha = 0.38, width = 0.85) => {
-      const p1 = this.rotPoint(ox, oy, x1 + jx() * 0.4, y1 + jy() * 0.4, cosA, sinA, scale);
-      const c = this.rotPoint(ox, oy, cx + jx(), cy + jy(), cosA, sinA, scale);
-      const p2 = this.rotPoint(ox, oy, x2 + jx() * 0.4, y2 + jy() * 0.4, cosA, sinA, scale);
-      segments.push({
-        type: 'curve',
-        x1: p1.x,
-        y1: p1.y,
-        cx: c.x,
-        cy: c.y,
-        x2: p2.x,
-        y2: p2.y,
-        appearAt: clamp(appearAt + randomBetween(-0.025, 0.025), 0, 0.92),
-        alpha: clamp(alpha * randomBetween(0.85, 1.15), 0.16, 0.6),
-        width: clamp(width * randomBetween(0.88, 1.16), 0.55, 1.08),
-        swayPhase: randomBetween(0, Math.PI * 2),
-        swayFreq: randomBetween(0.9, 1.9),
-        swayAmp: randomBetween(0.5, 1.35)
-      });
-    };
-
-    if (style === 'trapezoid_snare') {
-      const tl = { x: -84 + jx(), y: -44 + jy() };
-      const tr = { x: 96 + jx() * 1.4, y: -34 + jy() };
-      const br = { x: 34 + jx(), y: 58 + jy() };
-      const bl = { x: -72 + jx(), y: 66 + jy() };
-      const hub = { x: -34 + jx() * 0.6, y: -6 + jy() * 0.6 };
-
-      addLine(tl.x, tl.y, tr.x, tr.y, 0.04, 0.48, 0.95);
-      addLine(tr.x, tr.y, br.x, br.y, 0.12, 0.44, 0.9);
-      addLine(br.x, br.y, bl.x, bl.y, 0.18, 0.45, 0.92);
-      addLine(bl.x, bl.y, tl.x, tl.y, 0.24, 0.46, 0.92);
-
-      const perimeter = [tl, tr, br, bl];
-      perimeter.forEach((pt, idx) => {
-        addLine(hub.x, hub.y, pt.x, pt.y, 0.28 + idx * 0.07, 0.4, 0.85);
-      });
-
-      const steps = 6;
-      for (let i = 1; i < steps; i += 1) {
-        const f = i / steps;
-        const topX = tl.x + (tr.x - tl.x) * f;
-        const topY = tl.y + (tr.y - tl.y) * f;
-        const botX = bl.x + (br.x - bl.x) * f;
-        const botY = bl.y + (br.y - bl.y) * f;
-        addCurve(topX, topY, (topX + botX) * 0.5 + randomBetween(-6, 6), (topY + botY) * 0.5 + 8, botX, botY, 0.38 + f * 0.36, 0.32, 0.78);
-
-        const leftX = tl.x + (bl.x - tl.x) * f;
-        const leftY = tl.y + (bl.y - tl.y) * f;
-        const rightX = tr.x + (br.x - tr.x) * f;
-        const rightY = tr.y + (br.y - tr.y) * f;
-        addCurve(leftX, leftY, (leftX + rightX) * 0.5, (leftY + rightY) * 0.5 + 9, rightX, rightY, 0.44 + f * 0.36, 0.3, 0.78);
-
-        if (i % 2 === 1) {
-          addLine(botX, botY, botX + randomBetween(-5, 5), botY + randomBetween(14, 30), 0.72 + f * 0.18, 0.28, 0.72);
-        }
-      }
-      addLine(bl.x, bl.y, bl.x - 10, bl.y + randomBetween(20, 36), 0.82, 0.26, 0.7);
-    } else if (style === 'pentagon_star') {
-      const count = 5;
-      const verts = [];
-      for (let i = 0; i < count; i += 1) {
-        const a = -Math.PI * 0.5 + (Math.PI * 2 * i) / count + randomBetween(-0.18, 0.18);
-        const r = randomBetween(76, 104);
-        verts.push({
-          x: Math.cos(a) * r + jx(),
-          y: Math.sin(a) * r + jy()
-        });
-      }
-
-      const center = { x: jx() * 0.5, y: jy() * 0.5 };
-      for (let i = 0; i < count; i += 1) {
-        const v1 = verts[i];
-        const v2 = verts[(i + 1) % count];
-        const midX = (v1.x + v2.x) * 0.5;
-        const midY = (v1.y + v2.y) * 0.5;
-        const pullIn = 0.82;
-        const ctrlX = center.x + (midX - center.x) * pullIn;
-        const ctrlY = center.y + (midY - center.y) * pullIn + 4;
-
-        addCurve(v1.x, v1.y, ctrlX, ctrlY, v2.x, v2.y, 0.06 + i * 0.06, 0.46, 0.92);
-        addLine(center.x, center.y, v1.x, v1.y, 0.24 + i * 0.06, 0.42, 0.86);
-        addLine(center.x, center.y, midX, midY, 0.36 + i * 0.05, 0.32, 0.76);
-
-        if (i >= 1 && i <= 3) {
-          addLine(v1.x, v1.y, v1.x + randomBetween(-6, 6), v1.y + randomBetween(14, 28), 0.72 + i * 0.06, 0.26, 0.72);
-        }
-      }
-
-      const rings = 4;
-      for (let r = 1; r <= rings; r += 1) {
-        const frac = r / (rings + 0.4);
-        for (let i = 0; i < count; i += 1) {
-          const a1 = verts[i];
-          const a2 = verts[(i + 1) % count];
-          const x1 = center.x + (a1.x - center.x) * frac;
-          const y1 = center.y + (a1.y - center.y) * frac;
-          const x2 = center.x + (a2.x - center.x) * frac;
-          const y2 = center.y + (a2.y - center.y) * frac;
-          const cx = center.x + ((x1 + x2) * 0.5 - center.x) * 0.92;
-          const cy = center.y + ((y1 + y2) * 0.5 - center.y) * 0.92 + 3;
-          addCurve(x1, y1, cx, cy, x2, y2, 0.42 + frac * 0.45, 0.34, 0.78);
-        }
-      }
-    } else if (style === 'narrow_sheaf') {
-      const hub = { x: -16 + jx() * 0.5, y: -12 + jy() * 0.5 };
-      const tips = [
-        { x: -12 + jx(), y: -92 + jy() },
-        { x: 18 + jx(), y: -88 + jy() },
-        { x: 56 + jx(), y: -44 + jy() },
-        { x: 88 + jx(), y: 54 + jy() },
-        { x: 24 + jx(), y: 78 + jy() },
-        { x: -64 + jx(), y: 36 + jy() },
-        { x: -46 + jx(), y: -38 + jy() }
-      ];
-
-      tips.forEach((pt, idx) => {
-        addLine(hub.x, hub.y, pt.x, pt.y, 0.05 + idx * 0.07, 0.44, 0.88);
-      });
-
-      for (let i = 0; i < tips.length - 1; i += 1) {
-        const p1 = tips[i];
-        const p2 = tips[i + 1];
-        addCurve(p1.x, p1.y, (p1.x + p2.x) * 0.5 - 5, (p1.y + p2.y) * 0.5 + 6, p2.x, p2.y, 0.36 + i * 0.07, 0.35, 0.8);
-      }
-
-      for (let ring = 1; ring <= 4; ring += 1) {
-        const f = ring / 4.6;
-        for (let i = 0; i < tips.length - 1; i += 1) {
-          const p1 = { x: hub.x + (tips[i].x - hub.x) * f, y: hub.y + (tips[i].y - hub.y) * f };
-          const p2 = { x: hub.x + (tips[i + 1].x - hub.x) * f, y: hub.y + (tips[i + 1].y - hub.y) * f };
-          addCurve(p1.x, p1.y, (p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5 + 5, p2.x, p2.y, 0.45 + f * 0.4, 0.32, 0.76);
-        }
-      }
-
-      addCurve(tips[5].x, tips[5].y, tips[5].x - 4, tips[5].y + 18, tips[5].x + 2, tips[5].y + 34, 0.75, 0.28, 0.72);
-    } else if (style === 'corner_pocket') {
-      const apex = { x: 14 + jx(), y: -38 + jy() };
-      const leftBeam = { x: -94 + jx(), y: 38 + jy() };
-      const rightBeam = { x: 92 + jx(), y: 42 + jy() };
-      const botTip = { x: -6 + jx(), y: 84 + jy() };
-
-      addLine(apex.x, apex.y, leftBeam.x, leftBeam.y, 0.05, 0.46, 0.92);
-      addLine(apex.x, apex.y, rightBeam.x, rightBeam.y, 0.1, 0.46, 0.92);
-      addLine(apex.x, apex.y, botTip.x, botTip.y, 0.16, 0.44, 0.9);
-      addCurve(leftBeam.x, leftBeam.y, -10 + jx(), 56 + jy(), botTip.x, botTip.y, 0.22, 0.38, 0.82);
-      addCurve(botTip.x, botTip.y, 44 + jx(), 58 + jy(), rightBeam.x, rightBeam.y, 0.28, 0.38, 0.82);
-
-      const cols = 7;
-      for (let i = 1; i < cols; i += 1) {
-        const f = i / cols;
-        const lx = apex.x + (leftBeam.x - apex.x) * f;
-        const ly = apex.y + (leftBeam.y - apex.y) * f;
-        const bx = apex.x + (botTip.x - apex.x) * f;
-        const by = apex.y + (botTip.y - apex.y) * f;
-        const rx = apex.x + (rightBeam.x - apex.x) * f;
-        const ry = apex.y + (rightBeam.y - apex.y) * f;
-
-        addCurve(lx, ly, (lx + bx) * 0.5, (ly + by) * 0.5 + 7, bx, by, 0.35 + f * 0.42, 0.32, 0.76);
-        addCurve(bx, by, (bx + rx) * 0.5, (by + ry) * 0.5 + 7, rx, ry, 0.4 + f * 0.42, 0.32, 0.76);
-
-        if (i === 2 || i === 5) {
-          addCurve(bx, by, bx + randomBetween(-5, 5), by + 16, bx + randomBetween(-4, 4), by + 32, 0.74 + f * 0.15, 0.26, 0.7);
-        }
-      }
-    } else {
-      const nodes = [];
-      const count = 9;
-      for (let i = 0; i < count; i += 1) {
-        const a = (Math.PI * 2 * i) / count + randomBetween(-0.28, 0.28);
-        const r = randomBetween(36, 92);
-        nodes.push({
-          x: Math.cos(a) * r + jx(),
-          y: Math.sin(a) * r + jy()
-        });
-      }
-
-      const hub = { x: jx() * 0.7, y: jy() * 0.7 };
-      for (let i = 0; i < count; i += 1) {
-        const cur = nodes[i];
-        const nxt = nodes[(i + 1) % count];
-        addLine(hub.x, hub.y, cur.x, cur.y, 0.05 + i * 0.06, 0.4, 0.84);
-        addCurve(cur.x, cur.y, (cur.x + nxt.x) * 0.5 + randomBetween(-8, 8), (cur.y + nxt.y) * 0.5 + 8, nxt.x, nxt.y, 0.25 + i * 0.06, 0.38, 0.82);
-
-        if (i % 2 === 0) {
-          const opp = nodes[(i + 3) % count];
-          addLine(cur.x, cur.y, opp.x, opp.y, 0.5 + i * 0.05, 0.26, 0.72);
-        }
-        if (i % 3 === 1) {
-          addCurve(cur.x, cur.y, cur.x + randomBetween(-5, 5), cur.y + 15, cur.x + randomBetween(-4, 4), cur.y + 30, 0.72 + i * 0.04, 0.25, 0.7);
-        }
-      }
-    }
-
-    return segments;
-  }
 
   startWeavingWeb(boundsWidth, boundsHeight, preset = null, context = {}) {
     const oldRef = this.customWeb;
@@ -2086,7 +1877,7 @@ class Spider {
     this.customWeb.radius = this.getCustomWebRadius();
     this.customWeb.rotation = rotation;
     this.customWeb.progress = preset ? 0.65 : 0;
-    this.customWeb.segments = this.generateWebSegments(chosenStyle, centerX, centerY, scale, rotation);
+    this.customWeb.segments = generateWebSegments(chosenStyle, centerX, centerY, scale, rotation);
 
     this.recordWovenSpot(centerX, centerY, chosenStyle, scale, rotation);
 
@@ -2226,7 +2017,39 @@ class Spider {
         aimY = acidSpider.y + (awayY / awayLen) * (this.hunterClearanceRadius + 10);
       }
     }
+    if (
+      !allowEdge &&
+      this.state !== 'scared' &&
+      this.state !== 'exiting' &&
+      this.state !== 'brush_cleanup' &&
+      Array.isArray(this.activeStickInsects)
+    ) {
+      for (const s of this.activeStickInsects) {
+        if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
+        const curDist = Math.hypot(this.x - s.x, this.y - s.y);
+        const softR = this.stickClearanceRadius + 28;
+        if (curDist < softR) {
+          const awayX = this.x - s.x;
+          const awayY = this.y - s.y;
+          const awayLen = Math.hypot(awayX, awayY) || 1;
+          const nx = awayX / awayLen;
+          const ny = awayY / awayLen;
+          // Плавный отвод по дуге, а не жёсткий скачок
+          const blend = clamp((softR - curDist) / 28, 0, 1);
+          const escapeX = s.x + nx * (softR + 18);
+          const escapeY = s.y + ny * (softR + 18);
+          aimX = lerp(aimX, escapeX, blend);
+          aimY = lerp(aimY, escapeY, blend);
 
+          // Если цель попала прямо на Кристала — сдвигаем её, чтобы паук не бился в границу
+          if (Math.hypot(this.targetX - s.x, this.targetY - s.y) < this.stickClearanceRadius) {
+            this.targetX = clamp(escapeX, minX, maxX);
+            this.targetY = clamp(escapeY, minY, maxY);
+          }
+          break;
+        }
+      }
+    }
     const dx = aimX - this.x;
     const dy = aimY - this.y;
     const dist = Math.hypot(dx, dy);
@@ -2629,8 +2452,27 @@ class Spider {
 
     const w = Math.max(200, boundsWidth || context.boundsWidth || 1280);
     const h = Math.max(200, boundsHeight || context.boundsHeight || 720);
+    this.idleBlend = context.idleBlend || 0;
+    this.activeStickInsects = Array.isArray(context.stickInsects) ? context.stickInsects : [];
 
     this.updateCornerWebLifecycle(dt);this.updateCursorMemory(dt);
+if (this.gratitudeCooldown > 0) {
+      this.gratitudeCooldown = Math.max(0, this.gratitudeCooldown - dt);
+    }
+    if (this.gratitudeFirefly) {
+      const gf = this.gratitudeFirefly;
+      if (gf.isHidden || gf.isConsumed || (gf.gratitudeTimer ?? 0) <= 0) {
+        this.gratitudeFirefly = null;
+      } else if (
+        this.state === 'home' &&
+        !this.isEnteringFromEdge &&
+        this.imitateAcidTimer <= 0 &&
+        !this.tangledTargetFirefly
+      ) {
+        const ang = Math.atan2(gf.y - this.y, gf.x - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 2.8));
+      }
+    }
 
     if (this.state === 'brush_cleanup') {
       this.brushContext = context;
@@ -2740,6 +2582,23 @@ class Spider {
     }
 
     this.clearSpiderEventAnim(dt);
+// Реакция на 3 взмаха по своей паутине — подбегаем проверить сеть
+ if (
+   !this.isEnteringFromEdge &&
+   !this.predatorMode &&
+   this.state !== 'scared' &&
+   this.state !== 'weave' &&
+   Array.isArray(context.webPulses)
+ ) {
+   const myPulse = context.webPulses.find((p) => p && !p.handledBySpider && p.owner === 'gentle_spider');
+   if (myPulse) {
+     myPulse.handledBySpider = true;
+     this.enterState('explore', w, h, {
+       mode: 'prowl_home',
+       forcedTarget: { x: myPulse.x, y: myPulse.y }
+     });
+   }
+ }
 
     if (!this.isEnteringFromEdge && this.state === 'home' && this.autonomyMode !== 'long_idle' && this.curiousCooldown <= 0 && t.curiosity >= 0.42) {
       if (hasCursor && distToCursor > this.scareEnterRadius * 1.15 && distToCursor < 190 + t.curiosity * 90 && this.cursorSpeed < 160) {
@@ -2811,181 +2670,10 @@ class Spider {
     this.updateColorTransition(dt, w, h);
   }
 
-  drawCornerWeb(ctx) {
+  drawWeb(ctx, webEnv = {}) {
     if (this.exitComplete) return;
-    const growth = clamp(this.cornerWeb.progress ?? 1, 0, 1);
-    if (growth <= 0.005) return;
-
-    const { x: ox, y: oy, reach, raysCount, ringsCount, rayMotion } = this.cornerWeb;
-    const effectiveReach = reach * (0.2 + 0.8 * growth);
-    const waveTime = performance.now() * 0.001;
-    const rayTips = [];
-
-    ctx.save();
-    ctx.globalAlpha = growth;
-    ctx.lineCap = 'round';
-
-    for (let i = 0; i < raysCount; i += 1) {
-      const t = i / Math.max(1, raysCount - 1);
-      const mot = rayMotion?.[i] || { phase: i * 0.7, freq: 0.95, amp: 0.6 };
-      const angle = t * (Math.PI * 0.5) + Math.sin(t * Math.PI) * 0.05;
-      const lenMod = 0.84 + Math.sin(i * 1.9 + 0.4) * 0.16 + (i === 0 || i === raysCount - 1 ? 0.12 : 0);
-      const len = effectiveReach * lenMod;
-
-      const swayX = Math.sin(waveTime * mot.freq + mot.phase) * mot.amp * growth;
-      const swayY = Math.cos(waveTime * (mot.freq * 0.82) + mot.phase) * mot.amp * growth;
-
-      const ex = ox + Math.cos(angle) * len + swayX;
-      const ey = oy + Math.sin(angle) * len + swayY;
-      const cx = (ox + ex) * 0.5 - Math.sin(angle) * 3 + swayX * 0.55;
-      const cy = (oy + ey) * 0.5 + 5 + swayY * 0.55;
-
-      rayTips.push({ x: ex, y: ey, angle, len });
-
-      ctx.strokeStyle = 'rgba(235, 238, 246, 0.36)';
-      ctx.lineWidth = i % 2 === 0 ? 0.92 : 0.78;
-      ctx.beginPath();
-      ctx.moveTo(ox, oy);
-      ctx.quadraticCurveTo(cx, cy, ex, ey);
-      ctx.stroke();
-
-      if ((i === 1 || i === 3) && growth > 0.25) {
-        const topX = clamp(ex * 0.72, 18 * growth, effectiveReach * 0.9);
-        ctx.strokeStyle = 'rgba(235, 238, 246, 0.24)';
-        ctx.lineWidth = 0.72;
-        ctx.beginPath();
-        ctx.moveTo(ex * 0.55, ey * 0.55);
-        ctx.quadraticCurveTo((ex + topX) * 0.5, 6 + swayY * 0.4, topX, 0);
-        ctx.stroke();
-      }
-      if ((i === 5 || i === 7) && growth > 0.25) {
-        const leftY = clamp(ey * 0.72, 18 * growth, effectiveReach * 0.9);
-        ctx.strokeStyle = 'rgba(235, 238, 246, 0.24)';
-        ctx.lineWidth = 0.72;
-        ctx.beginPath();
-        ctx.moveTo(ex * 0.55, ey * 0.55);
-        ctx.quadraticCurveTo(6 + swayX * 0.4, (ey + leftY) * 0.5, 0, leftY);
-        ctx.stroke();
-      }
-    }
-
-    const visibleRings = Math.max(0, Math.round(ringsCount * growth));
-    for (let r = 1; r <= visibleRings; r += 1) {
-      const frac = r / (ringsCount + 0.35);
-      ctx.strokeStyle = `rgba(235, 238, 246, ${0.18 + 0.045 * r})`;
-      ctx.lineWidth = r === ringsCount ? 0.9 : 0.78;
-
-      for (let i = 0; i < rayTips.length - 1; i += 1) {
-        const t1 = rayTips[i];
-        const t2 = rayTips[i + 1];
-        const w1 = 1 + Math.sin(waveTime * 0.85 + r * 1.6 + i) * 0.032;
-        const w2 = 1 + Math.sin(waveTime * 0.85 + r * 1.6 + i + 1) * 0.032;
-
-        const x1 = ox + (t1.x - ox) * frac * w1;
-        const y1 = oy + (t1.y - oy) * frac * w1;
-        const x2 = ox + (t2.x - ox) * frac * w2;
-        const y2 = oy + (t2.y - oy) * frac * w2;
-
-        const midX = (x1 + x2) * 0.5;
-        const midY = (y1 + y2) * 0.5;
-        const inwardPull = r === ringsCount ? -0.12 : 0.07;
-        const cx = midX + (midX - ox) * inwardPull + Math.sin(waveTime * 0.9 + r + i) * 0.55;
-        const cy = midY + (midY - oy) * inwardPull + 3.5 + r * 0.7 + Math.cos(waveTime * 0.8 + r + i) * 0.55;
-
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.quadraticCurveTo(cx, cy, x2, y2);
-        ctx.stroke();
-
-        if (r >= 3 && i >= 3 && i <= 8 && (r + i) % 2 === 0 && growth > 0.45) {
-          const dropLen = (15 + ((r * 5 + i * 4) % 22)) * growth;
-          const swayDrop = Math.sin(waveTime * (1.0 + i * 0.18) + r) * 1.1;
-          ctx.strokeStyle = 'rgba(235, 238, 246, 0.27)';
-          ctx.lineWidth = 0.74;
-          ctx.beginPath();
-          ctx.moveTo(x1, y1);
-          ctx.quadraticCurveTo(x1 + swayDrop * 0.6, y1 + dropLen * 0.55, x1 + swayDrop, y1 + dropLen);
-          ctx.stroke();
-          ctx.strokeStyle = `rgba(235, 238, 246, ${0.18 + 0.045 * r})`;
-          ctx.lineWidth = r === ringsCount ? 0.9 : 0.78;
-        }
-      }
-    }
-
-    ctx.restore();
-  }
-
-  drawCustomWeb(ctx) {
-    if (this.exitComplete) return;
-    const w = this.customWeb;
-    if (!w.active || w.progress <= 0) return;
-
-    const waveTime = performance.now() * 0.001;
-    ctx.save();
-    ctx.lineCap = 'round';
-
-    for (let idx = 0; idx < w.segments.length; idx += 1) {
-      const seg = w.segments[idx];
-      if (w.progress <= seg.appearAt) continue;
-      const localT = clamp((w.progress - seg.appearAt) / 0.22, 0, 1);
-      const sPhase = seg.swayPhase ?? idx * 0.7;
-      const sFreq = seg.swayFreq ?? 1.25;
-      const sAmp = seg.swayAmp ?? 0.8;
-      const swayX = Math.sin(waveTime * sFreq + sPhase) * sAmp;
-      const swayY = Math.cos(waveTime * (sFreq * 0.82) + sPhase) * sAmp;
-
-      ctx.strokeStyle = `rgba(235, 235, 245, ${seg.alpha * localT})`;
-      ctx.lineWidth = seg.width;
-
-      if (seg.type === 'line') {
-        const ex = seg.x1 + (seg.x2 - seg.x1) * localT;
-        const ey = seg.y1 + (seg.y2 - seg.y1) * localT;
-        const mx = (seg.x1 + ex) * 0.5 + swayX;
-        const my = (seg.y1 + ey) * 0.5 + swayY;
-        ctx.beginPath();
-        ctx.moveTo(seg.x1, seg.y1);
-        ctx.quadraticCurveTo(mx, my, ex, ey);
-        ctx.stroke();
-      } else if (seg.type === 'curve') {
-        const steps = 12;
-        const maxStep = Math.max(1, Math.floor(steps * localT));
-        ctx.beginPath();
-        for (let s = 0; s <= maxStep; s += 1) {
-          const t = s / steps;
-          const inv = 1 - t;
-          const bendWeight = 4 * t * inv;
-          const px = inv * inv * seg.x1 + 2 * inv * t * seg.cx + t * t * seg.x2 + swayX * bendWeight;
-          const py = inv * inv * seg.y1 + 2 * inv * t * seg.cy + t * t * seg.y2 + swayY * bendWeight;
-          if (s === 0) {
-            ctx.moveTo(px, py);
-          } else {
-            ctx.lineTo(px, py);
-          }
-        }
-        ctx.stroke();
-      }
-    }
-
-    ctx.restore();
-  }
-
-  drawWeb(ctx) {
-    this.drawCornerWeb(ctx);
-    this.drawCustomWeb(ctx);
-  }
-
-  solveJoint(hipX, hipY, footX, footY, len1, len2, bendSign) {
-    const dx = footX - hipX;
-    const dy = footY - hipY;
-    const dist = Math.max(4, Math.min(len1 + len2 - 1.5, Math.hypot(dx, dy)));
-    const baseAng = Math.atan2(dy, dx);
-    const cosA = clamp((len1 * len1 + dist * dist - len2 * len2) / (2 * len1 * dist), -1, 1);
-    const angOffset = Math.acos(cosA) * bendSign;
-
-    return {
-      jointX: hipX + Math.cos(baseAng + angOffset) * len1,
-      jointY: hipY + Math.sin(baseAng + angOffset) * len1
-    };
+    drawCornerWeb(ctx, this.cornerWeb, webEnv);
+    drawCustomWeb(ctx, this.customWeb, webEnv);
   }
 
   draw(ctx, options = {}) {
@@ -3042,7 +2730,7 @@ class Spider {
       }
 
       const bendSign = cfg.side === 1 ? -1 : 1;
-      const joint = this.solveJoint(hipWorld.x, hipWorld.y, liftedFootX, liftedFootY, cfg.seg1, cfg.seg2, bendSign);
+      const joint = solveJoint(hipWorld.x, hipWorld.y, liftedFootX, liftedFootY, cfg.seg1, cfg.seg2, bendSign);
 
       const ctrlX = (hipWorld.x + joint.jointX) * 0.5;
       const ctrlY = (hipWorld.y + joint.jointY) * 0.5 - 1.4;
