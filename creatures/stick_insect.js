@@ -42,6 +42,7 @@ class StickInsect {
     this.stateTimer = randomBetween(2.6, 5.4);
     this.fastSprintTimer = 0;
     this.deepHideBlend = 0; // 0 = обычная стойка, 1 = вытянутая маскировка на краю экрана
+    this.deepHideAligning = false;
 
     // Покачивание массивного корпуса и фаза «тяги» лап
     this.bodySurgeOffset = 0;
@@ -90,6 +91,13 @@ class StickInsect {
     this.barkRidges = this.buildBarkRidges();
     this.crystalCluster = this.buildCrystalCluster();
     this.lightAbsorbCooldown = 0;
+    this.mothTintCooldown = 0;
+    this.mossTimer = 3;   // «Внутренний мох» через 3 сек (как только встанет в idle)
+    this.prismTimer = 10; // «Призма дня» через 10 сек
+    this.driftTimer = 18; // «Дрейф граней» через 18 сек
+    this.ambientPulsePhase = randomBetween(0, Math.PI * 2);
+    this._webZones = [];
+    this._avoidZones = [];
 
     this.pickNextTarget(w, h);
   }
@@ -180,6 +188,11 @@ class StickInsect {
         facetSplit: randomBetween(-0.18, 0.18),
         baseHue,
         absorbedHue: baseHue,
+        absorbedSat: 78,
+        absorbedLit: 56,
+        colorSource: 'none',
+        ambientMode: 'none',
+        hueDriftSpeed: 0,
         absorbBlend: 0,
         absorbHoldTimer: 0,
         glow: randomBetween(0.18, 0.28),
@@ -281,7 +294,8 @@ class StickInsect {
   }
 
   collectWebZones(context = {}) {
-    const zones = [];
+    const zones = this._webZones;
+    zones.length = 0;
     const gs = context.gentleSpider;
     if (gs && !gs.exitComplete && gs.cornerWeb && (gs.cornerWeb.progress ?? 0) > 0.15) {
       const cw = gs.cornerWeb;
@@ -289,7 +303,8 @@ class StickInsect {
       zones.push({ x: cw.x ?? 0, y: cw.y ?? 0, radius: activeReach });
     }
     if (Array.isArray(context.createdWebs)) {
-      for (const w of context.createdWebs) {
+      for (let i = 0; i < context.createdWebs.length; i += 1) {
+        const w = context.createdWebs[i];
         if (w && typeof w.x === 'number' && typeof w.y === 'number') {
           zones.push({ x: w.x, y: w.y, radius: w.radius ?? 90 });
         }
@@ -386,7 +401,27 @@ class StickInsect {
 
   isPointNear(px, py) {
     if (this.isEntering || this.isExiting || this.exitComplete) return false;
-    return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
+
+    const fwdX = Math.cos(this.heading);
+    const fwdY = Math.sin(this.heading);
+    const perpX = -fwdY;
+    const perpY = fwdX;
+    const bodyX = this.x + fwdX * this.bodySurgeOffset + perpX * this.bodySwayOffset;
+    const bodyY = this.y + fwdY * this.bodySurgeOffset + perpY * this.bodySwayOffset;
+
+    // Переводим координаты курсора в локальную систему Кристала
+    const dx = px - bodyX;
+    const dy = py - bodyY;
+    const rot = this.heading - Math.PI * 0.5;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const lx = dx * cosR + dy * sinR;
+    const ly = -dx * sinR + dy * cosR;
+
+    // Эллипс строго по области друзы кристаллов (от основания -22 до кончиков -94)
+    const nx = lx / 28;
+    const ny = (ly + 58) / 36;
+    return nx * nx + ny * ny <= 1;
   }
 
   toggleClicked(boundsWidth = 1280, boundsHeight = 720) {
@@ -404,11 +439,15 @@ class StickInsect {
     }
   }
 
-  updateFireflyCrystalReaction(dt, fireflies) {
+  updateFireflyCrystalReaction(dt, fireflies, moths = null) {
     if (this.lightAbsorbCooldown > 0) {
       this.lightAbsorbCooldown = Math.max(0, this.lightAbsorbCooldown - dt);
     }
+    if (this.mothTintCooldown > 0) {
+      this.mothTintCooldown = Math.max(0, this.mothTintCooldown - dt);
+    }
 
+    // Светлячки: яркие цвета (высший приоритет, перезаписывают одиночные эффекты)
     if (Array.isArray(fireflies) && this.lightAbsorbCooldown <= 0) {
       const nearby = fireflies
         .filter((f) => f && !f.isHidden && !f.isConsumed && Math.hypot(f.x - this.x, f.y - this.y) <= 155)
@@ -421,25 +460,168 @@ class StickInsect {
           const crystal = this.crystalCluster[(startOffset + idx) % this.crystalCluster.length];
           if (crystal && typeof f.hue === 'number') {
             crystal.absorbedHue = f.hue;
+            crystal.absorbedSat = 78;
+            crystal.absorbedLit = 56;
             crystal.absorbHoldTimer = randomBetween(3.2, 5.6);
             crystal.targetGlow = clamp(0.65 + randomBetween(0.08, 0.28), 0.58, 0.95);
+            crystal.colorSource = 'encounter';
+            crystal.ambientMode = 'none';
+            crystal.hueDriftSpeed = 0;
           }
         });
       }
     }
+
+    // Моль: тёмные оттенки (высший приоритет, перезаписывают одиночные эффекты)
+    if (Array.isArray(moths) && this.mothTintCooldown <= 0) {
+      const nearbyMoths = moths.filter(
+        (m) => m && !m.isHidden && !m.exitComplete && Math.hypot(m.x - this.x, m.y - this.y) <= 145
+      );
+
+      if (nearbyMoths.length > 0) {
+        this.mothTintCooldown = randomBetween(2.2, 4.0);
+        if (Math.random() < 0.35) {
+          const darkPalette = [
+            { hue: 274, sat: 58, lit: 22 }, // тёмно-фиолетовый
+            { hue: 228, sat: 64, lit: 19 }, // тёмно-синий
+            { hue: 255, sat: 14, lit: 8 }   // чёрный (обсидиан)
+          ];
+          const count = Math.random() < 0.6 ? 1 : 2;
+          for (let k = 0; k < count; k += 1) {
+            const crystal = this.crystalCluster[Math.floor(Math.random() * this.crystalCluster.length)];
+            const tone = darkPalette[Math.floor(Math.random() * darkPalette.length)];
+            if (crystal && tone) {
+              crystal.absorbedHue = tone.hue;
+              crystal.absorbedSat = tone.sat;
+              crystal.absorbedLit = tone.lit;
+              crystal.absorbHoldTimer = randomBetween(5.5, 9.0);
+              crystal.targetGlow = tone.lit <= 10 ? 0.32 : 0.48;
+              crystal.colorSource = 'encounter';
+              crystal.ambientMode = 'none';
+              crystal.hueDriftSpeed = 0;
+            }
+          }
+        }
+      }
+    }
+
+    this.ambientPulsePhase += dt * 1.45;
 
     for (const c of this.crystalCluster) {
       c.swayPhase += dt * (this.state === 'walk_fast' ? 4.8 : 1.7);
 
       if (c.absorbHoldTimer > 0) {
         c.absorbHoldTimer = Math.max(0, c.absorbHoldTimer - dt);
-        c.absorbBlend = lerp(c.absorbBlend, 1.0, Math.min(1, dt * 3.8));
+        const blendRate = c.colorSource === 'ambient' ? 1.4 : 3.8;
+        c.absorbBlend = lerp(c.absorbBlend, 1.0, Math.min(1, dt * blendRate));
+
+        if (c.colorSource === 'ambient') {
+          if (c.ambientMode === 'moss') {
+            // Плавное дыхание биолюминесцентного мха
+            const breath = 0.5 + 0.5 * Math.sin(this.ambientPulsePhase + c.swayPhase * 0.25);
+            c.targetGlow = 0.30 + breath * 0.28;
+          } else if (c.ambientMode === 'drift' && c.hueDriftSpeed !== 0) {
+            c.absorbedHue = (c.absorbedHue + c.hueDriftSpeed * dt + 360) % 360;
+          }
+        }
       } else {
-        c.absorbBlend = lerp(c.absorbBlend, 0.0, Math.min(1, dt * 1.15));
+        const fadeRate = c.ambientMode === 'prism' ? 0.55 : 1.15;
+        c.absorbBlend = lerp(c.absorbBlend, 0.0, Math.min(1, dt * fadeRate));
         c.targetGlow = lerp(c.targetGlow, 0.22, Math.min(1, dt * 1.1));
+        if (c.absorbBlend < 0.02) {
+          c.colorSource = 'none';
+          c.ambientMode = 'none';
+          c.hueDriftSpeed = 0;
+        }
       }
 
       c.glow = lerp(c.glow, c.targetGlow, Math.min(1, dt * 3.5));
+    }
+  }
+
+  updateAmbientCrystalEvents(dt) {
+    let hasEncounter = false;
+    for (let i = 0; i < this.crystalCluster.length; i += 1) {
+      if (this.crystalCluster[i].colorSource === 'encounter') {
+        hasEncounter = true;
+        break;
+      }
+    }
+
+    // 1. «Внутренний мох» (биолюминесцентный пульс в покое)
+    if ((this.state === 'idle' || this.state === 'deep_hide') && !hasEncounter) {
+      this.mossTimer -= dt;
+      if (this.mossTimer <= 0) {
+        this.mossTimer = randomBetween(15, 30);
+        const count = Math.random() < 0.55 ? 1 : 2;
+        for (let k = 0; k < count; k += 1) {
+          const c = this.crystalCluster[Math.floor(Math.random() * this.crystalCluster.length)];
+          if (c && c.colorSource !== 'encounter') {
+            c.absorbedHue = randomBetween(155, 178);
+            c.absorbedSat = randomBetween(64, 78);
+            c.absorbedLit = randomBetween(48, 56);
+            c.absorbHoldTimer = randomBetween(6.0, 10.0);
+            c.targetGlow = 0.55;
+            c.colorSource = 'ambient';
+            c.ambientMode = 'moss';
+            c.hueDriftSpeed = 0;
+          }
+        }
+      }
+    }
+
+    // 2. «Призма дня» (редкая вспышка раз в 2–5 минут)
+    this.prismTimer -= dt;
+    if (this.prismTimer <= 0) {
+      if (hasEncounter) {
+        this.prismTimer = randomBetween(5, 10); // ждём окончания встречи, не сжигаем событие
+      } else {
+        this.prismTimer = randomBetween(120, 300);
+        const prismPalette = [
+          { hue: 282, sat: 54, lit: 52 }, // тусклый аметист
+          { hue: 36, sat: 74, lit: 54 },  // янтарь
+          { hue: 200, sat: 68, lit: 60 }  // ледяной голубой
+        ];
+        const tone = prismPalette[Math.floor(Math.random() * prismPalette.length)];
+        const count = Math.random() < 0.55 ? 1 : 2;
+        for (let k = 0; k < count; k += 1) {
+          const c = this.crystalCluster[Math.floor(Math.random() * this.crystalCluster.length)];
+          if (c && c.colorSource !== 'encounter') {
+            c.absorbedHue = tone.hue + randomBetween(-6, 6);
+            c.absorbedSat = tone.sat;
+            c.absorbedLit = tone.lit;
+            c.absorbHoldTimer = randomBetween(4.0, 6.0);
+            c.targetGlow = 0.72;
+            c.colorSource = 'ambient';
+            c.ambientMode = 'prism';
+            c.hueDriftSpeed = 0;
+          }
+        }
+      }
+    }
+
+    // 3. «Дрейф граней» (плавный сдвиг бокового кристалла на 25–40° по кругу hue)
+    this.driftTimer -= dt;
+    if (this.driftTimer <= 0) {
+      if (hasEncounter) {
+        this.driftTimer = randomBetween(5, 10);
+      } else {
+        this.driftTimer = randomBetween(90, 150);
+        const sideCrystals = this.crystalCluster.filter((c) => !c.isMain && c.colorSource !== 'encounter');
+        if (sideCrystals.length > 0) {
+          const c = sideCrystals[Math.floor(Math.random() * sideCrystals.length)];
+          const duration = randomBetween(5.5, 8.5);
+          const shiftDeg = randomBetween(25, 40) * (Math.random() < 0.5 ? -1 : 1);
+          c.absorbedHue = c.baseHue;
+          c.absorbedSat = randomBetween(52, 66);
+          c.absorbedLit = randomBetween(48, 56);
+          c.absorbHoldTimer = duration;
+          c.targetGlow = 0.54;
+          c.colorSource = 'ambient';
+          c.ambientMode = 'drift';
+          c.hueDriftSpeed = shiftDeg / duration;
+        }
+      }
     }
   }
 
@@ -517,8 +699,8 @@ class StickInsect {
   updateLegPhysics(dt, speedMag) {
     const isFast = this.state === 'walk_fast';
     const isWary = this.state === 'walk_wary';
-    const isDeepHide = this.state === 'deep_hide';
-    const isMoving = speedMag > 1.2 && !isDeepHide;
+    const isDeepHide = this.state === 'deep_hide' && !this.deepHideAligning;
+    const isMoving = (speedMag > 1.2 || this.deepHideAligning) && !isDeepHide;
 
     // В долгом исчезновении лапы плавно вытягиваются в маскировочную позу
     if (isDeepHide) {
@@ -540,7 +722,10 @@ class StickInsect {
     }
     const activeGroup = Math.sin(this.pullCyclePhase) >= 0 ? 0 : 1;
 
-    let airborneCount = this.legs.filter((l) => l.stepping).length;
+    let airborneCount = 0;
+    for (let i = 0; i < this.legs.length; i += 1) {
+      if (this.legs[i].stepping) airborneCount += 1;
+    }
     const maxAirborne = isFast ? 3 : 2;
 
     for (let i = 0; i < this.legConfigs.length; i += 1) {
@@ -641,13 +826,19 @@ class StickInsect {
     const h = Math.max(240, boundsHeight || context.boundsHeight || 720);
     this.idleBlend = context.idleBlend || 0;
     const webZones = this.collectWebZones(context);
-    const otherSticks = Array.isArray(context.stickInsects)
-      ? context.stickInsects.filter((s) => s && s !== this && !s.exitComplete && !s.isEntering && !s.isExiting)
-      : [];
-    const avoidZones = [
-      ...webZones,
-      ...otherSticks.map((s) => ({ x: s.x, y: s.y, radius: 58 }))
-    ];
+    const avoidZones = this._avoidZones;
+    avoidZones.length = 0;
+    for (let i = 0; i < webZones.length; i += 1) {
+      avoidZones.push(webZones[i]);
+    }
+    if (Array.isArray(context.stickInsects)) {
+      for (let i = 0; i < context.stickInsects.length; i += 1) {
+        const s = context.stickInsects[i];
+        if (s && s !== this && !s.exitComplete && !s.isEntering && !s.isExiting) {
+          avoidZones.push({ x: s.x, y: s.y, radius: 58 });
+        }
+      }
+    }
     const oldX = this.x;
     const oldY = this.y;
 
@@ -665,7 +856,8 @@ class StickInsect {
       }
       const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
       this.updateLegPhysics(dt, speedMag);
-      this.updateFireflyCrystalReaction(dt, context.fireflies || null);
+      this.updateFireflyCrystalReaction(dt, context.fireflies || null, context.moths || null);
+      this.updateAmbientCrystalEvents(dt);
       return;
     }
 
@@ -686,13 +878,14 @@ class StickInsect {
 
     this.stateTimer -= dt;
 
-    // Плавная полупрозрачность: в обычном покое 0.35, в долгом исчезновении почти невидим (0.06)
-    const targetOpacity = this.state === 'deep_hide' ? 0.06 : this.state === 'idle' ? 0.35 : 1.0;
-    const opacityRate = this.state === 'deep_hide' ? 0.75 : this.state === 'idle' ? 0.9 : 3.4;
+    // Плавная полупрозрачность: пока разворачивается — ещё виден, затем растворяется
+    const isFullyHiding = this.state === 'deep_hide' && !this.deepHideAligning;
+    const targetOpacity = isFullyHiding ? 0.06 : this.state === 'idle' ? 0.35 : 1.0;
+    const opacityRate = isFullyHiding ? 0.75 : this.state === 'idle' ? 0.9 : 3.4;
     this.bodyOpacity = lerp(this.bodyOpacity, targetOpacity, Math.min(1, dt * opacityRate));
 
-    const targetHideBlend = this.state === 'deep_hide' ? 1.0 : 0.0;
-    this.deepHideBlend = lerp(this.deepHideBlend, targetHideBlend, Math.min(1, dt * (this.state === 'deep_hide' ? 1.6 : 4.2)));
+    const targetHideBlend = isFullyHiding ? 1.0 : 0.0;
+    this.deepHideBlend = lerp(this.deepHideBlend, targetHideBlend, Math.min(1, dt * (isFullyHiding ? 1.6 : 4.2)));
 
     const pullFactor = 0.68 + 0.64 * Math.abs(Math.sin(this.pullCyclePhase));
 
@@ -719,28 +912,41 @@ class StickInsect {
       const dist = this.moveToward(this.targetX, this.targetY, 22 * pullFactor, dt, w, h, 2.5, false, avoidZones);
       if (dist <= 16) {
         this.state = 'deep_hide';
+        this.deepHideAligning = true;
         this.stateTimer = randomBetween(240.0, 300.0); // 4–5 минут маскировки
       } else if (this.stateTimer <= 0) {
         this.chooseAutonomousState(w, h, avoidZones);
       }
     } else if (this.state === 'deep_hide') {
-      this.activityBlend = lerp(this.activityBlend, 0.08, Math.min(1, dt * 2.0));
-      this.time += dt * 0.25;
+      this.activityBlend = lerp(this.activityBlend, this.deepHideAligning ? 0.22 : 0.08, Math.min(1, dt * 2.0));
+      this.time += dt * (this.deepHideAligning ? 0.75 : 0.25);
       this.bodySurgeOffset = lerp(this.bodySurgeOffset, 0, Math.min(1, dt * 3));
       this.bodySwayOffset = lerp(this.bodySwayOffset, 0, Math.min(1, dt * 3));
 
-      // Плавно разворачиваемся головой вниз (Math.PI * 0.5), чтобы кристаллы смотрели вверх
-      const desiredHeading = Math.PI * 0.5;
-      const diff = normalizeAngle(desiredHeading - this.heading);
-      this.heading = normalizeAngle(this.heading + diff * Math.min(1, dt * 1.8));
-      this.turnRateActual = 0;
+      if (this.deepHideAligning) {
+        // Плавно разворачиваемся головой вниз (Math.PI * 0.5) с переступом лап
+        const diff = normalizeAngle(Math.PI * 0.5 - this.heading);
+        const maxTurn = 0.85 * dt; // спокойная равномерная скорость разворота
+        if (Math.abs(diff) <= maxTurn) {
+          this.heading = Math.PI * 0.5;
+          this.deepHideAligning = false;
+          this.turnRateActual = 0;
+        } else {
+          this.heading = normalizeAngle(this.heading + Math.sign(diff) * maxTurn);
+          this.turnRateActual = maxTurn / Math.max(dt, 0.001);
+        }
+      } else {
+        this.turnRateActual = 0;
+      }
 
       // В спячке реагируем только на паутины (webZones), чтобы сородичи не будили
       if (this.isPointInWebZone(this.x, this.y, webZones, 30)) {
+        this.deepHideAligning = false;
         this.state = 'walk_slow';
         this.stateTimer = 3.5;
         this.pickNextTarget(w, h, avoidZones);
       } else if (this.stateTimer <= 0) {
+        this.deepHideAligning = false;
         this.state = 'walk_slow';
         this.stateTimer = randomBetween(3.6, 6.2);
         this.pickNextTarget(w, h, avoidZones);
@@ -788,7 +994,8 @@ class StickInsect {
 
     const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
     this.updateLegPhysics(dt, speedMag);
-    this.updateFireflyCrystalReaction(dt, context.fireflies || null);
+    this.updateFireflyCrystalReaction(dt, context.fireflies || null, context.moths || null);
+    this.updateAmbientCrystalEvents(dt);
   }
 
   draw(ctx, _options = {}) {
@@ -811,6 +1018,7 @@ class StickInsect {
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+    const drawFineBodyDetails = this.bodyOpacity >= 0.12;
 
     // 1. Шесть длинных тонких лап с маленькими шипами-искривлениями
     ctx.globalAlpha = this.bodyOpacity;
@@ -849,30 +1057,31 @@ class StickInsect {
       ctx.stroke();
 
       // Маленькие искривления-шипы на сегментах лап
-      for (const th of leg.thorns) {
-        const ax = th.seg === 1 ? hipWorld.x : joint.jointX;
-        const ay = th.seg === 1 ? hipWorld.y : joint.jointY;
-        const bx = th.seg === 1 ? joint.jointX : footX;
-        const by = th.seg === 1 ? joint.jointY : footY;
-        const sx = lerp(ax, bx, th.t);
-        const sy = lerp(ay, by, th.t);
-        const segDx = bx - ax;
-        const segDy = by - ay;
-        const segLen = Math.hypot(segDx, segDy) || 1;
-        const nx = (-segDy / segLen) * th.dir;
-        const ny = (segDx / segLen) * th.dir;
-        const tx = sx + nx * th.size + (segDx / segLen) * 1.4;
-        const ty = sy + ny * th.size + (segDy / segLen) * 1.4;
+      if (drawFineBodyDetails) {
+        for (const th of leg.thorns) {
+          const ax = th.seg === 1 ? hipWorld.x : joint.jointX;
+          const ay = th.seg === 1 ? hipWorld.y : joint.jointY;
+          const bx = th.seg === 1 ? joint.jointX : footX;
+          const by = th.seg === 1 ? joint.jointY : footY;
+          const sx = lerp(ax, bx, th.t);
+          const sy = lerp(ay, by, th.t);
+          const segDx = bx - ax;
+          const segDy = by - ay;
+          const segLen = Math.hypot(segDx, segDy) || 1;
+          const nx = (-segDy / segLen) * th.dir;
+          const ny = (segDx / segLen) * th.dir;
+          const tx = sx + nx * th.size + (segDx / segLen) * 1.4;
+          const ty = sy + ny * th.size + (segDy / segLen) * 1.4;
 
-        ctx.fillStyle = hslToString(th.seg === 1 ? bodyBaseH : 44, 32, lerp(22, 32, act));
-        ctx.beginPath();
-        ctx.moveTo(sx - (segDx / segLen) * 1.8, sy - (segDy / segLen) * 1.8);
-        ctx.lineTo(tx, ty);
-        ctx.lineTo(sx + (segDx / segLen) * 1.8, sy + (segDy / segLen) * 1.8);
-        ctx.closePath();
-        ctx.fill();
+          ctx.fillStyle = hslToString(th.seg === 1 ? bodyBaseH : 44, 32, lerp(22, 32, act));
+          ctx.beginPath();
+          ctx.moveTo(sx - (segDx / segLen) * 1.8, sy - (segDy / segLen) * 1.8);
+          ctx.lineTo(tx, ty);
+          ctx.lineTo(sx + (segDx / segLen) * 1.8, sy + (segDy / segLen) * 1.8);
+          ctx.closePath();
+          ctx.fill();
+        }
       }
-
       ctx.fillStyle = hslToString(64, 30, 34);
       ctx.beginPath();
       ctx.arc(joint.jointX, joint.jointY, 1.8, 0, Math.PI * 2);
@@ -908,19 +1117,22 @@ class StickInsect {
     ctx.fill();
 
     // Фактура коры: продольные волокна и тёмные трещинки
-    for (const r of this.barkRidges) {
-      ctx.strokeStyle = r.isLight
-        ? hslToString(bodyBaseH + 10, bodyBaseS * 0.75, clamp(bodyLightL + 9, 14, 42), r.alpha)
-        : hslToString(bodyBaseH - 6, bodyBaseS * 0.9, Math.max(4, bodyBaseL - 6), r.alpha);
-      ctx.lineWidth = r.isLight ? 0.85 : 1.05;
-      ctx.beginPath();
-      ctx.moveTo(r.x1, r.y1);
-      ctx.quadraticCurveTo(r.cx, r.cy, r.x2, r.y2);
-      ctx.stroke();
+    if (drawFineBodyDetails) {
+      for (const r of this.barkRidges) {
+        ctx.strokeStyle = r.isLight
+          ? hslToString(bodyBaseH + 10, bodyBaseS * 0.75, clamp(bodyLightL + 9, 14, 42), r.alpha)
+          : hslToString(bodyBaseH - 6, bodyBaseS * 0.9, Math.max(4, bodyBaseL - 6), r.alpha);
+        ctx.lineWidth = r.isLight ? 0.85 : 1.05;
+        ctx.beginPath();
+        ctx.moveTo(r.x1, r.y1);
+        ctx.quadraticCurveTo(r.cx, r.cy, r.x2, r.y2);
+        ctx.stroke();
+      }
     }
 
     // Острые хитиновые шипы по бокам и спине
     for (const sp of this.bodySpikes) {
+      if (sp.isDorsal && !drawFineBodyDetails) continue;
       const spikeL = clamp(bodyLightL + sp.shadeDelta, 8, 38);
       const tipX = sp.baseX + sp.side * sp.len;
       const tipY = sp.baseY + sp.tilt * sp.len;
@@ -989,37 +1201,89 @@ class StickInsect {
     // 3. Друза кристаллов и полусфера — ВСЕГДА с полной яркостью, даже в долгом исчезновении
     ctx.globalAlpha = 1.0;
 
-    // Полукруглая основа-полусфера, проявляющаяся в покое и долгом исчезновении
+    // Полукруглая основа-полусфера — точно повторяет тон и прозрачность основания друзы
     const domeAlpha = clamp((1 - this.bodyOpacity) / 0.65, 0, 1);
+    const isSpooked = this.state === 'walk_fast' ? 1 : 0;
+
     if (domeAlpha > 0.02) {
-      const mainCrystal = this.crystalCluster.find((c) => c.isMain) || this.crystalCluster[0];
-      const domeBlend = mainCrystal ? clamp(mainCrystal.absorbBlend, 0, 1) : 0;
-      const domeHue = mainCrystal ? lerpHue(mainCrystal.baseHue, mainCrystal.absorbedHue, domeBlend) : 154;
-      const domeSat = lerp(18, 62, domeBlend);
-      const domeLit = lerp(26, 48, domeBlend);
-
       ctx.save();
-      ctx.translate(0, -26);
+      ctx.translate(0, -25);
 
-      const domeGrad = ctx.createRadialGradient(-3, 2, 1.5, 0, 0, 14);
-      domeGrad.addColorStop(0, `hsla(${domeHue}, ${domeSat + 12}%, ${domeLit + 18}%, ${0.65 * domeAlpha})`);
-      domeGrad.addColorStop(0.6, `hsla(${domeHue}, ${domeSat}%, ${domeLit}%, ${0.50 * domeAlpha})`);
-      domeGrad.addColorStop(1, `hsla(${domeHue}, ${domeSat}%, ${Math.max(10, domeLit - 14)}%, ${0.20 * domeAlpha})`);
-
-      ctx.fillStyle = domeGrad;
+      const baseGrad = ctx.createRadialGradient(0, -2, 1, 0, -1, 13.5);
+      baseGrad.addColorStop(0, `hsla(154, 5%, 38%, ${0.30 * domeAlpha})`);
+      baseGrad.addColorStop(0.65, `hsla(154, 4%, 28%, ${0.20 * domeAlpha})`);
+      baseGrad.addColorStop(1, `hsla(154, 4%, 16%, 0)`);
+      ctx.fillStyle = baseGrad;
       ctx.beginPath();
-      ctx.ellipse(0, 0, 12.5, 9.5, 0, 0, Math.PI);
+      ctx.arc(0, -1, 13.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (const c of this.crystalCluster) {
+        const b = clamp(c.absorbBlend, 0, 1);
+        const glowAlpha = clamp(c.glow, 0.16, 0.95);
+        const charge = clamp(Math.max(b, isSpooked, (glowAlpha - 0.25) * 1.45), 0, 1);
+
+        const curHue = lerpHue(c.baseHue, c.absorbedHue, b);
+        const baseSat = lerp(4, c.absorbedSat ?? 78, b);
+        const baseLit = lerp(42, c.absorbedLit ?? 56, b);
+
+        const spotX = c.attachX * 1.15;
+        const spotAlpha = lerp(0.16, 0.42, charge) * domeAlpha;
+
+        const spotGrad = ctx.createRadialGradient(spotX, -2, 0.5, spotX, 0, 12.5);
+        spotGrad.addColorStop(0, `hsla(${curHue}, ${baseSat}%, ${Math.max(3, baseLit - 4)}%, ${spotAlpha})`);
+        spotGrad.addColorStop(0.55, `hsla(${curHue}, ${baseSat * 0.85}%, ${Math.max(2, baseLit - 10)}%, ${spotAlpha * 0.48})`);
+        spotGrad.addColorStop(1, `hsla(${curHue}, ${baseSat * 0.7}%, ${Math.max(2, baseLit - 14)}%, 0)`);
+
+        ctx.fillStyle = spotGrad;
+        ctx.beginPath();
+        ctx.arc(spotX, 0, 12.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+     // Единое скруглённое основание друзы в полной маскировке:
+    // дуга точно стыкуется с внешними гранями крайних кристаллов
+    const hideMask = clamp((0.28 - this.bodyOpacity) / 0.22, 0, 1);
+    if (hideMask > 0.02 && this.crystalCluster.length >= 2) {
+      const first = this.crystalCluster[0];
+      const last = this.crystalCluster[this.crystalCluster.length - 1];
+
+      const rotL = first.angleOffset + Math.sin(first.swayPhase) * 0.025;
+      const lx = -first.width * 0.5 * 0.96;
+      const ly = -6;
+      const leftX = first.attachX + lx * Math.cos(rotL) - ly * Math.sin(rotL);
+      const leftY = first.attachY + lx * Math.sin(rotL) + ly * Math.cos(rotL);
+
+      const rotR = last.angleOffset + Math.sin(last.swayPhase) * 0.025;
+      const rx = last.width * 0.5 * 0.96;
+      const ry = -6;
+      const rightX = last.attachX + rx * Math.cos(rotR) - ry * Math.sin(rotR);
+      const rightY = last.attachY + rx * Math.sin(rotR) + ry * Math.cos(rotR);
+
+      const midX = (leftX + rightX) * 0.5;
+      const bottomY = Math.max(leftY, rightY) + 12.5;
+
+      // Мягкая дымчатая заливка донышка друзы
+      const capGrad = ctx.createLinearGradient(midX, Math.min(leftY, rightY), midX, bottomY);
+      capGrad.addColorStop(0, `hsla(154, 5%, 36%, ${0.06 * hideMask})`);
+      capGrad.addColorStop(1, `hsla(154, 4%, 24%, ${0.32 * hideMask})`);
+      ctx.fillStyle = capGrad;
+      ctx.beginPath();
+      ctx.moveTo(leftX, leftY);
+      ctx.quadraticCurveTo(midX, bottomY, rightX, rightY);
       ctx.closePath();
       ctx.fill();
 
-      ctx.strokeStyle = `hsla(${domeHue}, ${lerp(28, 82, domeBlend)}%, ${lerp(66, 82, domeBlend)}%, ${0.62 * domeAlpha})`;
-      ctx.lineWidth = 1.15;
+      // Контурная линия, плавно соединяющая внешние грани крайних кристаллов
+      ctx.strokeStyle = `hsla(154, 8%, 64%, ${0.32 * hideMask})`;
+      ctx.lineWidth = 0.8;
       ctx.beginPath();
-      ctx.ellipse(0, 0, 12.5, 9.5, 0, 0.08, Math.PI - 0.08);
+      ctx.moveTo(leftX, leftY);
+      ctx.quadraticCurveTo(midX, bottomY, rightX, rightY);
       ctx.stroke();
-
-      ctx.restore();
     }
+  }
 
     for (const c of this.crystalCluster) {
       ctx.save();
@@ -1028,67 +1292,83 @@ class StickInsect {
 
       const b = clamp(c.absorbBlend, 0, 1);
       const glowAlpha = clamp(c.glow, 0.16, 0.95);
-      const curHue = lerpHue(c.baseHue, c.absorbedHue, b);
-      const baseSat = lerp(14, 78, b);
-      const baseLit = lerp(28, 56, b);
+      // Наполненность: 0 в спокойном сером состоянии, до 1 при свете светлячка/моли или испуге
+      const charge = clamp(Math.max(b, isSpooked, (glowAlpha - 0.25) * 1.45), 0, 1);
 
-      const haloR = c.length * (0.68 + glowAlpha * 0.45);
-      const halo = ctx.createRadialGradient(0, -c.length * 0.5, 2, 0, -c.length * 0.5, haloR);
-      halo.addColorStop(0, `hsla(${curHue}, ${lerp(28, 92, b)}%, ${lerp(44, 66, b)}%, ${glowAlpha * (0.22 + b * 0.28)})`);
-      halo.addColorStop(1, `hsla(${curHue}, 75%, 50%, 0)`);
+      const curHue = lerpHue(c.baseHue, c.absorbedHue, b);
+      const baseSat = lerp(4, c.absorbedSat ?? 78, b); // в покое дымчато-серый
+      const baseLit = lerp(42, c.absorbedLit ?? 56, b);
+
+      // Мягкое свечение (почти невесомое в покое)
+      const haloR = c.length * (0.64 + glowAlpha * 0.42);
+      const halo = ctx.createRadialGradient(0, -c.length * 0.48, 2, 0, -c.length * 0.48, haloR);
+      halo.addColorStop(0, `hsla(${curHue}, ${lerp(10, 90, b)}%, ${lerp(48, 66, b)}%, ${glowAlpha * (0.10 + charge * 0.34)})`);
+      halo.addColorStop(1, `hsla(${curHue}, 50%, 50%, 0)`);
       ctx.fillStyle = halo;
       ctx.beginPath();
-      ctx.arc(0, -c.length * 0.5, haloR, 0, Math.PI * 2);
+      ctx.arc(0, -c.length * 0.48, haloR, 0, Math.PI * 2);
       ctx.fill();
 
       const hw = c.width * 0.5;
       const tipY = -c.length;
+      const rootY = 6.5; // плавное углубление основания в друзу (вместо плоского среза)
       const ridgeX = c.facetSplit * c.width;
 
-      const leftGrad = ctx.createLinearGradient(-hw, 0, ridgeX, tipY);
-      leftGrad.addColorStop(0, `hsla(${curHue}, ${baseSat}%, ${baseLit - 6}%, ${0.36 + glowAlpha * 0.24})`);
-      leftGrad.addColorStop(1, `hsla(${curHue + 6}, ${baseSat + 10}%, ${baseLit + 14}%, ${0.46 + glowAlpha * 0.28})`);
+      const bodyAlpha = lerp(0.36, 0.66, charge);
+      const tipAlpha = lerp(0.48, 0.78, charge);
+
+      // Левая грань с мягким растворением у основания
+      const leftGrad = ctx.createLinearGradient(0, rootY, 0, tipY);
+      leftGrad.addColorStop(0, `hsla(${curHue}, ${baseSat}%, ${Math.max(3, baseLit - 10)}%, 0.04)`);
+      leftGrad.addColorStop(0.24, `hsla(${curHue}, ${baseSat}%, ${Math.max(3, baseLit - 5)}%, ${bodyAlpha})`);
+      leftGrad.addColorStop(1, `hsla(${curHue + 6}, ${baseSat + 6}%, ${baseLit + 14}%, ${tipAlpha})`);
 
       ctx.fillStyle = leftGrad;
       ctx.beginPath();
-      ctx.moveTo(-hw, 0);
+      ctx.moveTo(-hw * 0.76, rootY * 0.4);
+      ctx.lineTo(-hw, -2);
       ctx.lineTo(-hw * 0.82, -c.length * 0.72);
       ctx.lineTo(0, tipY);
       ctx.lineTo(ridgeX, -c.length * 0.28);
-      ctx.lineTo(ridgeX, 0);
+      ctx.lineTo(ridgeX * 0.65, rootY);
       ctx.closePath();
       ctx.fill();
 
-      const rightGrad = ctx.createLinearGradient(ridgeX, 0, hw, tipY);
-      rightGrad.addColorStop(0, `hsla(${curHue}, ${baseSat * 0.85}%, ${baseLit - 14}%, ${0.42 + glowAlpha * 0.24})`);
-      rightGrad.addColorStop(1, `hsla(${curHue - 4}, ${baseSat}%, ${baseLit + 2}%, ${0.48 + glowAlpha * 0.26})`);
+      // Правая грань с мягким растворением у основания
+      const rightGrad = ctx.createLinearGradient(0, rootY, 0, tipY);
+      rightGrad.addColorStop(0, `hsla(${curHue}, ${baseSat * 0.85}%, ${Math.max(2, baseLit - 16)}%, 0.04)`);
+      rightGrad.addColorStop(0.24, `hsla(${curHue}, ${baseSat * 0.85}%, ${Math.max(2, baseLit - 12)}%, ${bodyAlpha + 0.04})`);
+      rightGrad.addColorStop(1, `hsla(${curHue - 4}, ${baseSat}%, ${baseLit + 2}%, ${tipAlpha})`);
 
       ctx.fillStyle = rightGrad;
       ctx.beginPath();
-      ctx.moveTo(ridgeX, 0);
+      ctx.moveTo(ridgeX * 0.65, rootY);
       ctx.lineTo(ridgeX, -c.length * 0.28);
       ctx.lineTo(0, tipY);
       ctx.lineTo(hw * 0.82, -c.length * 0.72);
-      ctx.lineTo(hw, 0);
+      ctx.lineTo(hw, -2);
+      ctx.lineTo(hw * 0.76, rootY * 0.4);
       ctx.closePath();
       ctx.fill();
 
-      ctx.strokeStyle = `hsla(${curHue}, ${lerp(22, 85, b)}%, ${lerp(62, 84, b)}%, ${0.36 + glowAlpha * 0.35})`;
-      ctx.lineWidth = 0.9;
+      // Тонкие грани кристалла (начинаем чуть выше основания, чтобы не было «обрубка»)
+      const ridgeAlpha = lerp(0.26, 0.60, charge);
+      ctx.strokeStyle = `hsla(${curHue}, ${lerp(10, 82, b)}%, ${lerp(70, 88, b)}%, ${ridgeAlpha})`;
+      ctx.lineWidth = 0.75;
       ctx.beginPath();
-      ctx.moveTo(ridgeX, 0);
+      ctx.moveTo(ridgeX, -6);
       ctx.lineTo(0, tipY);
       ctx.stroke();
 
-      ctx.strokeStyle = `hsla(${curHue}, ${lerp(18, 55, b)}%, ${lerp(52, 74, b)}%, ${0.45 + glowAlpha * 0.25})`;
-      ctx.lineWidth = 0.95;
+      const edgeAlpha = lerp(0.30, 0.62, charge);
+      ctx.strokeStyle = `hsla(${curHue}, ${lerp(8, 56, b)}%, ${lerp(64, 82, b)}%, ${edgeAlpha})`;
+      ctx.lineWidth = 0.8;
       ctx.beginPath();
-      ctx.moveTo(-hw, 0);
+      ctx.moveTo(-hw * 0.96, -6);
       ctx.lineTo(-hw * 0.82, -c.length * 0.72);
       ctx.lineTo(0, tipY);
       ctx.lineTo(hw * 0.82, -c.length * 0.72);
-      ctx.lineTo(hw, 0);
-      ctx.closePath();
+      ctx.lineTo(hw * 0.96, -6);
       ctx.stroke();
 
       ctx.restore();
