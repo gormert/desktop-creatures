@@ -1,0 +1,1422 @@
+const {
+  clamp,
+  randomBetween,
+  lerp,
+  heightSafe,
+  normalizeAngle,
+  lerpHue,
+  hslToString,
+  solveJoint
+} = require('./utils.js');
+
+const ARCHETYPE_PROFILES = {
+  guardian: {
+    id: 'guardian',
+    speedMul: 1.0,
+    rescueBias: 1.45,
+    socialVisitBias: 0.85,
+    transferBias: 1.25,
+    coilBias: 0.75,
+    cornerRestBias: 0.9
+  },
+  drifter: {
+    id: 'drifter',
+    speedMul: 0.88,
+    rescueBias: 0.85,
+    socialVisitBias: 1.0,
+    transferBias: 0.85,
+    coilBias: 1.45,
+    cornerRestBias: 1.55
+  },
+  courser: {
+    id: 'courser',
+    speedMul: 1.16,
+    rescueBias: 1.1,
+    socialVisitBias: 1.35,
+    transferBias: 1.35,
+    coilBias: 0.7,
+    cornerRestBias: 0.8
+  }
+};
+
+const ARCHETYPE_KEYS = Object.keys(ARCHETYPE_PROFILES);
+
+class LightCentipede {
+  constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
+    this.id = 'light_centipede';
+    this.margin = options.margin ?? 56;
+    this.headHitRadius = options.headHitRadius ?? 22;
+
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+
+    // Предпочитаемая зона отдыха — левый нижний угол
+    this.homeCornerX = options.homeCornerX ?? 110;
+    this.homeCornerY = options.homeCornerY ?? Math.max(120, h - 110);
+
+    this.x = options.x ?? clamp(w * 0.25, this.margin + 20, w - this.margin - 20);
+    this.y = options.y ?? clamp(h * 0.75, this.margin + 20, h - this.margin - 20);
+    this.heading = options.heading ?? -Math.PI * 0.25;
+    this.turnRateActual = 0;
+
+    // Архетип (3 варианта)
+    const forcedArch = options.archetype && ARCHETYPE_PROFILES[options.archetype]
+      ? options.archetype
+      : ARCHETYPE_KEYS[Math.floor(Math.random() * ARCHETYPE_KEYS.length)];
+    this.archetype = forcedArch;
+    this.profile = ARCHETYPE_PROFILES[forcedArch];
+
+    // Жизненный цикл окна
+    this.isEntering = false;
+    this.isExiting = false;
+    this.exitComplete = false;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
+    this.exitAlpha = 1.0;
+    this.enterAlpha = 1.0;
+    this.idleBlend = 0;
+
+    // Состояния: 'patrol' | 'rest_corner' | 'rescue_move' | 'freeing' | 'social_firefly' | 'carry_light' | 'transfer_light' | 'coiling' | 'coiled' | 'uncoiling'
+    this.state = 'patrol';
+    this.stateTimer = randomBetween(2.5, 4.8);
+    this.postCoilBoostTimer = 0;
+
+    // Спираль головой внутрь
+    this.coilBlend = 0; // 0 = распрямлён/волна, 1 = свёрнут в спираль
+    this.coilCenterX = this.x;
+    this.coilCenterY = this.y;
+    this.coilBaseAngle = this.heading;
+    this.coilDir = Math.random() < 0.5 ? 1 : -1;
+
+    // Накопление света (без свечения/ореолов — только цвет в прожилках и градиентах)
+    this.carriedHue = options.initialHue ?? randomBetween(140, 210);
+    this.carriedCharge = 0; // 0..1
+    this.lastColorSource = 'none';
+    this.mothSampleCooldown = 0;
+    this.timeWithoutColorSource = 0;
+    this.socialVisitCooldown = randomBetween(4, 9);
+    this.scanCooldown = 0;
+    this.freeingTimer = 0;
+    this.transferTimer = 0;
+    this.transferCooldown = 0;
+
+    this.targetFirefly = null;
+    this.targetStickInsect = null;
+    this.targetCrystal = null;
+    this.targetCrystalsQueue = [];
+    this.sourceCrystalRef = null;
+
+    // Прокатывание маленьких сгустков цвета по закрученным усикам при передаче
+    this.rollBeads = []; // { t: 0..1, side: -1|1, speed: number, hue: number, size: number }
+    this.rollSpawnTimer = 0;
+
+    // Навигация и обход паутин
+    this.targetX = this.x;
+    this.targetY = this.y;
+    this.avoidWebDir = 0;
+    this._webZones = [];
+
+    // 10 сегментов (уменьшенный масштаб ~0.5x): 0 — голова, 1..9 — сегменты тела (плавники-крылья на 1..4)
+    this.segmentCount = 10;
+    this.segmentSpacing = 3.1;
+    this.wavePhase = randomBetween(0, Math.PI * 2);
+    this.feelerPhase = randomBetween(0, Math.PI * 2);
+    this.legWavePhase = randomBetween(0, Math.PI * 2);
+
+    this.segments = this.buildSegments();
+    this.wingFins = this.buildWingFins();
+
+    this.pickPatrolTarget(w, h);
+  }
+
+  buildSegments() {
+    const segs = [];
+    for (let i = 0; i < this.segmentCount; i += 1) {
+      const frac = i === 0 ? 0 : (i - 1) / Math.max(1, this.segmentCount - 2);
+      // Масштаб уменьшен в ~2 раза: широкие передние сегменты и плавное сужение к хвосту
+      const profileWidth = i === 0
+        ? 4.4
+        : lerp(5.2, 2.1, Math.pow(frac, 1.08));
+      const profileLen = i === 0 ? 4.6 : lerp(3.5, 2.5, frac);
+
+      const rootBranches = [];
+      if (i > 0 && i % 2 === 1) {
+        for (const side of [-1, 1]) {
+          rootBranches.push({
+            side,
+            startY: -profileLen * 0.12,
+            midX: side * profileWidth * 0.28,
+            midY: profileLen * 0.08,
+            endX: side * profileWidth * 0.44,
+            endY: profileLen * 0.28,
+            width: 0.65
+          });
+        }
+      }
+
+      segs.push({
+        index: i,
+        x: this.x - Math.cos(this.heading) * i * this.segmentSpacing,
+        y: this.y - Math.sin(this.heading) * i * this.segmentSpacing,
+        angle: this.heading,
+        halfWidth: profileWidth * 0.5,
+        length: profileLen,
+        spineBend: randomBetween(-0.05, 0.05),
+        pushOffsetX: 0,
+        pushOffsetY: 0,
+        localCharge: 0,
+        localHue: (this.carriedHue + i * 11) % 360,
+        hueShift: i * 11,
+        rootBranches
+      });
+    }
+    return segs;
+  }
+
+  buildWingFins() {
+    // 4 пары плавников-крыльев на сегментах 1..4: плавно машут в движении и складываются при скручивании
+    const fins = [];
+    for (let segIdx = 1; segIdx <= 4; segIdx += 1) {
+      const finIdx = segIdx - 1;
+      const taper = lerp(1.0, 0.58, finIdx / 3);
+      for (const side of [-1, 1]) {
+        fins.push({
+          segIndex: segIdx,
+          finIndex: finIdx,
+          side,
+          spanLen: 8.8 * taper,
+          chordW: 4.4 * taper,
+          phaseOffset: finIdx * 0.72,
+          flapAngle: 0,
+          foldAmount: 0
+        });
+      }
+    }
+    return fins;
+  }
+
+  setArchetype(nextArchetype) {
+    if (!ARCHETYPE_PROFILES[nextArchetype]) return;
+    this.archetype = nextArchetype;
+    this.profile = ARCHETYPE_PROFILES[nextArchetype];
+  }
+
+  enterFromEdge(boundsWidth = 1280, boundsHeight = 720, options = {}) {
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+    this.homeCornerY = Math.max(120, h - 110);
+
+    if (!this.exitComplete && this.isExiting) {
+      this.cancelExitAndResume(w, h);
+      return;
+    }
+    if (!this.exitComplete && !this.isEntering && this.x >= this.margin * 0.5) {
+      this.isEntering = false;
+      this.isExiting = false;
+      this.exitAlpha = 1.0;
+      this.enterAlpha = clamp(this.enterAlpha ?? 1, 0, 1);
+      this.state = 'patrol';
+      this.stateTimer = randomBetween(2.8, 5.2);
+      this.pickPatrolTarget(w, h, false);
+      return;
+    }
+    this.isEntering = true;
+    this.isExiting = false;
+    this.exitComplete = false;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
+    this.exitAlpha = 1.0;
+    this.enterAlpha = 0.0;
+    this.coilBlend = 0;
+    this.postCoilBoostTimer = 0;
+    this.targetFirefly = null;
+    this.targetStickInsect = null;
+    this.targetCrystal = null;
+    this.targetCrystalsQueue = [];
+    this.state = 'patrol';
+    this.stateTimer = randomBetween(3.5, 6.0);
+
+    const slotIdx = typeof options.slotIndex === 'number' ? options.slotIndex : 0;
+    const laneFrac = slotIdx === 0 ? 0.5 : clamp(0.22 + ((slotIdx * 0.19 + randomBetween(-0.04, 0.04)) % 0.62), 0.2, 0.82);
+    // Эшелонируем старт по X, чтобы при вызове стайки до 5 существ никто не стартовал в одной точке
+    this.x = -48 - slotIdx * 24;
+    this.y = clamp(h * laneFrac, this.margin + 25, Math.max(this.margin + 45, h - this.margin - 25));
+    this.targetX = clamp(w * (0.28 + ((slotIdx * 0.08 + randomBetween(-0.04, 0.06)) % 0.32)), this.margin + 30, Math.max(this.margin + 50, w - this.margin));
+    this.targetY = clamp(h * clamp(laneFrac + randomBetween(-0.08, 0.08), 0.22, 0.78), this.margin + 30, Math.max(this.margin + 50, h - this.margin));
+    this.heading = Math.atan2(this.targetY - this.y, this.targetX - this.x);
+    this.turnRateActual = 0;
+    this.snapSegmentsAndLegs();
+  }
+
+    beginExitToEdge(boundsWidth = 1280, boundsHeight = 720) {
+    const h = Math.max(240, boundsHeight || 720);
+    const startAlpha = this.isEntering
+      ? clamp(this.enterAlpha ?? 1, 0, 1)
+      : clamp(this.exitAlpha ?? 1, 0, 1);
+    this.isEntering = false;
+    this.isExiting = true;
+    this.exitComplete = false;
+    this.exitAlpha = startAlpha;
+    this.exitTargetX = -52;
+    this.exitTargetY = clamp(this.y > h * 0.5 ? h - 55 : 55, 36, Math.max(60, h - 36));
+    this.state = 'patrol';
+  }
+
+  // Мягкая отмена отзыва: остаётся на текущих координатах без телепортации в угол
+  cancelExitAndResume(boundsWidth = 1280, boundsHeight = 720) {
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+    if (!this.isExiting || this.exitComplete) return;
+    const resumedAlpha = clamp(this.exitAlpha ?? 1, 0, 1);
+    this.isExiting = false;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
+    this.exitAlpha = 1.0;
+    if (this.x < this.margin * 0.65) {
+      this.isEntering = true;
+      this.enterAlpha = resumedAlpha;
+      this.targetX = clamp(w * randomBetween(0.28, 0.56), this.margin + 24, Math.max(this.margin + 44, w - this.margin));
+      this.targetY = clamp(this.y, this.margin + 24, Math.max(this.margin + 44, h - this.margin));
+    } else {
+      this.isEntering = false;
+      this.enterAlpha = resumedAlpha;
+    }
+    this.state = 'patrol';
+    this.stateTimer = randomBetween(2.8, 5.2);
+    this.pickPatrolTarget(w, h, false);
+  }
+
+  snapSegmentsAndLegs() {
+    for (let i = 0; i < this.segments.length; i += 1) {
+      const seg = this.segments[i];
+      seg.x = this.x - Math.cos(this.heading) * i * this.segmentSpacing;
+      seg.y = this.y - Math.sin(this.heading) * i * this.segmentSpacing;
+      seg.angle = this.heading;
+      seg.pushOffsetX = 0;
+      seg.pushOffsetY = 0;
+    }
+    for (const fin of this.wingFins || []) {
+      fin.flapAngle = 0;
+      fin.foldAmount = clamp(this.coilBlend, 0, 1);
+    }
+  }
+
+  resize(width, height) {
+    const w = Math.max(240, width || 1280);
+    const h = Math.max(240, height || 720);
+    const maxW = Math.max(this.margin + 20, w - this.margin);
+    const safeH = heightSafe(h, this.margin);
+
+    this.homeCornerX = 110;
+    this.homeCornerY = Math.max(120, h - 110);
+
+    if (this.isExiting) {
+      this.exitTargetX = -52;
+      this.exitTargetY = clamp(this.y > h * 0.5 ? h - 55 : 55, 36, Math.max(60, h - 36));
+      return;
+    }
+    if (this.isEntering) {
+      this.targetX = clamp(this.targetX, this.margin, maxW);
+      this.targetY = clamp(this.targetY, this.margin, safeH);
+      return;
+    }
+
+    const prevX = this.x;
+    const prevY = this.y;
+    this.x = clamp(this.x, this.margin, maxW);
+    this.y = clamp(this.y, this.margin, safeH);
+    this.targetX = clamp(this.targetX, this.margin, maxW);
+    this.targetY = clamp(this.targetY, this.margin, safeH);
+    this.coilCenterX = clamp(this.coilCenterX, this.margin, maxW);
+    this.coilCenterY = clamp(this.coilCenterY, this.margin, safeH);
+
+    const dx = this.x - prevX;
+    const dy = this.y - prevY;
+    if (dx !== 0 || dy !== 0) {
+      for (const seg of this.segments) {
+        seg.x += dx;
+        seg.y += dy;
+      }
+    }
+  }
+
+  // Кликабельная зона — только голова (segments[0])
+  isPointNear(px, py) {
+    if (this.isEntering || this.isExiting || this.exitComplete) return false;
+    const head = this.segments[0] || { x: this.x, y: this.y };
+    return Math.hypot(px - head.x, py - head.y) <= Math.max(14, this.headHitRadius * 0.65);
+  }
+
+  toggleClicked(boundsWidth = 1280, boundsHeight = 720, context = {}) {
+    if (this.isEntering || this.isExiting || this.exitComplete) return;
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+
+    const nearbyMoth = this.findNearestMoth(context.moths, 340);
+    const sampled = nearbyMoth ? this.sampleMothColor(nearbyMoth) : null;
+    const mothFallbackHues = [274, 228, 255];
+    const nextHue = sampled
+      ? sampled.hue
+      : mothFallbackHues[Math.floor(Math.random() * mothFallbackHues.length)];
+
+    this.carriedHue = this.carriedCharge > 0.05
+      ? lerpHue(this.carriedHue, nextHue, 0.65)
+      : nextHue;
+    this.carriedCharge = clamp(this.carriedCharge + 0.34, 0.34, 1.0);
+    this.lastColorSource = 'moth';
+    this.timeWithoutColorSource = 0;
+
+    if (this.state === 'coiling' || this.state === 'coiled') {
+      this.enterUncoil(w, h, context);
+      return;
+    }
+
+    const tangled = this.findTangledFirefly(context.fireflies);
+    if (tangled) {
+      this.targetFirefly = tangled;
+      this.state = 'rescue_move';
+      this.stateTimer = 8.0;
+    } else if (this.carriedCharge >= 0.35) {
+      const recipient = this.findCrystalRecipient(context.stickInsects);
+      if (recipient) {
+        this.targetStickInsect = recipient.insect;
+        this.targetCrystal = recipient.crystal;
+        this.targetCrystalsQueue = Array.isArray(recipient.queue) ? recipient.queue : [recipient.crystal];
+        this.targetX = recipient.x;
+        this.targetY = recipient.y;
+        this.state = 'carry_light';
+        this.stateTimer = 9.0;
+        return;
+      }
+      this.pickPatrolTarget(w, h);
+      this.state = 'patrol';
+      this.stateTimer = randomBetween(3.0, 5.2);
+    } else {
+      this.pickPatrolTarget(w, h);
+      this.state = 'patrol';
+      this.stateTimer = randomBetween(3.0, 5.2);
+    }
+  }
+
+  collectWebZones(context = {}) {
+    const zones = this._webZones;
+    zones.length = 0;
+    const gs = context.gentleSpider;
+    if (gs && !gs.exitComplete && gs.cornerWeb && (gs.cornerWeb.progress ?? 0) > 0.15) {
+      const cw = gs.cornerWeb;
+      const activeReach = (cw.reach ?? 215) * (0.2 + 0.8 * clamp(cw.progress ?? 1, 0, 1));
+      zones.push({ x: cw.x ?? 0, y: cw.y ?? 0, radius: activeReach });
+    }
+    if (Array.isArray(context.createdWebs)) {
+      for (let i = 0; i < context.createdWebs.length; i += 1) {
+        const w = context.createdWebs[i];
+        if (w && typeof w.x === 'number' && typeof w.y === 'number') {
+          zones.push({ x: w.x, y: w.y, radius: w.radius ?? 90 });
+        }
+      }
+    }
+    return zones;
+  }
+
+  findTangledFirefly(fireflies) {
+    if (!Array.isArray(fireflies) || fireflies.length === 0) return null;
+    let best = null;
+    let bestDist = Infinity;
+    for (const f of fireflies) {
+      if (!f || f.isHidden || f.isConsumed || !f.isTangled) continue;
+      if (typeof f.x !== 'number' || typeof f.y !== 'number') continue;
+      const d = Math.hypot(f.x - this.x, f.y - this.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  findNearestFirefly(fireflies, maxDist = 420) {
+    if (!Array.isArray(fireflies) || fireflies.length === 0) return null;
+    let best = null;
+    let bestD = maxDist;
+    for (const f of fireflies) {
+      if (!f || f.isHidden || f.isConsumed || f.isEntering || f.isExiting) continue;
+      if (typeof f.x !== 'number' || typeof f.y !== 'number') continue;
+      const d = Math.hypot(f.x - this.x, f.y - this.y);
+      if (d <= bestD) {
+        bestD = d;
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  findNearestMoth(moths, maxDist = 260) {
+    if (!Array.isArray(moths) || moths.length === 0) return null;
+    let best = null;
+    let bestD = maxDist;
+    for (const m of moths) {
+      if (!m || m.isHidden || m.isEntering || m.isExiting || m.exitComplete) continue;
+      if (m.state === 'cocooned' || m.state === 'eliminated') continue;
+      if (typeof m.x !== 'number' || typeof m.y !== 'number') continue;
+      const d = Math.hypot(m.x - this.x, m.y - this.y);
+      if (d <= bestD) {
+        bestD = d;
+        best = m;
+      }
+    }
+    return best;
+  }
+
+  sampleMothColor(moth) {
+    if (!moth) return null;
+    const mothPalette = [
+      { hue: 274, sat: 58, lit: 22 },
+      { hue: 228, sat: 64, lit: 19 },
+      { hue: 255, sat: 14, lit: 8 }
+    ];
+    const phase = typeof moth.colorPhase === 'number' ? moth.colorPhase : 0;
+    const idx = Math.abs(Math.floor(Math.sin(phase) * mothPalette.length)) % mothPalette.length;
+    const tone = mothPalette[idx] || mothPalette[0];
+    return {
+      hue: tone.hue,
+      sat: tone.sat,
+      lit: tone.lit
+    };
+  }
+
+  // Подбираем до 3 кристаллов из друзы так, чтобы зажигалась вся друза, а не один кристалл подряд
+  findCrystalRecipientsCluster(stickInsects, maxCount = 3) {
+    if (!Array.isArray(stickInsects) || stickInsects.length === 0) return [];
+    let bestInsect = null;
+    let bestScore = Infinity;
+
+    for (const insect of stickInsects) {
+      if (!insect || insect.exitComplete || !Array.isArray(insect.crystalCluster) || insect.crystalCluster.length === 0) continue;
+      let extinguishedCount = 0;
+      let glowSum = 0;
+      for (const c of insect.crystalCluster) {
+        if (!c) continue;
+        const g = c.glow ?? 0.2;
+        const h = c.absorbHoldTimer ?? 0;
+        glowSum += g;
+        if (g < 0.36 && h <= 0.8) extinguishedCount += 1;
+      }
+      const avgGlow = glowSum / Math.max(1, insect.crystalCluster.length);
+      const dist = Math.hypot((insect.x ?? 0) - this.x, (insect.y ?? 0) - this.y);
+      const score = avgGlow - extinguishedCount * 0.45 + dist * 0.00035;
+      if (score < bestScore) {
+        bestScore = score;
+        bestInsect = insect;
+      }
+    }
+
+    if (!bestInsect) return null;
+
+    const cluster = bestInsect.crystalCluster.filter(Boolean);
+    if (cluster.length === 0) return null;
+
+    // Сортируем кристаллы друзы по их локальному положению/углу, чтобы взять равномерно разнесённые по друзе
+    const ordered = cluster
+      .map((crystal, idx) => ({
+        crystal,
+        idx,
+        angleKey: crystal.attachX ?? ((idx / Math.max(1, cluster.length - 1)) * 20 - 10),
+        glow: crystal.glow ?? 0.2,
+        hold: crystal.absorbHoldTimer ?? 0
+      }))
+      .sort((a, b) => a.angleKey - b.angleKey);
+
+    const pickCount = Math.min(maxCount, ordered.length);
+    const chosen = [];
+
+    // Сначала берём самые тусклые/потухшие с разнесением по индексам друзы
+    const step = Math.max(1, Math.floor(ordered.length / pickCount));
+    for (let k = 0; k < pickCount; k += 1) {
+      const candidate = ordered[(k * step) % ordered.length];
+      if (candidate && !chosen.some((item) => item.crystal === candidate.crystal)) {
+        chosen.push(candidate.crystal);
+      }
+    }
+
+    for (const item of ordered) {
+      if (chosen.length >= pickCount) break;
+      if (!chosen.includes(item.crystal)) {
+        chosen.push(item.crystal);
+      }
+    }
+
+    const firstCrystal = chosen[0];
+    const worldPos = this.getCrystalWorldApprox(bestInsect, firstCrystal);
+    const hasExtinguished = chosen.some((c) => (c.glow ?? 0.2) < 0.36 && (c.absorbHoldTimer ?? 0) <= 0.8);
+
+    return {
+      insect: bestInsect,
+      crystal: firstCrystal,
+      queue: chosen,
+      x: worldPos.x,
+      y: worldPos.y,
+      isExtinguished: hasExtinguished
+    };
+  }
+
+  findCrystalRecipient(stickInsects) {
+    return this.findCrystalRecipientsCluster(stickInsects, 3);
+  }
+
+  getCrystalWorldApprox(insect, crystal) {
+    const rot = (insect.heading ?? 0) - Math.PI * 0.5;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const lx = crystal.attachX ?? 0;
+    const ly = (crystal.attachY ?? -25) - (crystal.length ?? 40) * 0.45;
+    return {
+      x: insect.x + lx * cosR - ly * sinR,
+      y: insect.y + lx * sinR + ly * cosR
+    };
+  }
+
+  pickPatrolTarget(boundsWidth, boundsHeight, preferCorner = false) {
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+    const maxW = Math.max(this.margin + 30, w - this.margin);
+    const safeH = heightSafe(h, this.margin);
+
+    if (preferCorner) {
+      this.targetX = clamp(this.homeCornerX + randomBetween(-25, 95), this.margin, maxW);
+      this.targetY = clamp(this.homeCornerY + randomBetween(-75, 25), this.margin, safeH);
+      return;
+    }
+
+    if (Math.random() < 0.34 * this.profile.cornerRestBias) {
+      this.targetX = clamp(this.homeCornerX + randomBetween(0, 180), this.margin, maxW);
+      this.targetY = clamp(this.homeCornerY - randomBetween(0, 160), this.margin, safeH);
+      return;
+    }
+
+    this.targetX = randomBetween(this.margin, maxW);
+    this.targetY = randomBetween(this.margin, safeH);
+  }
+
+  enterCoil() {
+    this.state = 'coiling';
+    this.stateTimer = randomBetween(4.0, 7.5);
+    this.coilCenterX = this.x;
+    this.coilCenterY = this.y;
+    this.coilBaseAngle = this.heading;
+    this.coilDir = Math.random() < 0.5 ? 1 : -1;
+  }
+
+  enterUncoil(boundsWidth, boundsHeight, context = {}) {
+    this.state = 'uncoiling';
+    this.stateTimer = 0.85;
+    this.postCoilBoostTimer = 2.4;
+    this.heading = normalizeAngle(this.coilBaseAngle + this.coilDir * 0.75);
+
+    const tangled = this.findTangledFirefly(context.fireflies);
+    if (tangled) {
+      this.targetFirefly = tangled;
+      this.targetX = tangled.x;
+      this.targetY = tangled.y;
+    } else {
+      this.pickPatrolTarget(boundsWidth, boundsHeight);
+    }
+  }
+
+  chooseNextState(boundsWidth, boundsHeight, context = {}) {
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+    const p = this.profile;
+
+    const tangled = this.findTangledFirefly(context.fireflies);
+    if (tangled && !tangled.isExiting && !tangled.exitComplete && Math.random() < clamp(0.75 * p.rescueBias, 0.45, 0.96)) {
+      this.targetFirefly = tangled;
+      this.state = 'rescue_move';
+      this.stateTimer = 7.5;
+      return;
+    }
+
+    const recipient = this.transferCooldown <= 0 ? this.findCrystalRecipient(context.stickInsects) : null;
+    const needsLightForCrystal = Boolean(recipient && recipient.isExtinguished && this.carriedCharge < 0.48);
+
+    if (needsLightForCrystal || this.mothSampleCooldown <= 0 || this.carriedCharge < 0.45) {
+      const mTarget = this.findNearestMoth(context.moths, 460);
+      if (mTarget) {
+        const sampled = this.sampleMothColor(mTarget);
+        if (sampled && this.mothSampleCooldown <= 0) {
+          this.carriedHue = sampled.hue;
+          this.carriedCharge = clamp(Math.max(this.carriedCharge, 0.75), 0.65, 1.0);
+          this.lastColorSource = 'moth';
+          this.timeWithoutColorSource = 0;
+          this.mothSampleCooldown = 2.0;
+        }
+        const distMoth = Math.hypot(mTarget.x - this.x, mTarget.y - this.y);
+        if (distMoth > 48 && this.carriedCharge < 0.85) {
+          this.targetX = mTarget.x;
+          this.targetY = mTarget.y;
+          this.state = 'patrol';
+          this.stateTimer = 4.2;
+          return;
+        }
+      }
+    }
+
+    if ((needsLightForCrystal || this.timeWithoutColorSource >= 3.0 || this.carriedCharge < 0.45) && this.socialVisitCooldown <= 0) {
+      const ff = this.findNearestFirefly(context.fireflies, 680);
+      if (ff && (needsLightForCrystal || Math.random() < clamp(0.82 * p.socialVisitBias, 0.45, 0.95))) {
+        this.targetFirefly = ff;
+        this.socialVisitCooldown = randomBetween(4, 9);
+        this.state = 'social_firefly';
+        this.stateTimer = 7.0;
+        return;
+      }
+    }
+
+    if (needsLightForCrystal && Math.random() < 0.65) {
+      this.enterCoil();
+      return;
+    }
+
+    if (recipient && this.carriedCharge >= 0.22 && Math.random() < clamp(0.88 * p.transferBias, 0.5, 0.98)) {
+      this.targetStickInsect = recipient.insect;
+      this.targetCrystal = recipient.crystal;
+      this.targetCrystalsQueue = Array.isArray(recipient.queue) ? recipient.queue : [recipient.crystal];
+      this.targetX = recipient.x;
+      this.targetY = recipient.y;
+      this.state = 'carry_light';
+      this.stateTimer = 8.5;
+      return;
+    }
+
+    const wPatrol = 1.15;
+    const wRestCorner = 0.42 * p.cornerRestBias;
+    const wCoil = 0.35 * p.coilBias;
+    const total = wPatrol + wRestCorner + wCoil;
+    let roll = Math.random() * total;
+
+    if (roll < wPatrol) {
+      this.state = 'patrol';
+      this.stateTimer = randomBetween(3.0, 5.8);
+      this.pickPatrolTarget(w, h, false);
+    } else if (roll < wPatrol + wRestCorner) {
+      this.state = 'rest_corner';
+      this.stateTimer = randomBetween(3.2, 6.2);
+      this.pickPatrolTarget(w, h, true);
+    } else {
+      this.enterCoil();
+    }
+  }
+
+  moveHeadToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 4.2, allowEdge = false, avoidWebs = true) {
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+    const minX = allowEdge ? -120 : this.margin;
+    const minY = allowEdge ? -120 : this.margin;
+    const maxX = allowEdge ? w + 120 : Math.max(this.margin + 30, w - this.margin);
+    const maxY = allowEdge ? h + 120 : heightSafe(h, this.margin);
+
+    let steerX = destX - this.x;
+    let steerY = destY - this.y;
+    const dist = Math.hypot(steerX, steerY);
+
+    if (!allowEdge && avoidWebs && this._webZones.length > 0 && dist > 2) {
+      const dirX = steerX / dist;
+      const dirY = steerY / dist;
+      for (const z of this._webZones) {
+        const dxZ = this.x - z.x;
+        const dyZ = this.y - z.y;
+        const dZ = Math.hypot(dxZ, dyZ) || 1;
+        const safeR = z.radius + 36;
+        if (dZ < safeR) {
+          const nx = dxZ / dZ;
+          const ny = dyZ / dZ;
+          if (this.avoidWebDir === 0) {
+            this.avoidWebDir = (nx * dirY - ny * dirX) >= 0 ? 1 : -1;
+          }
+          const tx = -ny * this.avoidWebDir;
+          const ty = nx * this.avoidWebDir;
+          const str = clamp((safeR - dZ) / 36, 0, 1.3);
+          steerX = dirX + (tx * 1.1 + nx * 0.8) * str;
+          steerY = dirY + (ty * 1.1 + ny * 0.8) * str;
+          break;
+        }
+      }
+    } else {
+      this.avoidWebDir = 0;
+    }
+
+    const prevHeading = this.heading;
+    const moveLen = Math.hypot(steerX, steerY);
+    if (moveLen > 0.001 && dist > 1.5) {
+      const desired = Math.atan2(steerY, steerX);
+      const diff = normalizeAngle(desired - this.heading);
+      this.heading = normalizeAngle(this.heading + diff * Math.min(1, turnSpeed * dt));
+
+      const boostMul = this.postCoilBoostTimer > 0 ? 1.48 : 1.0;
+      const step = Math.min(dist, speed * boostMul * this.profile.speedMul * dt);
+      this.x = clamp(this.x + Math.cos(this.heading) * step, minX, maxX);
+      this.y = clamp(this.y + Math.sin(this.heading) * step, minY, maxY);
+    }
+
+    const deltaAng = Math.abs(normalizeAngle(this.heading - prevHeading));
+    this.turnRateActual = dt > 0 ? deltaAng / dt : 0;
+    return dist;
+  }
+
+  // Обновление 10 сегментов и плавников-крыльев (взмахи в движении, складывание при скручивании в спираль)
+  updateSpineAndLegs(dt, speedMag) {
+    const isCoilingOrCoiled = this.state === 'coiling' || this.state === 'coiled';
+    const targetCoil = isCoilingOrCoiled ? 1.0 : 0.0;
+    const coilRate = this.state === 'coiling' ? 1.6 : this.state === 'uncoiling' ? 3.2 : 2.2;
+    this.coilBlend = lerp(this.coilBlend, targetCoil, Math.min(1, dt * coilRate));
+
+    const waveFreq = this.postCoilBoostTimer > 0 ? 8.4 : this.state === 'freeing' || this.state === 'transfer_light' ? 6.8 : 4.8;
+    this.wavePhase += dt * waveFreq;
+    this.legWavePhase += dt * (speedMag > 2 ? 7.2 : 3.2);
+
+    // Плавные взмахи плавников-крыльев и их складывание по мере скручивания (coilBlend -> 1)
+    for (const fin of this.wingFins || []) {
+      fin.foldAmount = lerp(fin.foldAmount, this.coilBlend, Math.min(1, dt * 6.5));
+      const flapAmp = (0.36 + Math.min(0.24, speedMag * 0.004)) * (1 - fin.foldAmount * 0.88);
+      fin.flapAngle = Math.sin(this.legWavePhase - fin.phaseOffset) * flapAmp;
+    }
+
+    const head = this.segments[0];
+    if (isCoilingOrCoiled) {
+      const headSpiralAngle = this.coilBaseAngle + this.coilDir * 0.65;
+      const headSpiralRadius = 4.2;
+      const targetHeadX = this.coilCenterX + Math.cos(headSpiralAngle) * headSpiralRadius;
+      const targetHeadY = this.coilCenterY + Math.sin(headSpiralAngle) * headSpiralRadius;
+      const tangentHeading = normalizeAngle(headSpiralAngle + this.coilDir * (Math.PI * 0.5));
+      this.x = lerp(this.x, targetHeadX, Math.min(1, dt * 3.0));
+      this.y = lerp(this.y, targetHeadY, Math.min(1, dt * 3.0));
+      this.heading = normalizeAngle(this.heading + normalizeAngle(tangentHeading - this.heading) * Math.min(1, dt * 4.0));
+    }
+
+    head.x = this.x;
+    head.y = this.y;
+    head.angle = this.heading;
+    head.localCharge = lerp(head.localCharge, this.carriedCharge, Math.min(1, dt * 3.5));
+    head.localHue = lerpHue(head.localHue, this.carriedHue, Math.min(1, dt * 4.5));
+
+    for (let i = 1; i < this.segmentCount; i += 1) {
+      const prev = this.segments[i - 1];
+      const seg = this.segments[i];
+
+      const waveBend = Math.sin(this.wavePhase - i * 0.55) * (0.11 + Math.min(0.09, speedMag * 0.001));
+      const spineAngle = normalizeAngle(prev.angle + waveBend + seg.spineBend * 0.16);
+      const waveX = prev.x - Math.cos(spineAngle) * this.segmentSpacing;
+      const waveY = prev.y - Math.sin(spineAngle) * this.segmentSpacing;
+
+      const spiralAngle = this.coilBaseAngle + this.coilDir * (0.65 + i * 0.68);
+      const spiralRadius = 4.2 + i * 1.15;
+      const coilX = this.coilCenterX + Math.cos(spiralAngle) * spiralRadius;
+      const coilY = this.coilCenterY + Math.sin(spiralAngle) * spiralRadius;
+
+      const blend = clamp(this.coilBlend, 0, 1);
+      const desiredX = lerp(waveX, coilX, blend);
+      const desiredY = lerp(waveY, coilY, blend);
+
+      seg.x = lerp(seg.x, desiredX, Math.min(1, dt * 13));
+      seg.y = lerp(seg.y, desiredY, Math.min(1, dt * 13));
+
+      const dx = prev.x - seg.x;
+      const dy = prev.y - seg.y;
+      if (Math.hypot(dx, dy) > 0.001) {
+        seg.angle = Math.atan2(dy, dx);
+      }
+
+      const segWaveFactor = clamp(1 - (i / this.segmentCount) * 0.22 + 0.14 * Math.sin(this.wavePhase * 0.8 - i * 0.65), 0, 1);
+      const targetSegHue = (this.carriedHue + seg.hueShift + Math.sin(this.wavePhase * 0.35 - i * 0.45) * 14 + 360) % 360;
+      seg.localCharge = lerp(seg.localCharge, this.carriedCharge * segWaveFactor, Math.min(1, dt * 3.4));
+      seg.localHue = lerpHue(seg.localHue, targetSegHue, Math.min(1, dt * 4.5));
+    }
+  }
+
+  updateColorAndSparks(dt, context = {}) {
+    if (this.mothSampleCooldown > 0) {
+      this.mothSampleCooldown = Math.max(0, this.mothSampleCooldown - dt);
+    }
+    if (this.transferCooldown > 0) {
+      this.transferCooldown = Math.max(0, this.transferCooldown - dt);
+    }
+
+    if (this.scanCooldown > 0) {
+      this.scanCooldown = Math.max(0, this.scanCooldown - dt);
+    } else {
+      this.scanCooldown = 0.35;
+      const nearMoth = this.findNearestMoth(context.moths, 180);
+      if (nearMoth && this.mothSampleCooldown <= 0) {
+        const sampled = this.sampleMothColor(nearMoth);
+        if (sampled) {
+          this.carriedHue = sampled.hue;
+          this.carriedCharge = clamp(Math.max(this.carriedCharge, 0.72), 0.65, 1.0);
+          this.lastColorSource = 'moth';
+          this.timeWithoutColorSource = 0;
+          this.mothSampleCooldown = 2.2;
+        }
+      }
+
+      const hasFireflyNearby = Boolean(this.findNearestFirefly(context.fireflies, 260));
+      if (hasFireflyNearby || nearMoth) {
+        this.timeWithoutColorSource = 0;
+      } else {
+        this.timeWithoutColorSource += 0.35;
+      }
+    }
+
+    if (this.postCoilBoostTimer > 0) {
+      this.postCoilBoostTimer = Math.max(0, this.postCoilBoostTimer - dt);
+    }
+    if (this.socialVisitCooldown > 0) {
+      this.socialVisitCooldown = Math.max(0, this.socialVisitCooldown - dt);
+    }
+
+    if ((this.state === 'coiling' || this.state === 'coiled') && this.timeWithoutColorSource > 1.5) {
+      // Во время отдыха в спирали накапливаем заряд (хватит до 3 кристаллов друзы) и перебираем разнообразные оттенки
+      this.carriedCharge = clamp(this.carriedCharge + dt * 0.08, 0, 1.0);
+      const restPalette = [165, 205, 38, 282, 335, 142];
+      const slotIdx = Math.abs(Math.floor(this.wavePhase * 0.28)) % restPalette.length;
+      const targetRestHue = restPalette[slotIdx];
+      this.carriedHue = lerpHue(this.carriedHue, targetRestHue, Math.min(1, dt * 0.85));
+      this.lastColorSource = 'coil_rest';
+    } else if (this.carriedCharge > 0 && this.state !== 'carry_light' && this.state !== 'transfer_light') {
+      this.carriedCharge = Math.max(0, this.carriedCharge - dt * 0.012);
+    }
+
+    if (this.state === 'transfer_light') {
+      this.rollSpawnTimer -= dt;
+      if (this.rollSpawnTimer <= 0 && this.rollBeads.length < 12) {
+        this.rollSpawnTimer = 0.16;
+        this.rollBeads.push({
+          t: 0,
+          side: Math.random() < 0.5 ? -1 : 1,
+          speed: randomBetween(1.8, 2.5),
+          hue: this.carriedHue,
+          size: randomBetween(2.2, 3.0)
+        });
+      }
+    }
+
+    for (let i = this.rollBeads.length - 1; i >= 0; i -= 1) {
+      const bead = this.rollBeads[i];
+      bead.t += bead.speed * dt;
+      if (bead.t >= 1) {
+        this.rollBeads.splice(i, 1);
+      }
+    }
+  }
+
+  applyLightToCrystal(insect, crystal) {
+    if (!insect) return;
+
+    const queue = Array.isArray(this.targetCrystalsQueue) && this.targetCrystalsQueue.length > 0
+      ? this.targetCrystalsQueue.slice(0, 3)
+      : (crystal ? [crystal] : []);
+
+    if (queue.length === 0) return;
+
+    const transferAmount = clamp(this.carriedCharge > 0 ? this.carriedCharge : 0.7, 0.45, 1.0);
+    const baseHue = ((this.carriedHue % 360) + 360) % 360;
+
+    queue.forEach((crys, idx) => {
+      if (!crys) return;
+      // Разводим оттенки между кристаллами друзы, чтобы вся друза засветилась живо и цельно
+      const spreadDeg = (idx - (queue.length - 1) * 0.5) * 28;
+      const nextHue = ((baseHue + spreadDeg) % 360 + 360) % 360;
+
+      let sat = 80;
+      let lit = 56;
+      let targetGlow = clamp(Math.max(crys.targetGlow ?? 0.35, 0.65 + transferAmount * 0.25), 0.65, 0.94);
+
+      if (this.lastColorSource === 'moth') {
+        if (Math.abs(nextHue - 274) < 15) {
+          sat = 62;
+          lit = 26;
+          targetGlow = 0.54;
+        } else if (Math.abs(nextHue - 228) < 15) {
+          sat = 68;
+          lit = 24;
+          targetGlow = 0.54;
+        }
+      }
+
+      crys.absorbedHue = nextHue;
+      crys.absorbedSat = sat;
+      crys.absorbedLit = lit;
+      crys.absorbBlend = clamp(Math.max(crys.absorbBlend ?? 0, 0.75 + transferAmount * 0.25), 0.75, 1.0);
+      crys.absorbHoldTimer = Math.max(crys.absorbHoldTimer ?? 0, randomBetween(11.0, 16.0));
+      crys.targetGlow = targetGlow;
+      crys.glow = clamp(Math.max(crys.glow ?? 0.3, crys.targetGlow * 0.9), 0.42, 0.94);
+      crys.colorSource = 'encounter';
+      crys.ambientMode = 'none';
+      crys.hueDriftSpeed = 0;
+    });
+
+    this.sourceCrystalRef = queue[0] || null;
+    this.targetCrystalsQueue = [];
+    this.carriedCharge = clamp(this.carriedCharge - 0.45, 0, 1);
+    if (this.carriedCharge <= 0.12) {
+      this.carriedCharge = 0;
+      this.lastColorSource = 'none';
+    }
+    this.transferCooldown = randomBetween(2.8, 4.5);
+  }
+
+  update(dt, _cursorX, _cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
+    if (this.exitComplete) return;
+
+    const w = Math.max(240, boundsWidth || context.boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || context.boundsHeight || 720);
+    this.idleBlend = context.idleBlend || 0;
+    this.collectWebZones(context);
+
+    const oldX = this.x;
+    const oldY = this.y;
+    this.feelerPhase += dt * (this.state === 'freeing' || this.state === 'transfer_light' ? 9.5 : 3.2);
+
+    if (this.isEntering) {
+      const dx = this.targetX - this.x;
+      const dy = this.targetY - this.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 1.5) {
+        const desired = Math.atan2(dy, dx);
+        const diff = normalizeAngle(desired - this.heading);
+        this.heading = normalizeAngle(this.heading + diff * Math.min(1, 2.6 * dt));
+      }
+      const enterSpeed = 58;
+      const step = Math.min(Math.max(0, dist), enterSpeed * dt);
+      this.x += Math.cos(this.heading) * step;
+      this.y += Math.sin(this.heading) * step;
+      this.turnRateActual = 0;
+
+      const enterProg = clamp((this.x + 72) / 108, 0, 1);
+      this.enterAlpha = enterProg * enterProg * (3 - 2 * enterProg);
+      if (dist <= 14 || this.x >= this.margin * 0.65) {
+        this.isEntering = false;
+        this.enterAlpha = 1.0;
+        this.chooseNextState(w, h, context);
+      }
+  const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+  this.updateSpineAndLegs(dt, speedMag);
+  this.updateColorAndSparks(dt, context);
+  return;
+}
+
+    if (this.isExiting) {
+      this.moveHeadToward(this.exitTargetX ?? -52, this.exitTargetY ?? h - 55, 68, dt, w, h, 3.8, true, false);
+      const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+      this.updateSpineAndLegs(dt, speedMag);
+
+      const tail = this.segments[this.segmentCount - 1] || { x: this.x };
+      const refX = Math.min(this.x, tail.x + 12);
+      if (refX < -8) {
+        const rawOut = clamp((refX + 46) / 38, 0, 1);
+        const nextOut = rawOut * rawOut * (3 - 2 * rawOut);
+        this.exitAlpha = Math.min(this.exitAlpha ?? 1, nextOut);
+      }
+
+      if (this.x < -44 && tail.x < -56) {
+        this.exitAlpha = 0;
+        this.isExiting = false;
+        this.exitComplete = true;
+      }
+      this.updateColorAndSparks(dt, context);
+      return;
+    }
+
+    this.stateTimer -= dt;
+
+    if (this.state !== 'freeing' && this.state !== 'transfer_light' && this.state !== 'rescue_move') {
+      const urgentTangled = this.findTangledFirefly(context.fireflies);
+      if (urgentTangled && Math.random() < dt * 1.6 * this.profile.rescueBias) {
+        this.targetFirefly = urgentTangled;
+        this.state = 'rescue_move';
+        this.stateTimer = 9.0;
+      }
+    }
+
+    if (this.state === 'rescue_move') {
+      const ff = this.targetFirefly;
+      if (!ff || ff.isHidden || ff.isConsumed || !ff.isTangled) {
+        this.targetFirefly = null;
+        this.chooseNextState(w, h, context);
+      } else {
+        const dist = this.moveHeadToward(ff.x, ff.y, 86, dt, w, h, 6.2, false, false);
+        if (dist <= 20) {
+          this.state = 'freeing';
+          this.freeingTimer = 0.55;
+        } else if (this.stateTimer <= 0) {
+      this.targetFirefly = null;
+      this.state = 'patrol';
+      this.stateTimer = randomBetween(2.8, 4.8);
+      this.pickPatrolTarget(w, h, false);
+    }
+      }
+    } else if (this.state === 'freeing') {
+      this.freeingTimer -= dt;
+      const ff = this.targetFirefly;
+      if (ff && !ff.isHidden && !ff.isConsumed && ff.isTangled) {
+        this.heading = normalizeAngle(Math.atan2(ff.y - this.y, ff.x - this.x));
+      }
+      if (this.freeingTimer <= 0) {
+        if (ff && !ff.isHidden && !ff.isConsumed) {
+          if (typeof ff.releaseFromWeb === 'function') {
+            ff.releaseFromWeb();
+          } else {
+            ff.isTangled = false;
+          }
+          if (typeof ff.hue === 'number') {
+            this.carriedHue = lerpHue(this.carriedHue, ff.hue, 0.85);
+          }
+          this.carriedCharge = clamp(this.carriedCharge + 0.55, 0.45, 1.0);
+          this.timeWithoutColorSource = 0;
+        }
+        this.targetFirefly = null;
+
+        const recipient = this.findCrystalRecipient(context.stickInsects);
+        if (recipient && Math.random() < clamp(0.88 * this.profile.transferBias, 0.5, 0.98)) {
+          this.targetStickInsect = recipient.insect;
+          this.targetCrystal = recipient.crystal;
+          this.targetCrystalsQueue = Array.isArray(recipient.queue) ? recipient.queue : [recipient.crystal];
+          this.targetX = recipient.x;
+          this.targetY = recipient.y;
+          this.state = 'carry_light';
+          this.stateTimer = 9.0;
+        } else {
+          this.chooseNextState(w, h, context);
+        }
+      }
+    } else if (this.state === 'carry_light') {
+      if (!this.targetStickInsect || this.targetStickInsect.exitComplete || !this.targetCrystal) {
+        this.targetStickInsect = null;
+        this.targetCrystal = null;
+        this.chooseNextState(w, h, context);
+      } else {
+        const pos = this.getCrystalWorldApprox(this.targetStickInsect, this.targetCrystal);
+        const dist = this.moveHeadToward(pos.x, pos.y, 78, dt, w, h, 5.4, false, true);
+        if (dist <= 34) {
+          this.state = 'transfer_light';
+          this.transferTimer = 0.9;
+        } else if (this.stateTimer <= 0) {
+          this.targetStickInsect = null;
+          this.targetCrystal = null;
+          this.targetCrystalsQueue = [];
+          this.state = 'patrol';
+          this.stateTimer = randomBetween(2.8, 4.8);
+          this.pickPatrolTarget(w, h, false);
+        }
+      }
+    } else if (this.state === 'transfer_light') {
+      this.transferTimer -= dt;
+      if (this.targetStickInsect && this.targetCrystal) {
+        const pos = this.getCrystalWorldApprox(this.targetStickInsect, this.targetCrystal);
+        this.heading = normalizeAngle(Math.atan2(pos.y - this.y, pos.x - this.x));
+      }
+      if (this.transferTimer <= 0) {
+        this.applyLightToCrystal(this.targetStickInsect, this.targetCrystal);
+        this.targetStickInsect = null;
+        this.targetCrystal = null;
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'social_firefly') {
+      const ff = this.targetFirefly;
+      if (!ff || ff.isHidden || ff.isConsumed) {
+        this.targetFirefly = null;
+        this.chooseNextState(w, h, context);
+      } else {
+        const dist = this.moveHeadToward(ff.x, ff.y, 68, dt, w, h, 4.8, false, true);
+        if (dist <= 28) {
+          if (typeof ff.hue === 'number') {
+            this.carriedHue = lerpHue(this.carriedHue, ff.hue, 0.55);
+            this.carriedCharge = clamp(this.carriedCharge + 0.30, 0.25, 1.0);
+            this.timeWithoutColorSource = 0;
+          }
+          this.targetFirefly = null;
+          this.chooseNextState(w, h, context);
+        } else if (this.stateTimer <= 0) {
+          this.targetFirefly = null;
+          this.chooseNextState(w, h, context);
+        }
+      }
+    } else if (this.state === 'coiling') {
+      if (this.stateTimer <= 0) {
+        this.state = 'coiled';
+        this.stateTimer = randomBetween(5.0, 10.0);
+      }
+    } else if (this.state === 'coiled') {
+      if (this.stateTimer <= 0) {
+        this.enterUncoil(w, h, context);
+      }
+    } else if (this.state === 'uncoiling') {
+      this.moveHeadToward(this.targetX, this.targetY, 72, dt, w, h, 5.2, false, true);
+      if (this.stateTimer <= 0 || this.coilBlend <= 0.08) {
+        this.state = 'patrol';
+        this.stateTimer = randomBetween(3.0, 5.5);
+      }
+    } else if (this.state === 'rest_corner') {
+      const dist = this.moveHeadToward(this.targetX, this.targetY, 46, dt, w, h, 3.8, false, true);
+      if (dist <= 16) {
+        this.enterCoil();
+      } else if (this.stateTimer <= 0) {
+        this.chooseNextState(w, h, context);
+      }
+    } else {
+      const dist = this.moveHeadToward(this.targetX, this.targetY, 62, dt, w, h, 4.0, false, true);
+      if (dist <= 16 || this.stateTimer <= 0) {
+        this.chooseNextState(w, h, context);
+      }
+    }
+
+    const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+    this.updateSpineAndLegs(dt, speedMag);
+    this.updateColorAndSparks(dt, context);
+  }
+  getFeelerPoint(headSeg, side, t) {
+    const rot = headSeg.angle - Math.PI * 0.5;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+
+    const isFreeing = this.state === 'freeing' || (this.state === 'rescue_move' && this.targetFirefly && Math.hypot(this.targetFirefly.x - this.x, this.targetFirefly.y - this.y) < 24);
+    const isTransferring = this.state === 'transfer_light';
+
+    let curlAmount = 1.0;
+    let twitch = 0;
+
+    if (isFreeing) {
+      curlAmount = 0.12;
+      const snagPulse = Math.sin(this.feelerPhase * 2.8 + side * 1.3 + t * 8.5);
+      const jerk = Math.abs(Math.sin(this.feelerPhase * 4.2 + side * 0.7)) > 0.76 ? 1 : 0.25;
+      twitch = snagPulse * 1.4 * t * jerk;
+    } else if (isTransferring) {
+      const asyncPhase = this.feelerPhase * 0.65 + (side === 1 ? Math.PI * 0.8 : 0);
+      curlAmount = clamp(0.40 + 0.60 * (0.5 + 0.5 * Math.sin(asyncPhase)), 0.16, 1.0);
+      twitch = Math.sin(this.feelerPhase * 1.4 + side) * 0.4 * t;
+    }
+
+    const coilCenterLx = side * lerp(3.4, 2.3, curlAmount);
+    const coilCenterLy = headSeg.length * 0.65 + lerp(2.8, 6.2, curlAmount);
+    const maxCoilRadius = lerp(2.5, 0.8, curlAmount);
+    const r = t * maxCoilRadius;
+    const theta = side * 0.6 + t * Math.PI * 3.0 * curlAmount;
+
+    const lx = coilCenterLx + Math.cos(theta) * r + twitch;
+    const ly = coilCenterLy + Math.sin(theta) * r + twitch * 0.5;
+
+    return {
+      x: headSeg.x + lx * cosR - ly * sinR,
+      y: headSeg.y + lx * sinR + ly * cosR
+    };
+  }
+
+  draw(ctx, _options = {}) {
+    if (this.exitComplete) return;
+
+    ctx.save();
+    const outAlpha = clamp((this.exitAlpha ?? 1) * (this.enterAlpha ?? 1), 0, 1);
+    if (outAlpha <= 0.01) {
+      ctx.restore();
+      return;
+    }
+    ctx.globalAlpha = outAlpha;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // 1. Плавники-крылья на сегментах 1..4: плавные взмахи в движении, складываются при скручивании
+    for (const fin of this.wingFins || []) {
+      const host = this.segments[fin.segIndex] || this.segments[0];
+      const fold = clamp(fin.foldAmount ?? this.coilBlend, 0, 1);
+      const ch = clamp(host.localCharge, 0, 1);
+      const bodyHue = ch < 0.08 ? 215 : host.localHue;
+
+      // При складывании (fold -> 1) крыло прижимается ближе к корпусу и разворачивается назад
+      const baseAngle = host.angle + fin.side * lerp(1.05, 2.45, fold) + fin.flapAngle;
+      const len = fin.spanLen * lerp(1.0, 0.42, fold);
+      const chord = fin.chordW * lerp(1.0, 0.35, fold);
+
+      const rootX = host.x + Math.cos(host.angle + fin.side * 1.35) * (host.halfWidth * 0.65);
+      const rootY = host.y + Math.sin(host.angle + fin.side * 1.35) * (host.halfWidth * 0.65);
+
+      const tipX = rootX + Math.cos(baseAngle) * len;
+      const tipY = rootY + Math.sin(baseAngle) * len;
+
+      const fwdAngle = baseAngle - fin.side * 0.55;
+      const backAngle = baseAngle + fin.side * 0.65;
+      const midFwdX = rootX + Math.cos(fwdAngle) * (len * 0.58) + Math.cos(host.angle) * (chord * 0.35);
+      const midFwdY = rootY + Math.sin(fwdAngle) * (len * 0.58) + Math.sin(host.angle) * (chord * 0.35);
+      const midBackX = rootX + Math.cos(backAngle) * (len * 0.52) - Math.cos(host.angle) * (chord * 0.45);
+      const midBackY = rootY + Math.sin(backAngle) * (len * 0.52) - Math.sin(host.angle) * (chord * 0.45);
+
+      const finAlpha = lerp(0.36, 0.82, ch) * lerp(1.0, 0.55, fold);
+      const sat = lerp(10, 82, ch);
+      const lit = lerp(28, 56, ch);
+
+      ctx.fillStyle = hslToString(bodyHue, sat, lit, finAlpha);
+      ctx.strokeStyle = hslToString(bodyHue, clamp(sat * 0.85, 10, 85), lerp(14, 28, ch), lerp(0.55, 0.85, ch));
+      ctx.lineWidth = 0.75;
+
+      ctx.beginPath();
+      ctx.moveTo(rootX, rootY);
+      ctx.quadraticCurveTo(midFwdX, midFwdY, tipX, tipY);
+      ctx.quadraticCurveTo(midBackX, midBackY, rootX, rootY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 2. Связки между сегментами (1..9)
+    for (let i = 1; i < this.segmentCount; i += 1) {
+      const prev = this.segments[i - 1];
+      const seg = this.segments[i];
+      const ch = clamp(seg.localCharge, 0, 1);
+      const seamWidth = Math.min(prev.halfWidth, seg.halfWidth) * 0.58;
+      const seamHue = ch < 0.08 ? 215 : seg.localHue;
+      ctx.strokeStyle = hslToString(seamHue, lerp(8, 70, ch), lerp(22, 40, ch), lerp(0.52, 0.72, ch));
+      ctx.lineWidth = Math.max(1.2, seamWidth);
+      ctx.beginPath();
+      ctx.moveTo(prev.x, prev.y);
+      ctx.lineTo(seg.x, seg.y);
+      ctx.stroke();
+    }
+
+    // 3. Голова (0) + 9 сегментов тела (1..9)
+    for (let i = 0; i < this.segmentCount; i += 1) {
+      const seg = this.segments[i];
+      const sx = seg.x + seg.pushOffsetX;
+      const sy = seg.y + seg.pushOffsetY;
+      const ch = clamp(seg.localCharge, 0, 1);
+
+      const baseBodyAlpha = lerp(0.48, 0.90, ch);
+      const sat = lerp(8, 84, ch);
+      const baseLit = lerp(18, 52, ch);
+      const tipLit = lerp(35, 62, ch);
+      const nextSeg = this.segments[Math.min(this.segmentCount - 1, i + 1)];
+      const bodyHue = ch < 0.08 ? 215 : seg.localHue;
+      const secondHue = ch < 0.08 ? 215 : (nextSeg ? nextSeg.localHue : (seg.localHue + 24) % 360);
+
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(seg.angle - Math.PI * 0.5);
+
+      const hw = seg.halfWidth;
+      const hl = seg.length * 0.5;
+      const bend = seg.spineBend * 1.5;
+
+      const midHue = lerpHue(bodyHue, secondHue, 0.5);
+      const midLit = clamp((baseLit + tipLit) * 0.5, 16, 68);
+      ctx.fillStyle = hslToString(midHue, sat, midLit, baseBodyAlpha * 0.96);
+      ctx.beginPath();
+      if (i === 0) {
+        ctx.moveTo(-hw * 0.85, -hl * 0.55);
+        ctx.bezierCurveTo(-hw * 1.05, hl * 0.15, -hw * 0.72, hl * 1.02, 0, hl * 1.05);
+        ctx.bezierCurveTo(hw * 0.72, hl * 1.02, hw * 1.05, hl * 0.15, hw * 0.85, -hl * 0.55);
+        ctx.quadraticCurveTo(0, -hl * 0.82, -hw * 0.85, -hl * 0.55);
+        ctx.closePath();
+      } else {
+        ctx.moveTo(-hw * 0.84, -hl);
+        ctx.quadraticCurveTo(-hw * 1.02 + bend, 0, -hw * 0.80, hl);
+        ctx.lineTo(hw * 0.80, hl);
+        ctx.quadraticCurveTo(hw * 1.02 + bend, 0, hw * 0.84, -hl);
+        ctx.closePath();
+      }
+      ctx.fill();
+
+      ctx.strokeStyle = hslToString(bodyHue, lerp(10, 60, ch), lerp(11, 22, ch), lerp(0.68, 0.88, ch));
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+
+      ctx.strokeStyle = hslToString(bodyHue, lerp(8, 50, ch), 7, lerp(0.82, 0.94, ch));
+      ctx.lineWidth = 0.95;
+      ctx.beginPath();
+      ctx.moveTo(0, -hl * 0.84);
+      ctx.quadraticCurveTo(bend * 0.35, 0, 0, hl * 0.84);
+      ctx.stroke();
+
+      if (outAlpha >= 0.25 && i >= 1 && i <= 3) {
+        for (const br of seg.rootBranches) {
+          ctx.strokeStyle = hslToString(bodyHue, lerp(8, 44, ch), 6, lerp(0.84, 0.95, ch));
+          ctx.lineWidth = br.width;
+          ctx.beginPath();
+          ctx.moveTo(0, br.startY);
+          ctx.quadraticCurveTo(br.midX, br.midY, br.endX, br.endY);
+          ctx.stroke();
+        }
+      }
+
+      ctx.restore();
+    }
+
+    // 4. Усики-спиральки на голове + частицы цвета при передаче кристаллу
+    const headSeg = this.segments[0];
+    if (headSeg) {
+      const headCh = clamp(this.carriedCharge, 0, 1);
+      const feelerHue = headCh < 0.08 ? 215 : this.carriedHue;
+      for (const side of [-1, 1]) {
+        ctx.strokeStyle = hslToString(feelerHue, lerp(10, 66, headCh), lerp(14, 34, headCh), lerp(0.84, 0.94, headCh));
+        ctx.lineWidth = 0.95;
+        ctx.beginPath();
+        const steps = outAlpha < 0.2 ? 8 : 14;
+        for (let s = 0; s <= steps; s += 1) {
+          const pt = this.getFeelerPoint(headSeg, side, s / steps);
+          if (s === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        }
+        ctx.stroke();
+      }
+
+      for (const bead of this.rollBeads) {
+        const pt = this.getFeelerPoint(headSeg, bead.side, bead.t);
+        ctx.fillStyle = hslToString(bead.hue, 86, 60, 0.94);
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, Math.max(1.3, bead.size * 0.65), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 5. Хвостовой кристалл (уменьшен в ~2 раза под масштаб тела)
+    const tailSeg = this.segments[this.segmentCount - 1];
+    if (tailSeg) {
+      const tailCh = clamp(tailSeg.localCharge, 0, 1);
+      const tailHue = tailCh < 0.08 ? 215 : tailSeg.localHue;
+
+      const diagLen = 7.5;
+      const diagW = 4.4;
+      const baseX = tailSeg.x - Math.cos(tailSeg.angle) * (tailSeg.length * 0.52);
+      const baseY = tailSeg.y - Math.sin(tailSeg.angle) * (tailSeg.length * 0.52);
+      const tipX = tailSeg.x - Math.cos(tailSeg.angle) * (tailSeg.length * 0.52 + diagLen * 0.48);
+      const tipY = tailSeg.y - Math.sin(tailSeg.angle) * (tailSeg.length * 0.52 + diagLen * 0.48);
+      const backX = tailSeg.x - Math.cos(tailSeg.angle) * (tailSeg.length * 0.52 + diagLen);
+      const backY = tailSeg.y - Math.sin(tailSeg.angle) * (tailSeg.length * 0.52 + diagLen);
+
+      const perpX = -Math.sin(tailSeg.angle) * (diagW * 0.5);
+      const perpY = Math.cos(tailSeg.angle) * (diagW * 0.5);
+
+      const dSat = lerp(12, 90, tailCh);
+      const dLit = lerp(28, 56, tailCh);
+      const dAlpha = lerp(0.58, 0.95, tailCh);
+
+      ctx.fillStyle = hslToString(tailHue, dSat, dLit, dAlpha);
+      ctx.strokeStyle = hslToString(tailHue, clamp(dSat * 0.9, 12, 92), clamp(dLit - 14, 12, 42), lerp(0.74, 0.92, tailCh));
+      ctx.lineWidth = 0.8;
+
+      ctx.beginPath();
+      ctx.moveTo(baseX, baseY);
+      ctx.lineTo(tipX + perpX, tipY + perpY);
+      ctx.lineTo(backX, backY);
+      ctx.lineTo(tipX - perpX, tipY - perpY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = hslToString((tailHue + 16) % 360, dSat, clamp(dLit + 16, 25, 78), lerp(0.48, 0.82, tailCh));
+      ctx.lineWidth = 0.65;
+      ctx.beginPath();
+      ctx.moveTo(baseX, baseY);
+      ctx.lineTo(backX, backY);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+}
+
+module.exports = LightCentipede;

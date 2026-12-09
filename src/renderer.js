@@ -5,9 +5,11 @@ const RealisticSpider = require(path.join(__dirname, '..', 'creatures', 'realist
 const Firefly = require(path.join(__dirname, '..', 'creatures', 'firefly.js'));
 const Moth = require(path.join(__dirname, '..', 'creatures', 'moth.js'));
 const StickInsect = require(path.join(__dirname, '..', 'creatures', 'stick_insect.js'));
+const LightCentipede = require(path.join(__dirname, '..', 'creatures', 'light_centipede.js'));
 
 const MAX_MOTHS = 3;
 const MAX_STICK_INSECTS = 3;
+const MAX_CENTIPEDES = 5;
 const MIN_FIREFLIES = 1;
 const MAX_FIREFLIES = 10;
 const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
@@ -94,6 +96,10 @@ const chkStickInsect = document.getElementById('chk-stick-insect');
 const btnStickMinus = document.getElementById('btn-stick-minus');
 const btnStickPlus = document.getElementById('btn-stick-plus');
 const stickCountLabel = document.getElementById('stick-count-label');
+const chkCentipede = document.getElementById('chk-centipede');
+const btnCentipedeMinus = document.getElementById('btn-centipede-minus');
+const btnCentipedePlus = document.getElementById('btn-centipede-plus');
+const centipedeCountLabel = document.getElementById('centipede-count-label');
 
 function clampVal(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -151,6 +157,14 @@ const firefliesPool = Array.from({ length: MAX_FIREFLIES }, (_, idx) => {
 });
 const mothsPool = Array.from({ length: MAX_MOTHS }, () => new Moth(initialViewport.width, initialViewport.height));
 const stickInsectsPool = Array.from({ length: MAX_STICK_INSECTS }, () => new StickInsect(initialViewport.width, initialViewport.height));
+const CENTIPEDE_ARCHETYPES = ['guardian', 'courser', 'drifter'];
+const CENTIPEDE_INITIAL_HUES = [165, 210, 38, 282, 142];
+const centipedesPool = Array.from({ length: MAX_CENTIPEDES }, (_, idx) => (
+  new LightCentipede(initialViewport.width, initialViewport.height, {
+    archetype: CENTIPEDE_ARCHETYPES[idx % CENTIPEDE_ARCHETYPES.length],
+    initialHue: CENTIPEDE_INITIAL_HUES[idx % CENTIPEDE_INITIAL_HUES.length]
+  })
+));
 
 let viewportWidth = initialViewport.width;
 let viewportHeight = initialViewport.height;
@@ -162,7 +176,10 @@ let prevActiveFireflyCount = 0;
 let prevActiveMothCount = 0;
 let desiredStickCount = 1;
 let prevActiveStickCount = 0;
+let desiredCentipedeCount = 1;
+let prevActiveCentipedeCount = 0;
 let activeCreatures = [];
+
 const damageMarks = [];
 
 let isInitialBoot = true;
@@ -1924,6 +1941,9 @@ function syncSteppers() {
   stickCountLabel.textContent = String(desiredStickCount);
   btnStickMinus.disabled = desiredStickCount <= 1;
   btnStickPlus.disabled = desiredStickCount >= MAX_STICK_INSECTS;
+  centipedeCountLabel.textContent = String(desiredCentipedeCount);
+  btnCentipedeMinus.disabled = desiredCentipedeCount <= 1;
+  btnCentipedePlus.disabled = desiredCentipedeCount >= MAX_CENTIPEDES;
 }
 
 function collectCreatedWebs(activeGentleSpider, activeAcidSpider) {
@@ -2040,6 +2060,13 @@ function buildActiveList() {
       list.push(s);
     }
   }
+  const nextCentipedeCount = chkCentipede.checked ? desiredCentipedeCount : 0;
+  for (let i = 0; i < MAX_CENTIPEDES; i += 1) {
+    const p = centipedesPool[i];
+    if (i < nextCentipedeCount || isCreatureLeaving(p)) {
+      list.push(p);
+    }
+  }
 
   const nextFireflyCount = chkFirefly.checked ? desiredFireflyCount : 0;
   for (let i = 0; i < MAX_FIREFLIES; i += 1) {
@@ -2078,6 +2105,7 @@ function rebuildActiveCreatures() {
   const nextFireflyCount = chkFirefly.checked ? desiredFireflyCount : 0;
   const nextMothCount = chkMoth.checked ? desiredMothCount : 0;
   const nextStickCount = chkStickInsect.checked ? desiredStickCount : 0;
+  const nextCentipedeCount = chkCentipede.checked ? desiredCentipedeCount : 0;
   const activeGentleForSpawn = (chkGentleSpider.checked || isGentleSpiderLeaving()) && !gentleSpider.exitComplete
     ? gentleSpider
     : null;
@@ -2131,9 +2159,32 @@ function rebuildActiveCreatures() {
       }
     }
   }
+  
+  for (let i = 0; i < MAX_CENTIPEDES; i += 1) {
+    const p = centipedesPool[i];
+    if (!p) continue;
+    if (i < nextCentipedeCount) {
+      if (p.isExiting && !p.exitComplete && typeof p.cancelExitAndResume === 'function') {
+        p.cancelExitAndResume(viewportWidth, viewportHeight);
+      } else if (i >= prevActiveCentipedeCount || p.exitComplete) {
+        if (typeof p.enterFromEdge === 'function') {
+          if (!isInitialBoot && !p.isEntering) {
+            p.exitComplete = true;
+            p.x = -48;
+          }
+          p.enterFromEdge(viewportWidth, viewportHeight, { slotIndex: i });
+        }
+      }
+    } else if (i < prevActiveCentipedeCount) {
+      if (typeof p.beginExitToEdge === 'function') {
+        p.beginExitToEdge(viewportWidth, viewportHeight);
+      }
+    }
+  }
   prevActiveFireflyCount = nextFireflyCount;
   prevActiveMothCount = nextMothCount;
   prevActiveStickCount = nextStickCount;
+  prevActiveCentipedeCount = nextCentipedeCount;
 
   if (isInitialBoot) {
     if (chkGentleSpider.checked && typeof gentleSpider.enterFromEdge === 'function') {
@@ -2641,7 +2692,7 @@ function render() {
   }
 
   for (const c of activeCreatures) {
-    if (c && (c.id === 'spider' || c.id === 'realistic_spider' || c.id === 'stick_insect')) {
+    if (c && (c.id === 'spider' || c.id === 'realistic_spider' || c.id === 'stick_insect' || c.id === 'light_centipede')) {
       drawCreatureBodyOnly(c);
     }
   }
@@ -2743,8 +2794,8 @@ function loop(now) {
   updateIdleAndPulses(dt, now);
 
   for (const c of activeCreatures) {
-    if (!c || typeof c.update !== 'function') continue;
-    c.update(dt, cursorX, cursorY, viewportWidth, viewportHeight, {
+  if (!c || typeof c.update !== 'function') continue;
+  c.update(dt, cursorX, cursorY, viewportWidth, viewportHeight, {
       boundsWidth: viewportWidth,
       boundsHeight: viewportHeight,
       damageMarks,
@@ -2768,7 +2819,7 @@ function loop(now) {
     (!chkGentleSpider.checked && gentleSpider.exitComplete) ||
     (!chkAcidSpider.checked && acidSpider.exitComplete);
   const smallCreatureExitingFinished = activeCreatures.some(
-    (c) => c && (c.id === 'moth' || c.id === 'firefly' || c.id === 'stick_insect') && c.exitComplete
+    (c) => c && (c.id === 'moth' || c.id === 'firefly' || c.id === 'stick_insect' || c.id === 'light_centipede') && c.exitComplete
   );
   if (spiderExitingFinished || smallCreatureExitingFinished) {
     rebuildActiveCreatures();
@@ -2779,7 +2830,6 @@ function loop(now) {
     updateMousePassthrough(cursorX, cursorY);
   }
 }
-
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopLoop();
@@ -2814,6 +2864,8 @@ canvas.addEventListener('click', (e) => {
   const clickY = typeof e.clientY === 'number' ? e.clientY : cursorY;
   cursorX = clickX;
   cursorY = clickY;
+  lastUserActivityMs = performance.now();
+  updateMousePassthrough(clickX, clickY);
 
   if (openMenu !== null) {
     openMenu = null;
@@ -2825,7 +2877,15 @@ canvas.addEventListener('click', (e) => {
   let nearestDist = Infinity;
 
   for (const c of activeCreatures) {
-    if (!c || typeof c.isPointNear !== 'function' || !c.isPointNear(clickX, clickY)) continue;
+    if (!c || typeof c.isPointNear !== 'function') continue;
+    let near = false;
+    try {
+      near = Boolean(c.isPointNear(clickX, clickY));
+    } catch (_err) {
+      near = false;
+    }
+    if (!near) continue;
+
     const d = typeof c.x === 'number' && typeof c.y === 'number'
       ? Math.hypot(clickX - c.x, clickY - c.y)
       : 0;
@@ -2835,21 +2895,36 @@ canvas.addEventListener('click', (e) => {
     }
   }
 
-  if (nearestCreature) {
-    if (nearestCreature.id === 'moth' && chkAcidSpider.checked && typeof acidSpider.attackMoth === 'function') {
-      acidSpider.attackMoth(nearestCreature, true, activeMoths);
-    } else if (nearestCreature.id === 'firefly' && typeof nearestCreature.toggleClicked === 'function') {
-      const isDancing = constellationEvent.participants.some((p) => p && p.firefly === nearestCreature);
-      nearestCreature.toggleClicked(firefliesPool);
-      if (!isDancing && constellationEvent.phase !== 'idle') {
-        const nextHue = nearestCreature.clickWaveHue ?? nearestCreature.hue;
-        applyConstellationColorShift(nextHue);
-      }
-    } else if (typeof nearestCreature.toggleClicked === 'function') {
-      nearestCreature.toggleClicked(viewportWidth, viewportHeight);
-      if (gentleSpider.predatorMode || acidSpider.isClicked) {
-        cancelSpiderEvent(false);
-      }
+  if (!nearestCreature) return;
+
+  if (nearestCreature.id === 'moth' && chkAcidSpider.checked && typeof acidSpider.attackMoth === 'function') {
+    acidSpider.attackMoth(nearestCreature, true, activeMoths);
+    return;
+  }
+
+  if (nearestCreature.id === 'firefly' && typeof nearestCreature.toggleClicked === 'function') {
+    const isDancing = constellationEvent.participants.some((p) => p && p.firefly === nearestCreature);
+    nearestCreature.toggleClicked(firefliesPool);
+    if (!isDancing && constellationEvent.phase !== 'idle') {
+      const nextHue = nearestCreature.clickWaveHue ?? nearestCreature.hue;
+      applyConstellationColorShift(nextHue);
+    }
+    return;
+  }
+
+  if (typeof nearestCreature.toggleClicked === 'function') {
+    nearestCreature.toggleClicked(viewportWidth, viewportHeight, {
+      fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : [],
+      moths: activeMoths,
+      stickInsects: chkStickInsect.checked ? stickInsectsPool.slice(0, desiredStickCount) : [],
+      gentleSpider: chkGentleSpider.checked ? gentleSpider : null,
+      createdWebs: collectCreatedWebs(
+        chkGentleSpider.checked ? gentleSpider : null,
+        chkAcidSpider.checked ? acidSpider : null
+      )
+    });
+    if (gentleSpider.predatorMode || acidSpider.isClicked) {
+      cancelSpiderEvent(false);
     }
   }
 });
@@ -2935,6 +3010,27 @@ btnStickPlus.addEventListener('click', (e) => {
     desiredStickCount += 1;
     if (!chkStickInsect.checked) {
       chkStickInsect.checked = true;
+    }
+    rebuildActiveCreatures();
+  }
+});
+
+chkCentipede.addEventListener('change', rebuildActiveCreatures);
+
+btnCentipedeMinus.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (desiredCentipedeCount > 1) {
+    desiredCentipedeCount -= 1;
+    rebuildActiveCreatures();
+  }
+});
+
+btnCentipedePlus.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (desiredCentipedeCount < MAX_CENTIPEDES) {
+    desiredCentipedeCount += 1;
+    if (!chkCentipede.checked) {
+      chkCentipede.checked = true;
     }
     rebuildActiveCreatures();
   }
