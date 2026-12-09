@@ -386,7 +386,7 @@ fleeFromPoint(px, py) {
       if (typeof wx !== 'number' || typeof wy !== 'number') continue;
 
       const d = Math.hypot(this.x - wx, this.y - wy);
-      const chancePerSec = w.owner === 'gentle_spider' ? 2.1 : 1.85;
+      const chancePerSec = (w.owner === 'gentle_spider' ? 2.1 : 1.85) * (1 - (this.idleBlend || 0) * 0.55);
       if (d <= rad && Math.random() < dt * chancePerSec) {
         const threadPt = this.findClosestWebThreadPoint(w);
         this.tangledInWeb = webRef;
@@ -609,7 +609,9 @@ fleeFromPoint(px, py) {
   }
 
   update(dt, cursorX, cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
-    if (this.exitComplete) return;// Сценарий 2: Плавный перелив крылышек в хороводе светлячков
+    if (this.exitComplete) return;
+    this.idleBlend = context.idleBlend || 0;
+// Сценарий 2: Плавный перелив крылышек в хороводе светлячков
     const mEv = context && context.mothLightEvent;
     const inLightDance = Boolean(mEv && mEv.phase === 'orbiting' && mEv.targetMoth === this);
     if (inLightDance) {
@@ -785,7 +787,7 @@ fleeFromPoint(px, py) {
     this.wingPhase += dt * (isFeared ? 31 : 20);
 
     if (this.state === 'flutter') {
-      this.damageTimer -= dt * (isFeared ? 0.5 : 1.0);
+      this.damageTimer -= dt * (isFeared ? 0.5 : 1.0) * (1 - (this.idleBlend || 0) * 0.65);
       if (this.damageTimer <= 0) {
         if (this.canMakeHole() && Math.random() < 0.72) {
           this.state = 'piercing';

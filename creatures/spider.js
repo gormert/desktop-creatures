@@ -156,11 +156,16 @@ class Spider {
     this.mothCheckCooldown = 0;
     this.mothObserveTimer = 0;
     this.observedCustomMoth = null;
-this.imitateAcidTimer = 0;
+    this.imitateAcidTimer = 0;
     this.imitatePulsePhase = 0;
     this.mothImitateCooldown = 0;
     this.gratitudeCooldown = 0;
     this.gratitudeFirefly = null;
+    this.freeTimeTimer = 0;
+    this.freeTimeCooldown = randomBetween(4.0, 9.0);
+    this.refusedFireflies = new Map();
+    this.pausedWebDraft = null;
+    this.resumePausedWebOnReturn = false;
 
     // Два режима коммуникации: false — серый хранитель-освободитель, true — красный хищник
     this.predatorMode = false;
@@ -1009,21 +1014,124 @@ this.imitateAcidTimer = 0;
     }
   }
 
-  findTangledFirefly(fireflies) {
+  getFireflyRescueScore(firefly, context = {}) {
+    if (!firefly) return 0;
+    if (this.predatorMode) return 1.0;
+
+    const t = this.temperament;
+    const webType = firefly.tangledWebType;
+    const isOwnWeb = webType === 'spider' && firefly.tangledWebRef === this.customWeb;
+    const isHunterWeb = webType === 'hunter';
+
+    // Средний шанс в своей сети, очень низкий — в чужой сети Мисливця
+    let score = 0.44;
+    if (isHunterWeb) {
+      score = 0.14;
+    } else if (isOwnWeb) {
+      score = 0.50;
+    } else if (webType === 'spider') {
+      score = 0.46;
+    }
+
+    score += (t.activity - 0.5) * 0.18;
+    score += (t.curiosity - 0.5) * 0.14;
+    score -= (t.caution - 0.5) * 0.16;
+    score -= (t.patience - 0.5) * 0.10;
+
+    const inFreeTime = this.freeTimeTimer > 0 || this.autonomyMode === 'free_time';
+    const inLongIdle = this.state === 'home' && this.autonomyMode === 'long_idle';
+    if (inFreeTime) {
+      score -= isOwnWeb ? 0.14 : 0.22;
+    } else if (inLongIdle) {
+      score -= isOwnWeb ? 0.08 : 0.14;
+    }
+
+    const hunter = context.acidSpider || null;
+    if (
+      isHunterWeb &&
+      hunter &&
+      !hunter.exitComplete &&
+      hunter.state !== 'exiting' &&
+      typeof hunter.x === 'number' &&
+      typeof hunter.y === 'number'
+    ) {
+      const distToHunter = Math.hypot(firefly.x - hunter.x, firefly.y - hunter.y);
+      if (distToHunter < 190) {
+        score *= 0.55;
+      }
+    }
+
+    if (isOwnWeb) {
+      return clamp(score, 0.25, 0.65);
+    }
+    return clamp(score, 0.05, 0.85);
+  }
+
+  findPredatorFireflyTarget(fireflies) {
     if (!Array.isArray(fireflies) || fireflies.length === 0) return null;
-    let nearest = null;
-    let bestDist = Infinity;
+
+    const huntRadius = 380 + this.temperament.activity * 90;
+    let best = null;
+    let bestScore = Infinity;
+
+    for (const f of fireflies) {
+      if (!f || f.isHidden || f.isConsumed || f.isExiting || !f.isTangled) continue;
+      if (typeof f.x !== 'number' || typeof f.y !== 'number') continue;
+
+      const dist = Math.hypot(f.x - this.x, f.y - this.y);
+      if (dist > huntRadius) continue;
+
+      const isOwnWeb = f.tangledWebType === 'spider' && f.tangledWebRef === this.customWeb;
+      const effectiveDist = isOwnWeb ? dist * 0.72 : dist;
+      if (effectiveDist < bestScore) {
+        bestScore = effectiveDist;
+        best = f;
+      }
+    }
+
+    return best;
+  }
+
+  findTangledFirefly(fireflies, context = {}) {
+    if (!Array.isArray(fireflies) || fireflies.length === 0) return null;
+
+    let bestCandidate = null;
+    let bestWeightedDist = Infinity;
 
     for (const f of fireflies) {
       if (!f || f.isHidden || f.isConsumed || !f.isTangled) continue;
       if (typeof f.x !== 'number' || typeof f.y !== 'number') continue;
-      const d = Math.hypot(f.x - this.x, f.y - this.y);
-      if (d < bestDist) {
-        bestDist = d;
-        nearest = f;
+
+      if (this.refusedFireflies.has(f)) continue;
+
+      const dist = Math.hypot(f.x - this.x, f.y - this.y);
+      const webType = f.tangledWebType;
+      const isOwnWeb = webType === 'spider' && f.tangledWebRef === this.customWeb;
+      const isHunterWeb = webType === 'hunter';
+
+      let priorityMul = 1.0;
+      if (isOwnWeb) {
+        priorityMul = 0.62;
+      } else if (isHunterWeb) {
+        priorityMul = 2.4;
+      }
+
+      const weightedDist = dist * priorityMul;
+      if (weightedDist < bestWeightedDist) {
+        bestWeightedDist = weightedDist;
+        bestCandidate = f;
       }
     }
-    return nearest;
+
+    if (!bestCandidate) return null;
+
+    const rescueChance = this.getFireflyRescueScore(bestCandidate, context);
+    if (Math.random() > rescueChance) {
+      this.refusedFireflies.set(bestCandidate, randomBetween(4.5, 7.0));
+      return null;
+    }
+
+    return bestCandidate;
   }
 
   findNearestFirefly(fireflies, maxRange) {
@@ -1053,7 +1161,7 @@ this.imitateAcidTimer = 0;
       this.consumeAnimTimer = Math.max(0, this.consumeAnimTimer - dt);
       if (this.tangledTargetFirefly && !this.tangledTargetFirefly.isHidden) {
         const ang = Math.atan2(this.tangledTargetFirefly.y - this.y, this.tangledTargetFirefly.x - this.x);
-        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 4.5));
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 6.5));
       }
       if (this.consumeAnimTimer <= 0) {
         if (!this.consumeSpotRecorded) {
@@ -1075,7 +1183,7 @@ this.imitateAcidTimer = 0;
           if (this.gratitudeCooldown <= 0 && typeof freed.startGratitudeOrbit === 'function') {
             freed.startGratitudeOrbit(this);
             this.gratitudeFirefly = freed;
-            this.gratitudeCooldown = randomBetween(180, 300); // 3-5 минут
+            this.gratitudeCooldown = randomBetween(180, 300);
           }
         }
         this.tangledTargetFirefly = null;
@@ -1088,12 +1196,81 @@ this.imitateAcidTimer = 0;
       return false;
     }
 
-    const tangled = this.findTangledFirefly(fireflies);
+    if (this.predatorMode) {
+      const currentTarget = this.tangledTargetFirefly;
+      const canKeepTarget =
+        currentTarget &&
+        currentTarget.isTangled &&
+        !currentTarget.isHidden &&
+        !currentTarget.isConsumed &&
+        !currentTarget.isExiting;
+
+      const prey = canKeepTarget ? currentTarget : this.findPredatorFireflyTarget(fireflies);
+
+      if (prey) {
+        this.tangledTargetFirefly = prey;
+        const chaseSpeed = 132 + t.activity * 48;
+        const dist = this.moveToward(
+          prey.x,
+          prey.y,
+          chaseSpeed,
+          dt,
+          boundsWidth,
+          boundsHeight,
+          9.5,
+          false,
+          context.acidSpider || null
+        );
+
+        if (dist <= 24) {
+          const fadeSec = typeof prey.consumeFadeDuration === 'number' ? prey.consumeFadeDuration : 1.15;
+          prey.beginConsumeFade(boundsWidth, boundsHeight);
+          this.consumeAnimTimer = fadeSec;
+          this.consumeSpotRecorded = false;
+        }
+        return true;
+      }
+
+      this.tangledTargetFirefly = null;
+      return false;
+    }
+
+    const activeRescueTarget = this.tangledTargetFirefly;
+    const canKeepRescue =
+      activeRescueTarget &&
+      activeRescueTarget.isTangled &&
+      !activeRescueTarget.isHidden &&
+      !activeRescueTarget.isConsumed;
+
+    const tangled = canKeepRescue ? activeRescueTarget : this.findTangledFirefly(fireflies, context);
     if (tangled) {
+      if (this.freeTimeTimer > 0 || this.autonomyMode === 'free_time') {
+        this.freeTimeTimer = 0;
+        if (
+        !this.pausedWebDraft &&
+        this.customWeb &&
+        this.customWeb.active &&
+        (this.customWeb.progress ?? 0) < 1 &&
+        (this.state === 'weave' || this.weaveAfterTravel)
+      ) {
+        this.pausedWebDraft = {
+          x: this.customWeb.centerX,
+          y: this.customWeb.centerY,
+          style: this.customWeb.style,
+          scale: this.customWeb.scale,
+          rotation: this.customWeb.rotation,
+          progress: this.customWeb.progress
+        };
+        this.resumePausedWebOnReturn = true;
+      }
+        this.freeTimeCooldown = randomBetween(10.0, 16.0);
+        if (this.autonomyMode === 'free_time') {
+          this.autonomyMode = 'rest';
+        }
+      }
+
       this.tangledTargetFirefly = tangled;
-      const chaseSpeed = this.predatorMode
-        ? (114 + t.activity * 42)
-        : (84 + t.activity * 28);
+      const chaseSpeed = 84 + t.activity * 28;
       const dist = this.moveToward(
         tangled.x,
         tangled.y,
@@ -1106,30 +1283,33 @@ this.imitateAcidTimer = 0;
         context.acidSpider || null
       );
 
-      if (dist <= 18) {
-        if (this.predatorMode) {
-          const fadeSec = typeof tangled.consumeFadeDuration === 'number' ? tangled.consumeFadeDuration : 1.15;
-          tangled.beginConsumeFade(boundsWidth, boundsHeight);
-          this.consumeAnimTimer = fadeSec;
-          this.consumeSpotRecorded = false;
-        } else {
-          this.releaseAnimTimer = 0.55;
-        }
+      if (dist <= 20) {
+        this.releaseAnimTimer = 0.55;
       }
       return true;
     }
-
-    this.tangledTargetFirefly = null;
-
-    if (!this.predatorMode && this.state !== 'weave' && this.curiousCooldown <= 0) {
-      const hit = this.findNearestFirefly(fireflies, 165 + t.curiosity * 65);
-      if (hit && Math.random() < dt * (0.22 + t.curiosity * 0.25)) {
-        const ang = Math.atan2(hit.firefly.y - this.y, hit.firefly.x - this.x);
-        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 2.2));
-        this.curiousCooldown = 3.5;
+      if (
+      !this.predatorMode &&
+      this.resumePausedWebOnReturn &&
+      this.pausedWebDraft &&
+      this.releaseAnimTimer <= 0
+    ) {
+      this.resumePausedWebOnReturn = false;
+      const draft = this.pausedWebDraft;
+      const distToDraft = Math.hypot(draft.x - this.x, draft.y - this.y);
+      if (distToDraft <= 18) {
+        this.pausedWebDraft = null;
+        this.enterState('weave', boundsWidth, boundsHeight, { revisitWeb: draft });
+      } else {
+        this.enterState('explore', boundsWidth, boundsHeight, {
+          mode: 'roam_explore',
+          weaveAtEnd: true,
+          forcedTarget: { x: draft.x, y: draft.y }
+        });
       }
+      return true;
     }
-
+    this.tangledTargetFirefly = null;
     return false;
   }
 
@@ -1321,6 +1501,8 @@ this.imitateAcidTimer = 0;
     this.wovenSpots = [];
     this.inspectingOldWeb = false;
     this.weaveAfterTravel = false;
+    this.pausedWebDraft = null;
+    this.resumePausedWebOnReturn = false;
     this.roamWaypoints = [];
     this.roamIndex = 0;
     this.roamPauseTimer = 0.75;
@@ -1415,11 +1597,15 @@ this.imitateAcidTimer = 0;
   }
 
   toggleClicked() {
-    if (this.state === 'exiting' || this.state === 'brush_cleanup' || this.exitComplete) return;
-    this.predatorMode = !this.predatorMode;
-    this.isClicked = this.predatorMode;
-    this.clearFireflyTaskState();
-  }
+  if (this.state === 'exiting' || this.state === 'brush_cleanup' || this.exitComplete) return;
+  this.predatorMode = !this.predatorMode;
+  this.isClicked = this.predatorMode;
+  this.weaveAfterTravel = false;
+  this.inspectingOldWeb = false;
+  this.pausedWebDraft = null;
+  this.resumePausedWebOnReturn = false;
+  this.clearFireflyTaskState();
+}
 
   pickNextTarget(boundsWidth, boundsHeight) {
     const t = this.temperament;
@@ -1626,8 +1812,16 @@ this.imitateAcidTimer = 0;
     const adjRoam = wRoam * (1 - idle * 0.65);
     const adjWeave = wWeave * (1 - idle * 0.6);
     const adjReturn = wReturn * (1 + idle * 1.2);
-
-    const total = adjRest + wInspect + wProwl + adjRoam + adjWeave + adjReturn + adjLongIdle;
+    const canEnterFreeTime =
+      this.freeTimeCooldown <= 0 &&
+      this.freeTimeTimer <= 0 &&
+      !this.predatorMode &&
+      !this.tangledTargetFirefly;
+    const wFreeTime = canEnterFreeTime
+      ? (0.65 + t.patience * 0.55 + (1 - t.activity) * 0.45) * Math.max(0.75, homeFatigue)
+      : 0;
+    const adjFreeTime = wFreeTime * (1 + idle * 1.4);
+    const total = adjRest + wInspect + wProwl + adjRoam + adjWeave + adjReturn + adjLongIdle + adjFreeTime;
     let roll = Math.random() * total;
 
     if (roll < adjRest) {
@@ -1683,7 +1877,14 @@ this.imitateAcidTimer = 0;
       this.enterState('return_home', boundsWidth, boundsHeight);
       return;
     }
+    roll -= adjReturn;
 
+    if (roll < adjFreeTime) {
+      const dur = randomBetween(5.5, 9.5) * (0.85 + t.patience * 0.35);
+      this.freeTimeTimer = dur;
+      this.enterState('home', boundsWidth, boundsHeight, { mode: 'free_time', duration: dur });
+      return;
+    }
     this.enterState('home', boundsWidth, boundsHeight, { mode: 'long_idle' });
   }
 
@@ -1804,6 +2005,27 @@ this.imitateAcidTimer = 0;
         eyeH: 40, eyeS: 45, eyeL: 91
       };
     }
+    if (this.state === 'home' && this.autonomyMode === 'free_time') {
+      return {
+        rate: 1.55 + t.patience * 0.45,
+        bodyH: 146,
+        bodyS: 28 + t.patience * 8,
+        bodyL: 12.5,
+        legH: 148,
+        legS: 30 + t.activity * 6,
+        legL: 20,
+        bootH: 142,
+        bootS: 38,
+        bootL: 38,
+        hiH: 138,
+        hiS: 44,
+        hiL: 64,
+        hiA: 0.16,
+        eyeH: 136,
+        eyeS: 42,
+        eyeL: 78
+      };
+    }
 
     if (this.state === 'home' && this.autonomyMode === 'long_idle') {
       return {
@@ -1863,8 +2085,10 @@ this.imitateAcidTimer = 0;
     const safeH = heightSafe(boundsHeight, this.webMargin);
     const chosenStyle = preset?.style || this.chooseNextWebStyle();
 
-    const centerX = clamp(preset?.x ?? this.x, this.webMargin, Math.max(this.webMargin + 10, boundsWidth - this.webMargin));
-    const centerY = clamp(preset?.y ?? this.y, this.webMargin, safeH);
+    const rawX = this.predatorMode ? this.x : (preset?.x ?? this.x);
+    const rawY = this.predatorMode ? this.y : (preset?.y ?? this.y);
+    const centerX = clamp(rawX, this.webMargin, Math.max(this.webMargin + 10, boundsWidth - this.webMargin));
+    const centerY = clamp(rawY, this.webMargin, safeH);
     const scale = preset?.scale ?? randomBetween(0.84, 1.04 + t.patience * 0.16);
     const rotation = preset?.rotation ?? randomBetween(-0.42, 0.42);
 
@@ -1876,7 +2100,11 @@ this.imitateAcidTimer = 0;
     this.customWeb.scale = scale;
     this.customWeb.radius = this.getCustomWebRadius();
     this.customWeb.rotation = rotation;
-    this.customWeb.progress = preset ? 0.65 : 0;
+    if (preset && typeof preset.progress === 'number' && preset.progress > 0 && preset.progress < 1) {
+      this.customWeb.progress = preset.progress;
+    } else {
+      this.customWeb.progress = preset ? 0.65 : 0;
+    }
     this.customWeb.segments = generateWebSegments(chosenStyle, centerX, centerY, scale, rotation);
 
     this.recordWovenSpot(centerX, centerY, chosenStyle, scale, rotation);
@@ -1923,6 +2151,8 @@ this.imitateAcidTimer = 0;
         this.inspectWaypoints = this.buildHomeWebInspectionPoints(boundsWidth, boundsHeight);
         this.inspectIndex = 0;
         this.stateTimer = 2.6 + t.patience * 2.2;
+      } else if (mode === 'free_time') {
+        this.stateTimer = meta.duration || (restBase * 1.4 + t.patience * 1.6);
       } else if (mode === 'long_idle') {
         this.stateTimer = restBase * 1.65 + t.patience * 2.2;
       } else {
@@ -2056,15 +2286,23 @@ this.imitateAcidTimer = 0;
     const prevHeading = this.heading;
     const effectiveTurnSpeed = turnSpeed * (1 - this.calmReturnBlend * 0.45);
 
-    if (dist > 1.5) {
-      const desiredHeading = Math.atan2(dy, dx);
-      const diff = normalizeAngle(desiredHeading - this.heading);
-      this.heading = normalizeAngle(this.heading + diff * Math.min(1, effectiveTurnSpeed * dt));
+    const isRescuingOrHunting = Boolean(this.tangledTargetFirefly || this.releaseAnimTimer > 0 || this.consumeAnimTimer > 0);
+    const stopDist = isRescuingOrHunting ? 4.0 : 1.5;
+    const turnStopDist = isRescuingOrHunting ? 10.0 : 4.0;
 
-      const step = Math.min(dist, speed * dt);
+    if (dist > stopDist) {
+      if (dist > turnStopDist) {
+        const desiredHeading = Math.atan2(dy, dx);
+        const diff = normalizeAngle(desiredHeading - this.heading);
+        const turnRateMul = isRescuingOrHunting ? 0.55 : 1.0;
+        this.heading = normalizeAngle(this.heading + diff * Math.min(1, effectiveTurnSpeed * turnRateMul * dt));
+      }
+
+      const slowDown = isRescuingOrHunting && dist < 28 ? clamp(dist / 28, 0.35, 1.0) : 1.0;
+      const step = Math.min(dist, speed * slowDown * dt);
       this.x = clamp(this.x + (dx / dist) * step, minX, maxX);
       this.y = clamp(this.y + (dy / dist) * step, minY, maxY);
-      if (!allowEdge) {
+      if (!allowEdge && !isRescuingOrHunting) {
         this.keepClearOfAcidSpider(acidSpider, boundsWidth, boundsHeight, minX, maxX, minY, maxY);
       }
     }
@@ -2352,6 +2590,18 @@ this.imitateAcidTimer = 0;
       }
       return;
     }
+     if (this.autonomyMode === 'free_time') {
+      const swayAngle = Math.sin(this.time * 0.5) * 0.3;
+      const desired = Math.PI * 0.25 + swayAngle;
+      this.heading = normalizeAngle(this.heading + normalizeAngle(desired - this.heading) * Math.min(1, dt * 1.4));
+      if (this.stateTimer <= 0 || this.freeTimeTimer <= 0) {
+        this.freeTimeTimer = 0;
+        this.freeTimeCooldown = randomBetween(10.0, 16.0);
+        this.recordActionOutcome('long_idle', true, boundsWidth, boundsHeight);
+        this.chooseAutonomousAction(boundsWidth, boundsHeight);
+      }
+      return;
+    }
 
     const orbitRadius = 8 + t.activity * 6 - t.caution * 3;
     const orbitAngle = this.time * (0.45 + t.activity * 0.25);
@@ -2426,7 +2676,10 @@ this.imitateAcidTimer = 0;
     if (dist <= 6) {
       if (this.weaveAfterTravel && this.roamIndex >= this.roamWaypoints.length - 1) {
         this.weaveAfterTravel = false;
-        this.enterState('weave', boundsWidth, boundsHeight);
+        const draft = this.pausedWebDraft;
+        this.pausedWebDraft = null;
+        this.resumePausedWebOnReturn = false;
+        this.enterState('weave', boundsWidth, boundsHeight, draft ? { revisitWeb: draft } : {});
         return;
       }
 
@@ -2456,7 +2709,29 @@ this.imitateAcidTimer = 0;
     this.activeStickInsects = Array.isArray(context.stickInsects) ? context.stickInsects : [];
 
     this.updateCornerWebLifecycle(dt);this.updateCursorMemory(dt);
-if (this.gratitudeCooldown > 0) {
+    if (this.freeTimeTimer > 0) {
+  this.freeTimeTimer = Math.max(0, this.freeTimeTimer - dt);
+}
+const isBusyWithTaskOrFreeTime =
+  this.freeTimeTimer > 0 ||
+  this.state === 'scared' ||
+  this.state === 'weave' ||
+  Boolean(this.tangledTargetFirefly);
+
+if (!isBusyWithTaskOrFreeTime && this.freeTimeCooldown > 0) {
+  this.freeTimeCooldown = Math.max(0, this.freeTimeCooldown - dt);
+}
+if (this.refusedFireflies.size > 0) {
+  for (const [refObj, leftSec] of this.refusedFireflies.entries()) {
+    const nextLeft = leftSec - dt;
+    if (nextLeft <= 0) {
+      this.refusedFireflies.delete(refObj);
+    } else {
+      this.refusedFireflies.set(refObj, nextLeft);
+    }
+  }
+}
+    if (this.gratitudeCooldown > 0) {
       this.gratitudeCooldown = Math.max(0, this.gratitudeCooldown - dt);
     }
     if (this.gratitudeFirefly) {

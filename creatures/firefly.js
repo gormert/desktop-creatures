@@ -156,6 +156,12 @@ class Firefly {
     this.lastConstellationDisperseId = 0;
 
     this.isTangled = false;
+this.gratitudeTarget = null;
+    this.gratitudeTimer = 0;
+    this.gratitudeAngle = 0;
+    this.gratitudeDir = 1;
+    this.gratitudeFlashPhase = 0;
+    this.gratitudeRadius = 40;
     this.tangledAge = 0;
     this.tangleGraceTimer = 0;
     this.tangleAnchorX = null;
@@ -453,7 +459,15 @@ class Firefly {
     this.angle = normalizeAngle(this.angle + Math.PI * 0.65 + randomBetween(-0.4, 0.4));
     this.blinkBurstTimer = 0.85;
   }
-
+startGratitudeOrbit(spider) {
+    if (!spider || this.isHidden || this.isConsumed || this.isExiting) return;
+    this.gratitudeTarget = spider;
+    this.gratitudeTimer = 3.2 + Math.random() * 1.2;
+    this.gratitudeAngle = Math.atan2(this.y - spider.y, this.x - spider.x);
+    this.gratitudeDir = Math.random() < 0.5 ? 1 : -1;
+    this.gratitudeFlashPhase = 0;
+    this.gratitudeRadius = 36 + Math.random() * 10;
+  }
   isTangledWebStillActive(gentleSpider, acidSpider, createdWebs = null) {
     if (!this.tangledWebRef) return false;
     const ref = this.tangledWebRef;
@@ -510,6 +524,7 @@ class Firefly {
 
   checkWebEntanglement(gentleSpider, acidSpider = null, createdWebs = null) {
     if (this.isHidden || this.isConsumed || this.isTangled || this.tangleGraceTimer > 0) return;
+    if ((this.idleBlend || 0) > 0.05 && Math.random() < this.idleBlend * 0.55) return;
 
     if (Array.isArray(createdWebs) && createdWebs.length > 0) {
       for (const cwEntry of createdWebs) {
@@ -960,6 +975,7 @@ class Firefly {
 
   update(dt, _cursorX, _cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
+    this.idleBlend = context.idleBlend || 0;
 
     const w = Math.max(200, boundsWidth || context.boundsWidth || 1280);
     const h = Math.max(200, boundsHeight || context.boundsHeight || 720);
@@ -1093,7 +1109,70 @@ class Firefly {
         return;
       }
     }
+// Сценарий 1: Благодарный облёт вокруг Домовика
+    if (this.gratitudeTimer > 0 && this.gratitudeTarget && !this.gratitudeTarget.exitComplete) {
+      this.gratitudeTimer = Math.max(0, this.gratitudeTimer - dt);
+      this.gratitudeFlashPhase += dt * 11.5;
+      this.gratitudeAngle += dt * 3.1 * this.gratitudeDir;
+      this.pulsePhase += dt * this.pulseSpeed * 2.0;
+      this.wingPhase += dt * 68;
 
+      const sp = this.gratitudeTarget;
+      const m = this.margin || 34;
+      const targetX = clamp(sp.x + Math.cos(this.gratitudeAngle) * this.gratitudeRadius, m, w - m);
+      const targetY = clamp(sp.y + Math.sin(this.gratitudeAngle) * (this.gratitudeRadius * 0.85), m, h - m);
+
+      const dx = targetX - this.x;
+      const dy = targetY - this.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 1.5) {
+        const desired = Math.atan2(dy, dx);
+        this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 6.5));
+        const step = Math.min(dist, Math.max(85, this.speed * 2.3) * dt);
+        this.x = clamp(this.x + (dx / dist) * step, m, w - m);
+        this.y = clamp(this.y + (dy / dist) * step, m, h - m);
+      }
+
+      if (this.gratitudeTimer <= 0) {
+        this.gratitudeTarget = null;
+      }
+      this.updateSparks(dt);
+      return;
+    } else if (this.gratitudeTimer > 0) {
+      this.gratitudeTimer = 0;
+      this.gratitudeTarget = null;
+    }
+
+    // Сценарий 2: Плавный подлёт и хоровод светлячков вокруг моли
+    const mEv = context.mothLightEvent;
+    if (mEv && mEv.phase === 'orbiting' && Array.isArray(mEv.participants)) {
+      const mPart = mEv.participants.find((p) => p && p.firefly === this);
+      if (mPart) {
+        const dx = mPart.targetX - this.x;
+        const dy = mPart.targetY - this.y;
+        const dist = Math.hypot(dx, dy);
+
+        if (dist > 1.5) {
+          const desired = Math.atan2(dy, dx);
+          const turnRate = dist > 60 ? 4.8 : 7.0;
+          this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * turnRate));
+          const maxMoveSpeed = dist > 60 ? Math.max(76, this.speed * 2.1) : 105;
+          const step = Math.min(dist, maxMoveSpeed * dt);
+          this.x = clamp(this.x + (dx / dist) * step, this.margin, w - this.margin);
+          this.y = clamp(this.y + (dy / dist) * step, this.margin, h - this.margin);
+        }
+
+        this.pulsePhase += dt * this.pulseSpeed * 1.9;
+        this.wingPhase += dt * 66;
+        this.sparkTimer -= dt * 1.4;
+        if (this.sparkTimer <= 0) {
+          this.spawnFlightSpark();
+          this.sparkTimer = randomBetween(0.45, 0.9);
+        }
+        this.updateSparks(dt);
+        return;
+      }
+    }
     if (this.updateConstellationBehavior(dt, w, h, context.constellationEvent)) {
       return;
     }
@@ -1309,7 +1388,21 @@ class Firefly {
       ctx.drawImage(glowSprite, this.x - glowRadius, this.y - glowRadius, glowRadius * 2, glowRadius * 2);
       ctx.globalAlpha = 1;
     }
-
+// Сценарий 1: Зелёно-белое благодарное мигание
+    if (this.gratitudeTimer > 0 && smoothFade > 0.01) {
+      const flash = 0.5 + 0.5 * Math.sin(this.gratitudeFlashPhase);
+      const r = (this.radius || 3) * (6.2 + flash * 2.2);
+      const sat = Math.round(92 - flash * 80);
+      const light = Math.round(62 + flash * 34);
+      const gGrad = ctx.createRadialGradient(this.x, this.y, 0.5, this.x, this.y, r);
+      gGrad.addColorStop(0, `hsla(135, ${sat}%, ${Math.min(99, light + 15)}%, ${0.95 * smoothFade})`);
+      gGrad.addColorStop(0.45, `hsla(135, ${sat}%, ${light}%, ${0.45 * smoothFade})`);
+      gGrad.addColorStop(1, `hsla(135, ${sat}%, ${light}%, 0)`);
+      ctx.fillStyle = gGrad;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.translate(this.x, this.y);
     ctx.rotate(this.angle - Math.PI * 0.5);
     ctx.scale(0.55 + 0.45 * smoothFade, 0.55 + 0.45 * smoothFade);
