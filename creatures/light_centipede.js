@@ -106,6 +106,7 @@ class LightCentipede {
     this.targetCrystal = null;
     this.targetCrystalsQueue = [];
     this.sourceCrystalRef = null;
+    this.lastCrystalSideSign = Math.random() < 0.5 ? -1 : 1;
 
     // Прокатывание маленьких сгустков цвета по закрученным усикам при передаче
     this.rollBeads = []; // { t: 0..1, side: -1|1, speed: number, hue: number, size: number }
@@ -382,7 +383,7 @@ class LightCentipede {
       this.state = 'rescue_move';
       this.stateTimer = 8.0;
     } else if (this.carriedCharge >= 0.35) {
-      const recipient = this.findCrystalRecipient(context.stickInsects);
+      const recipient = this.findCrystalRecipient(context.stickInsects, context.centipedes);
       if (recipient) {
         this.targetStickInsect = recipient.insect;
         this.targetCrystal = recipient.crystal;
@@ -489,9 +490,23 @@ class LightCentipede {
     };
   }
 
-  // Подбираем до 3 кристаллов из друзы так, чтобы зажигалась вся друза, а не один кристалл подряд
-  findCrystalRecipientsCluster(stickInsects, maxCount = 3) {
-    if (!Array.isArray(stickInsects) || stickInsects.length === 0) return [];
+  // Подбираем 1..3 кристалла из друзы с балансом левой/правой стороны, учётом свежести свечения и занятости другими Провідниками
+  findCrystalRecipientsCluster(stickInsects, maxCount = 3, otherCentipedes = []) {
+    if (!Array.isArray(stickInsects) || stickInsects.length === 0) return null;
+
+    const claimedCrystals = new Set();
+    if (Array.isArray(otherCentipedes)) {
+      for (const other of otherCentipedes) {
+        if (!other || other === this || other.exitComplete) continue;
+        if (other.targetCrystal) claimedCrystals.add(other.targetCrystal);
+        if (Array.isArray(other.targetCrystalsQueue)) {
+          for (const qc of other.targetCrystalsQueue) {
+            if (qc) claimedCrystals.add(qc);
+          }
+        }
+      }
+    }
+
     let bestInsect = null;
     let bestScore = Infinity;
 
@@ -508,7 +523,7 @@ class LightCentipede {
       }
       const avgGlow = glowSum / Math.max(1, insect.crystalCluster.length);
       const dist = Math.hypot((insect.x ?? 0) - this.x, (insect.y ?? 0) - this.y);
-      const score = avgGlow - extinguishedCount * 0.45 + dist * 0.00035;
+      const score = avgGlow - extinguishedCount * 0.45 + dist * 0.00028 + randomBetween(-0.12, 0.12);
       if (score < bestScore) {
         bestScore = score;
         bestInsect = insect;
@@ -520,37 +535,95 @@ class LightCentipede {
     const cluster = bestInsect.crystalCluster.filter(Boolean);
     if (cluster.length === 0) return null;
 
-    // Сортируем кристаллы друзы по их локальному положению/углу, чтобы взять равномерно разнесённые по друзе
-    const ordered = cluster
-      .map((crystal, idx) => ({
+    const midIdx = (cluster.length - 1) * 0.5;
+    const enriched = cluster.map((crystal, idx) => {
+      const attachX = typeof crystal.attachX === 'number' ? crystal.attachX : (idx - midIdx);
+      const sideSign = attachX < -0.5 ? -1 : attachX > 0.5 ? 1 : (idx < midIdx ? -1 : 1);
+      const g = crystal.glow ?? 0.2;
+      const h = crystal.absorbHoldTimer ?? 0;
+      const isClaimed = claimedCrystals.has(crystal) ? 1 : 0;
+      const isSameAsLast = this.sourceCrystalRef === crystal ? 1 : 0;
+      // Чем меньше свечение и оставшийся таймер, тем выше приоритет; добавляем случайный разброс для живой хаотичности
+      const stalenessScore =
+        g * 1.15 +
+        clamp(h / 14, 0, 1.4) * 1.35 +
+        isClaimed * 1.4 +
+        isSameAsLast * 0.9 +
+        randomBetween(0, 0.75);
+
+      return {
         crystal,
         idx,
-        angleKey: crystal.attachX ?? ((idx / Math.max(1, cluster.length - 1)) * 20 - 10),
-        glow: crystal.glow ?? 0.2,
-        hold: crystal.absorbHoldTimer ?? 0
-      }))
-      .sort((a, b) => a.angleKey - b.angleKey);
+        sideSign,
+        glow: g,
+        hold: h,
+        stalenessScore
+      };
+    });
 
-    const pickCount = Math.min(maxCount, ordered.length);
+    const leftPool = enriched.filter((item) => item.sideSign < 0).sort((a, b) => a.stalenessScore - b.stalenessScore);
+    const rightPool = enriched.filter((item) => item.sideSign >= 0).sort((a, b) => a.stalenessScore - b.stalenessScore);
+
+    const sideAvg = (pool) => {
+      if (pool.length === 0) return Infinity;
+      let sum = 0;
+      for (const item of pool) {
+        sum += (item.glow ?? 0.2) + clamp((item.hold ?? 0) / 14, 0, 1.4);
+      }
+      return sum / pool.length;
+    };
+
+    const leftHeat = sideAvg(leftPool);
+    const rightHeat = sideAvg(rightPool);
+
+    // Выбираем менее подсвеченную сторону, а при равенстве чередуем с прошлой стороной (с небольшим шансом сюрприза)
+    let primarySide = leftHeat < rightHeat - 0.12
+      ? -1
+      : rightHeat < leftHeat - 0.12
+        ? 1
+        : (this.lastCrystalSideSign ? -this.lastCrystalSideSign : (Math.random() < 0.5 ? -1 : 1));
+    if (Math.random() < 0.18) {
+      primarySide = -primarySide;
+    }
+
+    const firstPool = primarySide < 0 ? leftPool : rightPool;
+    const secondPool = primarySide < 0 ? rightPool : leftPool;
+
+    const dynamicMax = Math.random() < 0.28 ? 2 : maxCount;
+    const pickCount = Math.min(dynamicMax, enriched.length);
     const chosen = [];
 
-    // Сначала берём самые тусклые/потухшие с разнесением по индексам друзы
-    const step = Math.max(1, Math.floor(ordered.length / pickCount));
-    for (let k = 0; k < pickCount; k += 1) {
-      const candidate = ordered[(k * step) % ordered.length];
-      if (candidate && !chosen.some((item) => item.crystal === candidate.crystal)) {
-        chosen.push(candidate.crystal);
+    // 1-й кристалл берём из топ-2 самых «потухших» на приоритетной стороне (чтобы голова летела именно туда)
+    if (firstPool.length > 0) {
+      const topN = Math.min(2, firstPool.length);
+      chosen.push(firstPool[Math.floor(Math.random() * topN)].crystal);
+    }
+
+    // 2-й кристалл стараемся взять с противоположной стороны, чтобы подсвечивались обе стороны друзы
+    if (chosen.length < pickCount && secondPool.length > 0) {
+      const topN = Math.min(2, secondPool.length);
+      const candidate = secondPool[Math.floor(Math.random() * topN)].crystal;
+      if (!chosen.includes(candidate)) {
+        chosen.push(candidate);
       }
     }
 
-    for (const item of ordered) {
+    // 3-й кристалл добираем из оставшихся самых тусклых по всей друзе
+    const remaining = enriched
+      .filter((item) => !chosen.includes(item.crystal))
+      .sort((a, b) => a.stalenessScore - b.stalenessScore);
+
+    for (const item of remaining) {
       if (chosen.length >= pickCount) break;
-      if (!chosen.includes(item.crystal)) {
-        chosen.push(item.crystal);
-      }
+      chosen.push(item.crystal);
     }
 
     const firstCrystal = chosen[0];
+    const firstMeta = enriched.find((item) => item.crystal === firstCrystal);
+    if (firstMeta) {
+      this.lastCrystalSideSign = firstMeta.sideSign;
+    }
+
     const worldPos = this.getCrystalWorldApprox(bestInsect, firstCrystal);
     const hasExtinguished = chosen.some((c) => (c.glow ?? 0.2) < 0.36 && (c.absorbHoldTimer ?? 0) <= 0.8);
 
@@ -564,8 +637,8 @@ class LightCentipede {
     };
   }
 
-  findCrystalRecipient(stickInsects) {
-    return this.findCrystalRecipientsCluster(stickInsects, 3);
+  findCrystalRecipient(stickInsects, otherCentipedes = []) {
+    return this.findCrystalRecipientsCluster(stickInsects, 3, otherCentipedes);
   }
 
   getCrystalWorldApprox(insect, crystal) {
@@ -602,7 +675,35 @@ class LightCentipede {
     this.targetY = randomBetween(this.margin, safeH);
   }
 
-  enterCoil() {
+  isNearCrystalCluster(stickInsects, minDist = 72) {
+    if (!Array.isArray(stickInsects) || stickInsects.length === 0) return false;
+    for (const insect of stickInsects) {
+      if (!insect || insect.exitComplete || insect.isExiting) continue;
+      if (typeof insect.x === 'number' && typeof insect.y === 'number') {
+        if (Math.hypot(insect.x - this.x, insect.y - this.y) < minDist) {
+          return true;
+        }
+      }
+      if (Array.isArray(insect.crystalCluster)) {
+        for (const c of insect.crystalCluster) {
+          if (!c) continue;
+          const pos = this.getCrystalWorldApprox(insect, c);
+          if (Math.hypot(pos.x - this.x, pos.y - this.y) < minDist) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  enterCoil(context = {}) {
+    if (this.isNearCrystalCluster(context.stickInsects, 72)) {
+      this.state = 'patrol';
+      this.stateTimer = randomBetween(2.8, 4.8);
+      this.pickPatrolTarget(context.boundsWidth || 1280, context.boundsHeight || 720, false);
+      return;
+    }
     this.state = 'coiling';
     this.stateTimer = randomBetween(4.0, 7.5);
     this.coilCenterX = this.x;
@@ -640,7 +741,7 @@ class LightCentipede {
       return;
     }
 
-    const recipient = this.transferCooldown <= 0 ? this.findCrystalRecipient(context.stickInsects) : null;
+    const recipient = this.transferCooldown <= 0 ? this.findCrystalRecipient(context.stickInsects, context.centipedes) : null;
     const needsLightForCrystal = Boolean(recipient && recipient.isExtinguished && this.carriedCharge < 0.48);
 
     if (needsLightForCrystal || this.mothSampleCooldown <= 0 || this.carriedCharge < 0.45) {
@@ -676,8 +777,10 @@ class LightCentipede {
       }
     }
 
-    if (needsLightForCrystal && Math.random() < 0.65) {
-      this.enterCoil();
+    const nearCrystal = this.isNearCrystalCluster(context.stickInsects, 72);
+
+    if (!nearCrystal && needsLightForCrystal && Math.random() < 0.65) {
+      this.enterCoil(context);
       return;
     }
 
@@ -694,7 +797,7 @@ class LightCentipede {
 
     const wPatrol = 1.15;
     const wRestCorner = 0.42 * p.cornerRestBias;
-    const wCoil = 0.35 * p.coilBias;
+    const wCoil = nearCrystal ? 0 : 0.35 * p.coilBias;
     const total = wPatrol + wRestCorner + wCoil;
     let roll = Math.random() * total;
 
@@ -707,7 +810,7 @@ class LightCentipede {
       this.stateTimer = randomBetween(3.2, 6.2);
       this.pickPatrolTarget(w, h, true);
     } else {
-      this.enterCoil();
+      this.enterCoil(context);
     }
   }
 
@@ -926,13 +1029,15 @@ class LightCentipede {
 
     queue.forEach((crys, idx) => {
       if (!crys) return;
-      // Разводим оттенки между кристаллами друзы, чтобы вся друза засветилась живо и цельно
-      const spreadDeg = (idx - (queue.length - 1) * 0.5) * 28;
+      // Разводим оттенки между кристаллами друзы с живым разбросом, чтобы каждая вспышка была уникальной
+      const spreadStep = randomBetween(24, 46);
+      const jitterDeg = randomBetween(-14, 14);
+      const spreadDeg = (idx - (queue.length - 1) * 0.5) * spreadStep + jitterDeg;
       const nextHue = ((baseHue + spreadDeg) % 360 + 360) % 360;
 
-      let sat = 80;
-      let lit = 56;
-      let targetGlow = clamp(Math.max(crys.targetGlow ?? 0.35, 0.65 + transferAmount * 0.25), 0.65, 0.94);
+      let sat = clamp(Math.round(randomBetween(74, 88)), 68, 92);
+      let lit = clamp(Math.round(randomBetween(52, 62)), 48, 66);
+      let targetGlow = clamp(Math.max(crys.targetGlow ?? 0.35, randomBetween(0.62, 0.74) + transferAmount * 0.22), 0.62, 0.95);
 
       if (this.lastColorSource === 'moth') {
         if (Math.abs(nextHue - 274) < 15) {
@@ -1096,7 +1201,7 @@ class LightCentipede {
         }
         this.targetFirefly = null;
 
-        const recipient = this.findCrystalRecipient(context.stickInsects);
+        const recipient = this.findCrystalRecipient(context.stickInsects, context.centipedes);
         if (recipient && Math.random() < clamp(0.88 * this.profile.transferBias, 0.5, 0.98)) {
           this.targetStickInsect = recipient.insect;
           this.targetCrystal = recipient.crystal;
@@ -1161,6 +1266,8 @@ class LightCentipede {
           this.chooseNextState(w, h, context);
         }
       }
+    } else if ((this.state === 'coiling' || this.state === 'coiled') && this.isNearCrystalCluster(context.stickInsects, 64)) {
+      this.enterUncoil(w, h, context);
     } else if (this.state === 'coiling') {
       if (this.stateTimer <= 0) {
         this.state = 'coiled';

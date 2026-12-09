@@ -2773,6 +2773,9 @@ function loop(now) {
   const activeStickInsects = chkStickInsect.checked
     ? stickInsectsPool.slice(0, desiredStickCount).filter((s) => s && !s.exitComplete && !s.isEntering && !s.isExiting)
     : [];
+  const activeCentipedes = chkCentipede.checked
+    ? centipedesPool.slice(0, desiredCentipedeCount).filter((p) => p && !p.exitComplete && !p.isExiting)
+    : [];
   const activeGentleSpider = (chkGentleSpider.checked || isGentleSpiderLeaving()) && !gentleSpider.exitComplete
     ? gentleSpider
     : null;
@@ -2803,6 +2806,7 @@ function loop(now) {
       fireflies: activeFireflies,
       moths: activeMoths,
       stickInsects: activeStickInsects,
+      centipedes: activeCentipedes,
       createdWebs,
       ecosystemEvent,
       watcherEvent: watcherEvent.phase !== 'idle' ? watcherEvent : null,
@@ -2916,6 +2920,7 @@ canvas.addEventListener('click', (e) => {
       fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : [],
       moths: activeMoths,
       stickInsects: chkStickInsect.checked ? stickInsectsPool.slice(0, desiredStickCount) : [],
+      centipedes: chkCentipede.checked ? centipedesPool.slice(0, desiredCentipedeCount) : [],
       gentleSpider: chkGentleSpider.checked ? gentleSpider : null,
       createdWebs: collectCreatedWebs(
         chkGentleSpider.checked ? gentleSpider : null,
