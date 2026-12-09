@@ -2168,11 +2168,10 @@ function rebuildActiveCreatures() {
         p.cancelExitAndResume(viewportWidth, viewportHeight);
       } else if (i >= prevActiveCentipedeCount || p.exitComplete) {
         if (typeof p.enterFromEdge === 'function') {
-          if (!isInitialBoot && !p.isEntering) {
-            p.exitComplete = true;
-            p.x = -48;
-          }
-          p.enterFromEdge(viewportWidth, viewportHeight, { slotIndex: i });
+          p.enterFromEdge(viewportWidth, viewportHeight, {
+            slotIndex: i,
+            isReenable: !isInitialBoot
+          });
         }
       }
     } else if (i < prevActiveCentipedeCount) {

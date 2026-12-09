@@ -44,7 +44,7 @@ const ARCHETYPE_KEYS = Object.keys(ARCHETYPE_PROFILES);
 class LightCentipede {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
     this.id = 'light_centipede';
-    this.margin = options.margin ?? 56;
+    this.margin = options.margin ?? 24;
     this.headHitRadius = options.headHitRadius ?? 22;
 
     const w = Math.max(240, boundsWidth || 1280);
@@ -70,6 +70,7 @@ class LightCentipede {
     this.isEntering = false;
     this.isExiting = false;
     this.exitComplete = false;
+    this.hasEnteredOnce = false;
     this.exitTargetX = null;
     this.exitTargetY = null;
     this.exitAlpha = 1.0;
@@ -206,20 +207,32 @@ class LightCentipede {
     const h = Math.max(240, boundsHeight || 720);
     this.homeCornerY = Math.max(120, h - 110);
 
+    // Если сейчас уплываем за край — плавно разворачиваемся обратно внутрь экрана (как у моли)
     if (!this.exitComplete && this.isExiting) {
       this.cancelExitAndResume(w, h);
       return;
     }
-    if (!this.exitComplete && !this.isEntering && this.x >= this.margin * 0.5) {
+
+    const slotIdx = typeof options.slotIndex === 'number' ? options.slotIndex : 0;
+    const slotLanes = [0.46, 0.25, 0.68, 0.36, 0.57];
+    const laneFrac = clamp(slotLanes[slotIdx % slotLanes.length] + randomBetween(-0.03, 0.03), 0.20, 0.78);
+
+    // Все последующие появления после первого входа работают от текущего места на экране
+    if (this.hasEnteredOnce) {
       this.isEntering = false;
       this.isExiting = false;
+      this.exitComplete = false;
+      this.exitTargetX = null;
+      this.exitTargetY = null;
       this.exitAlpha = 1.0;
-      this.enterAlpha = clamp(this.enterAlpha ?? 1, 0, 1);
+      this.enterAlpha = 1.0;
       this.state = 'patrol';
-      this.stateTimer = randomBetween(2.8, 5.2);
+      this.stateTimer = randomBetween(3.0, 5.4);
       this.pickPatrolTarget(w, h, false);
       return;
     }
+
+    this.hasEnteredOnce = true;
     this.isEntering = true;
     this.isExiting = false;
     this.exitComplete = false;
@@ -234,33 +247,31 @@ class LightCentipede {
     this.targetCrystal = null;
     this.targetCrystalsQueue = [];
     this.state = 'patrol';
-    this.stateTimer = randomBetween(3.5, 6.0);
+    this.stateTimer = randomBetween(3.8, 6.2);
 
-    const slotIdx = typeof options.slotIndex === 'number' ? options.slotIndex : 0;
-    const laneFrac = slotIdx === 0 ? 0.5 : clamp(0.22 + ((slotIdx * 0.19 + randomBetween(-0.04, 0.04)) % 0.62), 0.2, 0.82);
-    // Эшелонируем старт по X, чтобы при вызове стайки до 5 существ никто не стартовал в одной точке
-    this.x = -48 - slotIdx * 24;
-    this.y = clamp(h * laneFrac, this.margin + 25, Math.max(this.margin + 45, h - this.margin - 25));
-    this.targetX = clamp(w * (0.28 + ((slotIdx * 0.08 + randomBetween(-0.04, 0.06)) % 0.32)), this.margin + 30, Math.max(this.margin + 50, w - this.margin));
-    this.targetY = clamp(h * clamp(laneFrac + randomBetween(-0.08, 0.08), 0.22, 0.78), this.margin + 30, Math.max(this.margin + 50, h - this.margin));
+    // Только при первом появлении стартуем за невидимой левой границей и плавно приплываем
+    this.x = -84 - slotIdx * 28;
+    this.y = clamp(h * laneFrac, this.margin + 28, Math.max(this.margin + 48, h - this.margin - 28));
+    this.targetX = clamp(w * (0.25 + slotIdx * 0.075 + randomBetween(-0.02, 0.03)), this.margin + 54, Math.max(this.margin + 78, w - this.margin - 48));
+    this.targetY = clamp(h * laneFrac, this.margin + 40, Math.max(this.margin + 60, h - this.margin - 40));
     this.heading = Math.atan2(this.targetY - this.y, this.targetX - this.x);
     this.turnRateActual = 0;
     this.snapSegmentsAndLegs();
   }
 
     beginExitToEdge(boundsWidth = 1280, boundsHeight = 720) {
-    const h = Math.max(240, boundsHeight || 720);
-    const startAlpha = this.isEntering
-      ? clamp(this.enterAlpha ?? 1, 0, 1)
-      : clamp(this.exitAlpha ?? 1, 0, 1);
-    this.isEntering = false;
-    this.isExiting = true;
-    this.exitComplete = false;
-    this.exitAlpha = startAlpha;
-    this.exitTargetX = -52;
-    this.exitTargetY = clamp(this.y > h * 0.5 ? h - 55 : 55, 36, Math.max(60, h - 36));
-    this.state = 'patrol';
-  }
+      const h = Math.max(240, boundsHeight || 720);
+      const startAlpha = this.isEntering
+        ? clamp(this.enterAlpha ?? 1, 0, 1)
+        : clamp(this.exitAlpha ?? 1, 0, 1);
+      this.isEntering = false;
+      this.isExiting = true;
+      this.exitComplete = false;
+      this.exitAlpha = startAlpha;
+      this.exitTargetX = -84;
+      this.exitTargetY = clamp(this.y, 44, Math.max(68, h - 44));
+      this.state = 'patrol';
+    }
 
   // Мягкая отмена отзыва: остаётся на текущих координатах без телепортации в угол
   cancelExitAndResume(boundsWidth = 1280, boundsHeight = 720) {
@@ -272,18 +283,12 @@ class LightCentipede {
     this.exitTargetX = null;
     this.exitTargetY = null;
     this.exitAlpha = 1.0;
-    if (this.x < this.margin * 0.65) {
-      this.isEntering = true;
-      this.enterAlpha = resumedAlpha;
-      this.targetX = clamp(w * randomBetween(0.28, 0.56), this.margin + 24, Math.max(this.margin + 44, w - this.margin));
-      this.targetY = clamp(this.y, this.margin + 24, Math.max(this.margin + 44, h - this.margin));
-    } else {
-      this.isEntering = false;
-      this.enterAlpha = resumedAlpha;
-    }
+    this.enterAlpha = resumedAlpha;
+    this.targetX = clamp(Math.max(this.x + 140, w * randomBetween(0.26, 0.54)), this.margin + 48, Math.max(this.margin + 72, w - this.margin));
+    this.targetY = clamp(this.y + randomBetween(-35, 35), this.margin + 32, Math.max(this.margin + 52, h - this.margin));
+    this.isEntering = this.x < this.margin + 18;
     this.state = 'patrol';
-    this.stateTimer = randomBetween(2.8, 5.2);
-    this.pickPatrolTarget(w, h, false);
+    this.stateTimer = randomBetween(3.0, 5.4);
   }
 
   snapSegmentsAndLegs() {
@@ -305,7 +310,7 @@ class LightCentipede {
     const w = Math.max(240, width || 1280);
     const h = Math.max(240, height || 720);
     const maxW = Math.max(this.margin + 20, w - this.margin);
-    const safeH = heightSafe(h, this.margin);
+    const safeH = Math.max(this.margin + 10, heightSafe(h, this.margin) - 6);
 
     this.homeCornerX = 110;
     this.homeCornerY = Math.max(120, h - 110);
@@ -578,8 +583,8 @@ class LightCentipede {
   pickPatrolTarget(boundsWidth, boundsHeight, preferCorner = false) {
     const w = Math.max(240, boundsWidth || 1280);
     const h = Math.max(240, boundsHeight || 720);
-    const maxW = Math.max(this.margin + 30, w - this.margin);
-    const safeH = heightSafe(h, this.margin);
+    const maxW = Math.max(this.margin + 20, w - this.margin);
+    const safeH = Math.max(this.margin + 10, heightSafe(h, this.margin) - 6);
 
     if (preferCorner) {
       this.targetX = clamp(this.homeCornerX + randomBetween(-25, 95), this.margin, maxW);
@@ -709,10 +714,11 @@ class LightCentipede {
   moveHeadToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 4.2, allowEdge = false, avoidWebs = true) {
     const w = Math.max(240, boundsWidth || 1280);
     const h = Math.max(240, boundsHeight || 720);
+    const bottomSafeY = Math.max(this.margin + 10, heightSafe(h, this.margin) - 6);
     const minX = allowEdge ? -120 : this.margin;
     const minY = allowEdge ? -120 : this.margin;
-    const maxX = allowEdge ? w + 120 : Math.max(this.margin + 30, w - this.margin);
-    const maxY = allowEdge ? h + 120 : heightSafe(h, this.margin);
+    const maxX = allowEdge ? w + 120 : Math.max(this.margin + 20, w - this.margin);
+    const maxY = allowEdge ? h + 120 : bottomSafeY;
 
     let steerX = destX - this.x;
     let steerY = destY - this.y;
@@ -981,41 +987,58 @@ class LightCentipede {
       if (dist > 1.5) {
         const desired = Math.atan2(dy, dx);
         const diff = normalizeAngle(desired - this.heading);
-        this.heading = normalizeAngle(this.heading + diff * Math.min(1, 2.6 * dt));
+        this.heading = normalizeAngle(this.heading + diff * Math.min(1, 2.8 * dt));
       }
-      const enterSpeed = 58;
+      const enterSpeed = 62;
       const step = Math.min(Math.max(0, dist), enterSpeed * dt);
       this.x += Math.cos(this.heading) * step;
       this.y += Math.sin(this.heading) * step;
       this.turnRateActual = 0;
 
-      const enterProg = clamp((this.x + 72) / 108, 0, 1);
-      this.enterAlpha = enterProg * enterProg * (3 - 2 * enterProg);
-      if (dist <= 14 || this.x >= this.margin * 0.65) {
+      const enterProg = clamp((this.x + 76) / 104, 0, 1);
+      this.enterAlpha = Math.max(this.enterAlpha ?? 0, enterProg * enterProg * (3 - 2 * enterProg));
+
+      if (this.x >= this.margin + 18 || dist <= 16) {
         this.isEntering = false;
         this.enterAlpha = 1.0;
-        this.chooseNextState(w, h, context);
+        this.state = 'patrol';
+        this.stateTimer = randomBetween(3.5, 6.0);
+        this.pickPatrolTarget(w, h, false);
       }
-  const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
-  this.updateSpineAndLegs(dt, speedMag);
-  this.updateColorAndSparks(dt, context);
-  return;
-}
+      const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+      this.updateSpineAndLegs(dt, speedMag);
+      this.updateColorAndSparks(dt, context);
+      return;
+    }
 
     if (this.isExiting) {
-      this.moveHeadToward(this.exitTargetX ?? -52, this.exitTargetY ?? h - 55, 68, dt, w, h, 3.8, true, false);
+      const tx = this.exitTargetX ?? -84;
+      const ty = this.exitTargetY ?? this.y;
+      const dx = tx - this.x;
+      const dy = ty - this.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 1.5) {
+        const desired = Math.atan2(dy, dx);
+        const diff = normalizeAngle(desired - this.heading);
+        this.heading = normalizeAngle(this.heading + diff * Math.min(1, 3.2 * dt));
+      }
+      const exitSpeed = 68;
+      this.x += Math.cos(this.heading) * exitSpeed * dt;
+      this.y += Math.sin(this.heading) * exitSpeed * dt;
+      this.turnRateActual = 0;
+
       const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
       this.updateSpineAndLegs(dt, speedMag);
 
       const tail = this.segments[this.segmentCount - 1] || { x: this.x };
-      const refX = Math.min(this.x, tail.x + 12);
-      if (refX < -8) {
-        const rawOut = clamp((refX + 46) / 38, 0, 1);
+      const rearX = Math.min(this.x, tail.x);
+      if (rearX < -4) {
+        const rawOut = clamp((rearX + 44) / 40, 0, 1);
         const nextOut = rawOut * rawOut * (3 - 2 * rawOut);
         this.exitAlpha = Math.min(this.exitAlpha ?? 1, nextOut);
       }
 
-      if (this.x < -44 && tail.x < -56) {
+      if (this.x < -42 && tail.x < -56) {
         this.exitAlpha = 0;
         this.isExiting = false;
         this.exitComplete = true;
