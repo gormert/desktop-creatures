@@ -1,1 +1,7 @@
-node_modules/.tmp.driveupload/ 
+node_modules/
+dist/
+out/
+release/
+.env
+*.log
+.tmp.driveupload
