@@ -7,7 +7,9 @@ const {
   normalizeAngle,
   lerpHexColor,
   lerpRgbColor,
-  solveJoint
+  solveJoint,
+  spawnWebBreakDebris,
+  spawnCocoonWebDebris
 } = require('./utils.js');
 const {
   createPredatorWeb,
@@ -62,6 +64,54 @@ const PERSONALITY_ARCHETYPES = {
 const ARCHETYPE_KEYS = Object.keys(PERSONALITY_ARCHETYPES);
 const MAX_HUNTER_WEBS = 3;
 const AUTO_HUNT_HOLE_THRESHOLD = 10;
+
+let hunterAuraSprite = null;
+
+function getHunterAuraSprite() {
+  if (hunterAuraSprite || typeof document === 'undefined') return hunterAuraSprite;
+  const size = 64;
+  const half = size * 0.5;
+  const r = half - 4;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const sctx = canvas.getContext('2d');
+  const grad = sctx.createRadialGradient(half, half, 2, half, half, r);
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.24)');
+  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.09)');
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  sctx.fillStyle = grad;
+  sctx.beginPath();
+  sctx.arc(half, half, r, 0, Math.PI * 2);
+  sctx.fill();
+  hunterAuraSprite = canvas;
+  return hunterAuraSprite;
+}
+
+const _marksByMoth = new Map();
+const _cPrim = [0, 0, 0];
+const _cSec = [0, 0, 0];
+const _cTmp = [0, 0, 0];
+const _cBody = [0, 0, 0];
+const _legPts = Array.from({ length: 8 }, () => ({ hx: 0, hy: 0, jx: 0, jy: 0, fx: 0, fy: 0 }));
+
+function mixRgb3(out, r1, g1, b1, r2, g2, b2, t) {
+  const k = clamp(t, 0, 1);
+  out[0] = r1 + (r2 - r1) * k;
+  out[1] = g1 + (g2 - g1) * k;
+  out[2] = b1 + (b2 - b1) * k;
+}
+
+function mixRgbInPlace(target, src, t) {
+  const k = clamp(t, 0, 1);
+  target[0] += (src[0] - target[0]) * k;
+  target[1] += (src[1] - target[1]) * k;
+  target[2] += (src[2] - target[2]) * k;
+}
+
+function rgbToStr(arr) {
+  return `rgb(${Math.round(arr[0])}, ${Math.round(arr[1])}, ${Math.round(arr[2])})`;
+}
 
 class RealisticSpider {
   constructor(options = {}) {
@@ -187,6 +237,11 @@ class RealisticSpider {
     this.isClicked = false;
     this.archetypeClickCount = 0;
     this.time = randomBetween(0, 10);
+
+    // Ответная угрожающая стойка на жука-оленя
+    this.stagStanceTimer = 0;
+    this.stagThreatSource = null;
+    this.stagReactCooldown = 0;
 
     this.rollPersonality(options.archetype || null);
   }
@@ -588,6 +643,7 @@ class RealisticSpider {
       const idx = this.cocoons.indexOf(target.ref);
       if (idx !== -1) {
         const c = this.cocoons[idx];
+        spawnCocoonWebDebris(c);
         if (c.moth) {
           this.releaseMothFromCocoonOrWeb(c.moth);
         }
@@ -597,6 +653,7 @@ class RealisticSpider {
         this.activeCocoon = null;
       }
     } else if (target.kind === 'web') {
+      spawnWebBreakDebris(target.ref);
       const idx = this.webs.indexOf(target.ref);
       if (idx !== -1) {
         this.webs.splice(idx, 1);
@@ -621,6 +678,9 @@ class RealisticSpider {
         if (c && c.moth) {
           this.releaseMothFromCocoonOrWeb(c.moth);
         }
+      }
+      for (const wItem of this.webs) {
+        spawnWebBreakDebris(wItem);
       }
       this.cocoons = [];
       this.activeCocoon = null;
@@ -1074,7 +1134,8 @@ class RealisticSpider {
       this.autoHuntCooldown = Math.max(0, this.autoHuntCooldown - dt);
     }
 
-    const marksByMoth = new Map();
+    const marksByMoth = _marksByMoth;
+    marksByMoth.clear();
     if (Array.isArray(damageMarks)) {
       for (const mark of damageMarks) {
         if (!mark) continue;
@@ -1120,6 +1181,9 @@ class RealisticSpider {
     const w = Math.max(200, boundsWidth || 1280);
     const h = Math.max(200, boundsHeight || 720);
     this.releaseTangledCreaturesFromWeb(null, moths, fireflies);
+    for (const wItem of this.webs) {
+      spawnWebBreakDebris(wItem);
+    }
     this.webs = [];
     this.activeWeb = null;
     this.pendingWeb = null;
@@ -1131,6 +1195,7 @@ class RealisticSpider {
     this.clearSpiderEventAnim(0);
 
     for (const c of this.cocoons) {
+      spawnCocoonWebDebris(c);
       if (c.moth) {
         this.releaseMothFromCocoonOrWeb(c.moth);
       }
@@ -1314,6 +1379,7 @@ class RealisticSpider {
 
     if (this.webs.length >= MAX_HUNTER_WEBS) {
       const removed = this.webs.shift();
+      spawnWebBreakDebris(removed);
       this.releaseTangledCreaturesFromWeb(removed, context.moths || null, context.fireflies || null);
       if (removed === this.pendingWeb) {
         this.pendingWeb = null;
@@ -1465,7 +1531,10 @@ class RealisticSpider {
 
     const burstFactor = isBrushSweeping ? 1.85 : isBurstMove || this.turnRateActual > 2.2 ? 1.55 : 1.0;
     const speedFactor = (isGrabStance ? 0.9 : clamp(0.75 + speedMag / 140, 0.75, 1.45)) * burstFactor;
-    let airborneCount = this.legs.filter((l) => l.stepping).length;
+    let airborneCount = 0;
+    for (let i = 0; i < this.legs.length; i += 1) {
+      if (this.legs[i].stepping) airborneCount += 1;
+    }
 
     for (let i = 0; i < this.legConfigs.length; i += 1) {
       const cfg = this.legConfigs[i];
@@ -1573,13 +1642,29 @@ class RealisticSpider {
       if (c.fading) {
         c.holdTimer = Math.max(0, c.holdTimer - dt);
         if (c.holdTimer <= 0) {
-          c.alpha = Math.max(0, c.alpha - dt * 0.16);
+          if (!c.falling) {
+            c.falling = true;
+            spawnCocoonWebDebris(c);
+            c.weaveProgress = 0;
+            c.fallVx = randomBetween(-14, 14);
+            c.fallVy = 14;
+            c.fallSpin = randomBetween(-1.2, 1.2);
+          }
+
+          c.fallVy = Math.min(185, (c.fallVy || 14) + 145 * dt);
+          c.x += (c.fallVx || 0) * dt;
+          c.y += c.fallVy * dt;
+          if (c.pattern) {
+            c.pattern.tilt += (c.fallSpin || 0) * dt;
+          }
+          c.alpha = Math.max(0, c.alpha - dt * 0.52);
+
           if (c.moth) {
             c.moth.x = c.x;
             c.moth.y = c.y;
             c.moth.opacity = c.alpha;
           }
-          if (c.alpha <= 0.01) {
+          if (c.alpha <= 0.01 || c.y > boundsHeight + 40) {
             if (c.moth) {
               c.moth.opacity = 1;
               c.moth.state = 'flutter';
@@ -1740,6 +1825,60 @@ class RealisticSpider {
     }
 
     this.clearSpiderEventAnim(dt);
+
+    // Ответная реакция на запугивание жука-оленя: повернуться и ненадолго встать в угрожающую стойку
+    if (this.stagReactCooldown > 0) {
+      this.stagReactCooldown = Math.max(0, this.stagReactCooldown - dt);
+    }
+    const canReactToStag =
+      !isMirrorDance &&
+      !this.isEnteringFromEdge &&
+      !inCursorZone &&
+      this.state !== 'hunt_moth' &&
+      this.state !== 'wrap_cocoon';
+
+    if (canReactToStag) {
+      if (this.stagStanceTimer > 0 && this.stagThreatSource && !this.stagThreatSource.exitComplete) {
+        this.stagStanceTimer = Math.max(0, this.stagStanceTimer - dt);
+        this.threatDisplayTimer = Math.max(this.threatDisplayTimer, 0.35);
+        this.huntColorBlend = lerp(this.huntColorBlend, 0.92, Math.min(1, dt * 7.0));
+        this.time += dt * 1.45;
+        this.weightShift = Math.sin(this.time * 4.5) * 0.65;
+
+        const ang = Math.atan2(this.stagThreatSource.y - this.y, this.stagThreatSource.x - this.x);
+        this.turnTowardAngle(ang + this.weightShift * 0.12, 9.5, dt);
+
+        if (this.stagStanceTimer <= 0) {
+          this.stagThreatSource = null;
+          this.stagReactCooldown = randomBetween(12, 22);
+        }
+
+        this.updateCocoons(dt, w, h);
+        this.updateLegPhysics(dt, 0, true, false, false, false, false);
+        return;
+      } else if (this.stagReactCooldown <= 0 && Array.isArray(context.stagBeetles)) {
+        const threateningBeetle = context.stagBeetles.find(
+          (b) =>
+            b &&
+            !b.exitComplete &&
+            b.state === 'threat_display' &&
+            (b.threatTargetSpider === this || Math.hypot(b.x - this.x, b.y - this.y) <= 175)
+        );
+        if (threateningBeetle) {
+          if (this.state === 'weave') {
+            this.rememberInterruptedWeb();
+            this.state = 'prowl';
+          }
+          this.stagThreatSource = threateningBeetle;
+          this.stagStanceTimer = randomBetween(1.6, 2.5);
+          this.threatDisplayTimer = Math.max(this.threatDisplayTimer, this.stagStanceTimer);
+        }
+      }
+    } else {
+      this.stagStanceTimer = 0;
+      this.stagThreatSource = null;
+    }
+
 // Реакция на 3 взмаха по своей паутине — подбегаем проверить сеть
  if (
    !this.isEnteringFromEdge &&
@@ -2140,34 +2279,41 @@ class RealisticSpider {
       isLunge;
     const colorBlend = 0.5 + 0.5 * Math.sin(this.time * this.paletteRate);
 
-    const greenPrimary = lerpHexColor('#26e872', '#10b968', colorBlend);
-    const greenSecondary = lerpHexColor('#14b856', '#068e4d', colorBlend);
+    // Быстрый числовой расчёт палитры без регулярных выражений
+    mixRgb3(_cPrim, 217, 255, 26, 91, 232, 106, colorBlend);
+    mixRgb3(_cSec, 166, 235, 12, 38, 191, 90, colorBlend);
 
-    const paleYellowPrimary = lerpHexColor('#fff29c', '#f5e17a', colorBlend);
-    const paleYellowSecondary = lerpHexColor('#e8d372', '#d4be5b', colorBlend);
+    if (this.curiosityGreenBlend > 0.001) {
+      mixRgb3(_cTmp, 38, 232, 114, 16, 185, 104, colorBlend);
+      mixRgbInPlace(_cPrim, _cTmp, this.curiosityGreenBlend);
+      mixRgb3(_cTmp, 20, 184, 86, 6, 142, 77, colorBlend);
+      mixRgbInPlace(_cSec, _cTmp, this.curiosityGreenBlend);
+    }
+    if (this.ambushYellowBlend > 0.001) {
+      mixRgb3(_cTmp, 255, 242, 156, 245, 225, 122, colorBlend);
+      mixRgbInPlace(_cPrim, _cTmp, this.ambushYellowBlend);
+      mixRgb3(_cTmp, 232, 211, 114, 212, 190, 91, colorBlend);
+      mixRgbInPlace(_cSec, _cTmp, this.ambushYellowBlend);
+    }
+    if (this.huntColorBlend > 0.001) {
+      mixRgb3(_cTmp, 255, 46, 26, 255, 119, 20, colorBlend);
+      mixRgbInPlace(_cPrim, _cTmp, this.huntColorBlend);
+      mixRgb3(_cTmp, 204, 24, 18, 217, 78, 8, colorBlend);
+      mixRgbInPlace(_cSec, _cTmp, this.huntColorBlend);
+    }
+    if (this.irritationPulse > 0.001) {
+      const irr = this.irritationPulse * 0.78;
+      _cTmp[0] = 235; _cTmp[1] = 132; _cTmp[2] = 142;
+      mixRgbInPlace(_cPrim, _cTmp, irr);
+      _cTmp[0] = 196; _cTmp[1] = 92; _cTmp[2] = 106;
+      mixRgbInPlace(_cSec, _cTmp, irr);
+    }
 
-    const redPrimary = lerpHexColor('#ff2e1a', '#ff7714', colorBlend);
-    const redSecondary = lerpHexColor('#cc1812', '#d94e08', colorBlend);
-
-    const neutralPrimary = lerpHexColor('#d9ff1a', '#5be86a', colorBlend);
-    const neutralSecondary = lerpHexColor('#a6eb0c', '#26bf5a', colorBlend);
-
-    let basePrimary = lerpRgbColor(neutralPrimary, greenPrimary, this.curiosityGreenBlend);
-    let baseSecondary = lerpRgbColor(neutralSecondary, greenSecondary, this.curiosityGreenBlend);
-
-    basePrimary = lerpRgbColor(basePrimary, paleYellowPrimary, this.ambushYellowBlend);
-    baseSecondary = lerpRgbColor(baseSecondary, paleYellowSecondary, this.ambushYellowBlend);
-
-    basePrimary = lerpRgbColor(basePrimary, redPrimary, this.huntColorBlend);
-    baseSecondary = lerpRgbColor(baseSecondary, redSecondary, this.huntColorBlend);
-
-    const paleRedPrimary = 'rgb(235, 132, 142)';
-    const paleRedSecondary = 'rgb(196, 92, 106)';
-    const acidPrimary = lerpRgbColor(basePrimary, paleRedPrimary, this.irritationPulse * 0.78);
-    const acidSecondary = lerpRgbColor(baseSecondary, paleRedSecondary, this.irritationPulse * 0.78);
-
+    const acidPrimary = rgbToStr(_cPrim);
+    const acidSecondary = rgbToStr(_cSec);
     const veinBlack = '#08090a';
-    const bodyBase = lerpRgbColor('#111412', '#261418', this.irritationPulse * 0.65);
+    mixRgb3(_cBody, 17, 20, 18, 38, 20, 24, this.irritationPulse * 0.65);
+    const bodyBase = rgbToStr(_cBody);
 
     const bodyX = this.x + this.eventBodyOffsetX;
     const bodyY = this.y + this.eventBodyOffsetY;
@@ -2175,29 +2321,17 @@ class RealisticSpider {
 
     const auraCenter = this.localToWorld(this.weightShift * 4, -2, bodyX, bodyY, this.heading);
     const auraRadius = 26;
-    ctx.save();
-    const auraGrad = ctx.createRadialGradient(
-      auraCenter.x,
-      auraCenter.y,
-      2,
-      auraCenter.x,
-      auraCenter.y,
-      auraRadius
-    );
-    auraGrad.addColorStop(0, 'rgba(0, 0, 0, 0.24)');
-    auraGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.09)');
-    auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = auraGrad;
-    ctx.beginPath();
-    ctx.arc(auraCenter.x, auraCenter.y, auraRadius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    const auraSprite = getHunterAuraSprite();
+    if (auraSprite) {
+      ctx.drawImage(auraSprite, auraCenter.x - auraRadius, auraCenter.y - auraRadius, auraRadius * 2, auraRadius * 2);
+    }
 
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    for (let i = 0; i < this.legConfigs.length; i += 1) {
+    const legCount = this.legConfigs.length;
+    for (let i = 0; i < legCount; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
       const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading);
@@ -2252,42 +2386,72 @@ class RealisticSpider {
         bendSign
       );
 
-      ctx.strokeStyle = veinBlack;
-      ctx.lineWidth = 3.2;
-      ctx.beginPath();
-      ctx.moveTo(hipWorld.x, hipWorld.y);
-      ctx.lineTo(joint.jointX, joint.jointY);
-      ctx.lineTo(targetFootX, targetFootY);
-      ctx.stroke();
+      const pt = _legPts[i];
+      pt.hx = hipWorld.x;
+      pt.hy = hipWorld.y;
+      pt.jx = joint.jointX;
+      pt.jy = joint.jointY;
+      pt.fx = targetFootX;
+      pt.fy = targetFootY;
+    }
 
-      ctx.strokeStyle = acidPrimary;
-      ctx.lineWidth = 1.9;
-      ctx.beginPath();
-      ctx.moveTo(hipWorld.x, hipWorld.y);
-      ctx.lineTo(joint.jointX, joint.jointY);
-      ctx.stroke();
+    // 1. Чёрная обводка всех 8 лап за 1 вызов
+    ctx.strokeStyle = veinBlack;
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    for (let i = 0; i < legCount; i += 1) {
+      const p = _legPts[i];
+      ctx.moveTo(p.hx, p.hy);
+      ctx.lineTo(p.jx, p.jy);
+      ctx.lineTo(p.fx, p.fy);
+    }
+    ctx.stroke();
 
-      ctx.strokeStyle = veinBlack;
-      ctx.lineWidth = 0.9;
-      const mid1X = (hipWorld.x + joint.jointX) * 0.5;
-      const mid1Y = (hipWorld.y + joint.jointY) * 0.5;
-      ctx.beginPath();
+    // 2. Бёдра всех 8 лап
+    ctx.strokeStyle = acidPrimary;
+    ctx.lineWidth = 1.9;
+    ctx.beginPath();
+    for (let i = 0; i < legCount; i += 1) {
+      const p = _legPts[i];
+      ctx.moveTo(p.hx, p.hy);
+      ctx.lineTo(p.jx, p.jy);
+    }
+    ctx.stroke();
+
+    // 3. Тёмные насечки на бёдрах
+    ctx.strokeStyle = veinBlack;
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    for (let i = 0; i < legCount; i += 1) {
+      const p = _legPts[i];
+      const mid1X = (p.hx + p.jx) * 0.5;
+      const mid1Y = (p.hy + p.jy) * 0.5;
       ctx.moveTo(mid1X - 1.5, mid1Y - 1.5);
       ctx.lineTo(mid1X + 1.5, mid1Y + 1.5);
-      ctx.stroke();
-
-      ctx.strokeStyle = acidSecondary;
-      ctx.lineWidth = 1.25;
-      ctx.beginPath();
-      ctx.moveTo(joint.jointX, joint.jointY);
-      ctx.lineTo(targetFootX, targetFootY);
-      ctx.stroke();
-
-      ctx.fillStyle = acidPrimary;
-      ctx.beginPath();
-      ctx.arc(joint.jointX, joint.jointY, 1.6, 0, Math.PI * 2);
-      ctx.fill();
     }
+    ctx.stroke();
+
+    // 4. Голени всех 8 лап
+    ctx.strokeStyle = acidSecondary;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    for (let i = 0; i < legCount; i += 1) {
+      const p = _legPts[i];
+      ctx.moveTo(p.jx, p.jy);
+      ctx.lineTo(p.fx, p.fy);
+    }
+    ctx.stroke();
+
+    // 5. Суставы всех 8 лап
+    ctx.fillStyle = acidPrimary;
+    ctx.beginPath();
+    for (let i = 0; i < legCount; i += 1) {
+      const p = _legPts[i];
+      ctx.moveTo(p.jx + 1.6, p.jy);
+      ctx.arc(p.jx, p.jy, 1.6, 0, Math.PI * 2);
+    }
+    ctx.fill();
+
     ctx.restore();
 
     ctx.save();

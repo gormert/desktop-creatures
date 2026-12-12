@@ -9,6 +9,38 @@ const {
   solveJoint
 } = require('./utils.js');
 
+const crystalHaloCache = new Map();
+
+function getCrystalHaloSprite(hue, sat, lit) {
+  if (typeof document === 'undefined') return null;
+  const h = ((Math.round(hue / 15) * 15) % 360 + 360) % 360;
+  const s = Math.round(sat / 20) * 20;
+  const l = Math.round(lit / 12) * 12;
+  const key = `${h}_${s}_${l}`;
+  let sprite = crystalHaloCache.get(key);
+  if (sprite) return sprite;
+
+  const size = 64;
+  const half = size * 0.5;
+  sprite = document.createElement('canvas');
+  sprite.width = size;
+  sprite.height = size;
+  const sctx = sprite.getContext('2d');
+  const r = half - 4;
+  const grad = sctx.createRadialGradient(half, half, 2, half, half, r);
+  grad.addColorStop(0, `hsla(${h}, ${s}%, ${l}%, 1)`);
+  grad.addColorStop(0.55, `hsla(${h}, ${s}%, ${l}%, 0.28)`);
+  grad.addColorStop(0.85, `hsla(${h}, ${s}%, ${l}%, 0.02)`);
+  grad.addColorStop(1, `hsla(${h}, ${s}%, ${l}%, 0)`);
+  sctx.fillStyle = grad;
+  sctx.beginPath();
+  sctx.arc(half, half, r, 0, Math.PI * 2);
+  sctx.fill();
+
+  crystalHaloCache.set(key, sprite);
+  return sprite;
+}
+
 class StickInsect {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
     this.id = 'stick_insect';
@@ -436,6 +468,34 @@ class StickInsect {
     for (const c of this.crystalCluster) {
       c.targetGlow = clamp(c.glow + 0.45, 0.38, 0.95);
       c.absorbHoldTimer = Math.max(c.absorbHoldTimer, 1.8);
+    }
+  }
+
+  triggerCrystalGradient(baseHue = null) {
+    if (this.exitComplete || !Array.isArray(this.crystalCluster) || this.crystalCluster.length === 0) return;
+
+    const startHue = typeof baseHue === 'number'
+      ? ((baseHue % 360) + 360) % 360
+      : Math.floor(randomBetween(0, 360));
+    const spanDeg = randomBetween(55, 95);
+    const dir = Math.random() < 0.5 ? 1 : -1;
+    const count = this.crystalCluster.length;
+
+    for (let i = 0; i < count; i += 1) {
+      const c = this.crystalCluster[i];
+      if (!c) continue;
+      const t = count > 1 ? i / (count - 1) : 0.5;
+      const hue = ((startHue + dir * spanDeg * t) % 360 + 360) % 360;
+
+      c.absorbedHue = hue;
+      c.absorbedSat = 82;
+      c.absorbedLit = 58;
+      c.absorbHoldTimer = randomBetween(5.5, 8.0);
+      c.targetGlow = clamp(0.76 + (1 - Math.abs(t - 0.5) * 0.5) * 0.16, 0.72, 0.94);
+      c.glow = Math.max(c.glow ?? 0.25, 0.55);
+      c.colorSource = 'encounter';
+      c.ambientMode = 'none';
+      c.hueDriftSpeed = 0;
     }
   }
 
@@ -1020,7 +1080,7 @@ class StickInsect {
     ctx.lineJoin = 'round';
     const drawFineBodyDetails = this.bodyOpacity >= 0.12;
 
-    // 1. Шесть длинных тонких лап с маленькими шипами-искривлениями
+    // 1. Шесть длинных лап с естественными утолщениями, сужениями, шипами и коготками
     ctx.globalAlpha = this.bodyOpacity;
     for (let i = 0; i < this.legConfigs.length; i += 1) {
       const cfg = this.legConfigs[i];
@@ -1029,40 +1089,133 @@ class StickInsect {
       const footX = leg.footX;
       const footY = leg.footY - leg.liftHeight;
 
+      // Щиколотка (переход от голени к тонкой лапке-тарзусу) с лёгким подтягиванием при шаге
+      const liftFlex = leg.stepping ? Math.sin(leg.stepProgress * Math.PI) : 0;
+      const tarsusFrac = 0.12 + liftFlex * 0.05;
+      const ankleX = lerp(footX, hipWorld.x, tarsusFrac);
+      const ankleY = lerp(footY, hipWorld.y, tarsusFrac) - liftFlex * 2.8;
+
       const isRearLeg = cfg.forwardPull < 0;
       const bendSign = isRearLeg
         ? (cfg.side === 1 ? 1 : -1)
         : (cfg.side === 1 ? -1 : 1);
-      const joint = solveJoint(hipWorld.x, hipWorld.y, footX, footY, cfg.seg1, cfg.seg2, bendSign);
+      const joint = solveJoint(
+        hipWorld.x,
+        hipWorld.y,
+        ankleX,
+        ankleY,
+        cfg.seg1,
+        cfg.seg2 * 0.88,
+        bendSign
+      );
 
       const legGrad = ctx.createLinearGradient(hipWorld.x, hipWorld.y, footX, footY);
-      legGrad.addColorStop(0, hslToString(bodyBaseH - 4, 34, lerp(20, 30, act)));
-      legGrad.addColorStop(0.45, hslToString(78, 28, lerp(21, 28, act)));
-      legGrad.addColorStop(1, hslToString(28, 42, lerp(24, 32, act)));
+      legGrad.addColorStop(0, hslToString(bodyBaseH - 4, 34, lerp(18, 28, act)));
+      legGrad.addColorStop(0.45, hslToString(78, 28, lerp(20, 28, act)));
+      legGrad.addColorStop(1, hslToString(28, 42, lerp(22, 31, act)));
 
-      ctx.strokeStyle = 'rgba(14, 16, 13, 0.78)';
-      ctx.lineWidth = 3.1;
+      const darkOutline = hslToString(bodyBaseH - 6, 22, lerp(8, 13, act), 0.48);
+      const reliefColor = hslToString(bodyBaseH + 8, 26, lerp(27, 37, act), 0.65);
+
+      // Бедро: мягкий древесный контур с естественным утолщением в средней части и сужением к колену
+      const femDx = joint.jointX - hipWorld.x;
+      const femDy = joint.jointY - hipWorld.y;
+      const femLen = Math.hypot(femDx, femDy) || 1;
+      const femNx = -femDy / femLen;
+      const femNy = femDx / femLen;
+      const femMidX = lerp(hipWorld.x, joint.jointX, 0.42);
+      const femMidY = lerp(hipWorld.y, joint.jointY, 0.42);
+
+      ctx.fillStyle = darkOutline;
       ctx.beginPath();
-      ctx.moveTo(hipWorld.x, hipWorld.y);
-      ctx.lineTo(joint.jointX, joint.jointY);
+      ctx.moveTo(hipWorld.x + femNx * 1.55, hipWorld.y + femNy * 1.55);
+      ctx.quadraticCurveTo(femMidX + femNx * 2.6, femMidY + femNy * 2.6, joint.jointX + femNx * 1.3, joint.jointY + femNy * 1.3);
+      ctx.lineTo(joint.jointX - femNx * 1.3, joint.jointY - femNy * 1.3);
+      ctx.quadraticCurveTo(femMidX - femNx * 2.6, femMidY - femNy * 2.6, hipWorld.x - femNx * 1.55, hipWorld.y - femNy * 1.55);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = legGrad;
+      ctx.beginPath();
+      ctx.moveTo(hipWorld.x + femNx * 1.15, hipWorld.y + femNy * 1.15);
+      ctx.quadraticCurveTo(femMidX + femNx * 2.1, femMidY + femNy * 2.1, joint.jointX + femNx * 0.95, joint.jointY + femNy * 0.95);
+      ctx.lineTo(joint.jointX - femNx * 0.95, joint.jointY - femNy * 0.95);
+      ctx.quadraticCurveTo(femMidX - femNx * 2.1, femMidY - femNy * 2.1, hipWorld.x - femNx * 1.15, hipWorld.y - femNy * 1.15);
+      ctx.closePath();
+      ctx.fill();
+
+      // Голень: плавное сужение от колена к щиколотке
+      const tibDx = ankleX - joint.jointX;
+      const tibDy = ankleY - joint.jointY;
+      const tibLen = Math.hypot(tibDx, tibDy) || 1;
+      const tibNx = -tibDy / tibLen;
+      const tibNy = tibDx / tibLen;
+
+      ctx.fillStyle = darkOutline;
+      ctx.beginPath();
+      ctx.moveTo(joint.jointX + tibNx * 1.35, joint.jointY + tibNy * 1.35);
+      ctx.lineTo(ankleX + tibNx * 0.8, ankleY + tibNy * 0.8);
+      ctx.lineTo(ankleX - tibNx * 0.8, ankleY - tibNy * 0.8);
+      ctx.lineTo(joint.jointX - tibNx * 1.35, joint.jointY - tibNy * 1.35);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = legGrad;
+      ctx.beginPath();
+      ctx.moveTo(joint.jointX + tibNx * 1.0, joint.jointY + tibNy * 1.0);
+      ctx.lineTo(ankleX + tibNx * 0.55, ankleY + tibNy * 0.55);
+      ctx.lineTo(ankleX - tibNx * 0.55, ankleY - tibNy * 0.55);
+      ctx.lineTo(joint.jointX - tibNx * 1.0, joint.jointY - tibNy * 1.0);
+      ctx.closePath();
+      ctx.fill();
+
+      // Тонкая гибкая лапка (тарзус) от щиколотки к точке опоры
+      ctx.strokeStyle = darkOutline;
+      ctx.lineWidth = 1.55;
+      ctx.beginPath();
+      ctx.moveTo(ankleX, ankleY);
       ctx.lineTo(footX, footY);
       ctx.stroke();
 
       ctx.strokeStyle = legGrad;
-      ctx.lineWidth = 1.75;
+      ctx.lineWidth = 1.05;
       ctx.beginPath();
-      ctx.moveTo(hipWorld.x, hipWorld.y);
-      ctx.lineTo(joint.jointX, joint.jointY);
+      ctx.moveTo(ankleX, ankleY);
       ctx.lineTo(footX, footY);
       ctx.stroke();
 
-      // Маленькие искривления-шипы на сегментах лап
+      // Приглушённый хитиновый рельеф по центру бедра и голени
+      ctx.strokeStyle = reliefColor;
+      ctx.lineWidth = 0.75;
+      ctx.beginPath();
+      ctx.moveTo(hipWorld.x, hipWorld.y);
+      ctx.lineTo(joint.jointX, joint.jointY);
+      ctx.lineTo(ankleX, ankleY);
+      ctx.stroke();
+
+      // Суставные узлы (колено и маленькая щиколотка)
+      ctx.fillStyle = darkOutline;
+      ctx.beginPath();
+      ctx.arc(joint.jointX, joint.jointY, 1.95, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = hslToString(64, 30, lerp(28, 38, act));
+      ctx.beginPath();
+      ctx.arc(joint.jointX, joint.jointY, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = hslToString(36, 36, lerp(24, 34, act));
+      ctx.beginPath();
+      ctx.arc(ankleX, ankleY, 1.05, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Маленькие искривления-шипы на бёдрах/голенях и пара коготков на кончике лапки
       if (drawFineBodyDetails) {
         for (const th of leg.thorns) {
           const ax = th.seg === 1 ? hipWorld.x : joint.jointX;
           const ay = th.seg === 1 ? hipWorld.y : joint.jointY;
-          const bx = th.seg === 1 ? joint.jointX : footX;
-          const by = th.seg === 1 ? joint.jointY : footY;
+          const bx = th.seg === 1 ? joint.jointX : ankleX;
+          const by = th.seg === 1 ? joint.jointY : ankleY;
           const sx = lerp(ax, bx, th.t);
           const sy = lerp(ay, by, th.t);
           const segDx = bx - ax;
@@ -1081,11 +1234,19 @@ class StickInsect {
           ctx.closePath();
           ctx.fill();
         }
+
+        // Пара острых коготков на конце лапки
+        const footAng = Math.atan2(footY - ankleY, footX - ankleX);
+        const clawLen = 3.6;
+        ctx.strokeStyle = hslToString(30, 28, lerp(14, 22, act), 0.72);
+        ctx.lineWidth = 1.05;
+        ctx.beginPath();
+        ctx.moveTo(footX, footY);
+        ctx.lineTo(footX + Math.cos(footAng - 0.5) * clawLen, footY + Math.sin(footAng - 0.5) * clawLen);
+        ctx.moveTo(footX, footY);
+        ctx.lineTo(footX + Math.cos(footAng + 0.5) * clawLen, footY + Math.sin(footAng + 0.5) * clawLen);
+        ctx.stroke();
       }
-      ctx.fillStyle = hslToString(64, 30, 34);
-      ctx.beginPath();
-      ctx.arc(joint.jointX, joint.jointY, 1.8, 0, Math.PI * 2);
-      ctx.fill();
     }
 
     // 2. Корпус, кора, шипы, вытянутая мордочка и рожки (вперёд по +Y)
@@ -1299,15 +1460,16 @@ class StickInsect {
       const baseSat = lerp(4, c.absorbedSat ?? 78, b); // в покое дымчато-серый
       const baseLit = lerp(42, c.absorbedLit ?? 56, b);
 
-      // Мягкое свечение (почти невесомое в покое)
+     // Мягкое свечение (почти невесомое в покое)
       const haloR = c.length * (0.64 + glowAlpha * 0.42);
-      const halo = ctx.createRadialGradient(0, -c.length * 0.48, 2, 0, -c.length * 0.48, haloR);
-      halo.addColorStop(0, `hsla(${curHue}, ${lerp(10, 90, b)}%, ${lerp(48, 66, b)}%, ${glowAlpha * (0.10 + charge * 0.34)})`);
-      halo.addColorStop(1, `hsla(${curHue}, 50%, 50%, 0)`);
-      ctx.fillStyle = halo;
-      ctx.beginPath();
-      ctx.arc(0, -c.length * 0.48, haloR, 0, Math.PI * 2);
-      ctx.fill();
+      const haloAlpha = clamp(glowAlpha * (0.10 + charge * 0.34), 0, 1);
+      const haloSprite = haloAlpha > 0.005 ? getCrystalHaloSprite(curHue, lerp(10, 90, b), lerp(48, 66, b)) : null;
+      if (haloSprite) {
+        const prevAlpha = ctx.globalAlpha;
+        ctx.globalAlpha = prevAlpha * haloAlpha;
+        ctx.drawImage(haloSprite, -haloR, -c.length * 0.48 - haloR, haloR * 2, haloR * 2);
+        ctx.globalAlpha = prevAlpha;
+      }
 
       const hw = c.width * 0.5;
       const tipY = -c.length;
@@ -1317,13 +1479,25 @@ class StickInsect {
       const bodyAlpha = lerp(0.36, 0.66, charge);
       const tipAlpha = lerp(0.48, 0.78, charge);
 
-      // Левая грань с мягким растворением у основания
-      const leftGrad = ctx.createLinearGradient(0, rootY, 0, tipY);
-      leftGrad.addColorStop(0, `hsla(${curHue}, ${baseSat}%, ${Math.max(3, baseLit - 10)}%, 0.04)`);
-      leftGrad.addColorStop(0.24, `hsla(${curHue}, ${baseSat}%, ${Math.max(3, baseLit - 5)}%, ${bodyAlpha})`);
-      leftGrad.addColorStop(1, `hsla(${curHue + 6}, ${baseSat + 6}%, ${baseLit + 14}%, ${tipAlpha})`);
+      const gradKey = `${Math.round(curHue / 3)}_${Math.round(baseSat / 4)}_${Math.round(baseLit / 3)}_${Math.round(charge * 20)}`;
+      if (c._gradKey !== gradKey || !c._leftGrad || !c._rightGrad) {
+        const leftGrad = ctx.createLinearGradient(0, rootY, 0, tipY);
+        leftGrad.addColorStop(0, `hsla(${curHue}, ${baseSat}%, ${Math.max(3, baseLit - 10)}%, 0.04)`);
+        leftGrad.addColorStop(0.24, `hsla(${curHue}, ${baseSat}%, ${Math.max(3, baseLit - 5)}%, ${bodyAlpha})`);
+        leftGrad.addColorStop(1, `hsla(${curHue + 6}, ${baseSat + 6}%, ${baseLit + 14}%, ${tipAlpha})`);
 
-      ctx.fillStyle = leftGrad;
+        const rightGrad = ctx.createLinearGradient(0, rootY, 0, tipY);
+        rightGrad.addColorStop(0, `hsla(${curHue}, ${baseSat * 0.85}%, ${Math.max(2, baseLit - 16)}%, 0.04)`);
+        rightGrad.addColorStop(0.24, `hsla(${curHue}, ${baseSat * 0.85}%, ${Math.max(2, baseLit - 12)}%, ${bodyAlpha + 0.04})`);
+        rightGrad.addColorStop(1, `hsla(${curHue - 4}, ${baseSat}%, ${baseLit + 2}%, ${tipAlpha})`);
+
+        c._leftGrad = leftGrad;
+        c._rightGrad = rightGrad;
+        c._gradKey = gradKey;
+      }
+
+      // Левая грань с мягким растворением у основания
+      ctx.fillStyle = c._leftGrad;
       ctx.beginPath();
       ctx.moveTo(-hw * 0.76, rootY * 0.4);
       ctx.lineTo(-hw, -2);
@@ -1335,12 +1509,8 @@ class StickInsect {
       ctx.fill();
 
       // Правая грань с мягким растворением у основания
-      const rightGrad = ctx.createLinearGradient(0, rootY, 0, tipY);
-      rightGrad.addColorStop(0, `hsla(${curHue}, ${baseSat * 0.85}%, ${Math.max(2, baseLit - 16)}%, 0.04)`);
-      rightGrad.addColorStop(0.24, `hsla(${curHue}, ${baseSat * 0.85}%, ${Math.max(2, baseLit - 12)}%, ${bodyAlpha + 0.04})`);
-      rightGrad.addColorStop(1, `hsla(${curHue - 4}, ${baseSat}%, ${baseLit + 2}%, ${tipAlpha})`);
-
-      ctx.fillStyle = rightGrad;
+      ctx.fillStyle = c._rightGrad;
+      
       ctx.beginPath();
       ctx.moveTo(ridgeX * 0.65, rootY);
       ctx.lineTo(ridgeX, -c.length * 0.28);

@@ -1,56 +1,36 @@
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
-}
+const {
+  GENTLE_CUSTOM_WEB_BASE_RADIUS,
+  clamp,
+  randomBetween,
+  normalizeAngle,
+  closestPointOnSegment,
+  closestPointOnQuadCurve
+} = require('./utils.js');
 
-function randomBetween(min, max) {
-  return min + Math.random() * (max - min);
-}
-
-function normalizeAngle(angle) {
-  let a = angle;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
-}
-
-function closestPointOnSegment(px, py, x1, y1, x2, y2) {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq <= 0.0001) {
-    return { x: x1, y: y1, dist: Math.hypot(px - x1, py - y1) };
-  }
-  const t = clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0, 1);
-  const cx = x1 + t * dx;
-  const cy = y1 + t * dy;
-  return { x: cx, y: cy, dist: Math.hypot(px - cx, py - cy) };
-}
-
-function closestPointOnQuadCurve(px, py, x1, y1, cx, cy, x2, y2) {
-  let bestX = x1;
-  let bestY = y1;
-  let bestDist = Infinity;
-  const steps = 10;
-
-  for (let i = 0; i <= steps; i += 1) {
-    const t = i / steps;
-    const inv = 1 - t;
-    const qx = inv * inv * x1 + 2 * inv * t * cx + t * t * x2;
-    const qy = inv * inv * y1 + 2 * inv * t * cy + t * t * y2;
-    const d = Math.hypot(px - qx, py - qy);
-    if (d < bestDist) {
-      bestDist = d;
-      bestX = qx;
-      bestY = qy;
-    }
-  }
-
-  return { x: bestX, y: bestY, dist: bestDist };
-}
-
-const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
 
 let nextMothUid = 1;
+let mothAuraSprite = null;
+
+function getMothAuraSprite() {
+  if (mothAuraSprite || typeof document === 'undefined') return mothAuraSprite;
+  const size = 48;
+  const half = size * 0.5;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const sctx = canvas.getContext('2d');
+  const r = half - 4;
+  const aura = sctx.createRadialGradient(half, half, 1, half, half, r);
+  aura.addColorStop(0, 'rgba(8, 8, 12, 0.2)');
+  aura.addColorStop(0.6, 'rgba(8, 8, 12, 0.05)');
+  aura.addColorStop(1, 'rgba(8, 8, 12, 0)');
+  sctx.fillStyle = aura;
+  sctx.beginPath();
+  sctx.arc(half, half, r, 0, Math.PI * 2);
+  sctx.fill();
+  mothAuraSprite = canvas;
+  return mothAuraSprite;
+}
 
 class Moth {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
@@ -841,14 +821,10 @@ fleeFromPoint(px, py) {
     ctx.globalAlpha = this.opacity;
 
     const glowR = s * 1.55;
-    const aura = ctx.createRadialGradient(0, 0, 1, 0, 0, glowR);
-    aura.addColorStop(0, 'rgba(8, 8, 12, 0.2)');
-    aura.addColorStop(0.65, 'rgba(8, 8, 12, 0.06)');
-    aura.addColorStop(1, 'rgba(8, 8, 12, 0)');
-    ctx.fillStyle = aura;
-    ctx.beginPath();
-    ctx.arc(0, 0, glowR, 0, Math.PI * 2);
-    ctx.fill();
+    const auraSprite = getMothAuraSprite();
+    if (auraSprite) {
+      ctx.drawImage(auraSprite, -glowR, -glowR, glowR * 2, glowR * 2);
+    }
 
     if (this.state === 'cocooned') {
       const rX = s * (0.52 + 0.14 * this.cocoonProgress) * this.cocoonBulge;

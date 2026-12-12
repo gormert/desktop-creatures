@@ -1,85 +1,13 @@
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
-}
+const {
+  GENTLE_CUSTOM_WEB_BASE_RADIUS,
+  clamp,
+  randomBetween,
+  normalizeAngle,
+  closestPointOnSegment,
+  closestPointOnQuadCurve,
+  getGlowSprite: getFireflyGlowSprite
+} = require('./utils.js');
 
-function randomBetween(min, max) {
-  return min + Math.random() * (max - min);
-}
-
-function normalizeAngle(angle) {
-  let a = angle;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
-}
-
-function closestPointOnSegment(px, py, x1, y1, x2, y2) {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq <= 0.0001) {
-    return { x: x1, y: y1, dist: Math.hypot(px - x1, py - y1) };
-  }
-  const t = clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0, 1);
-  const cx = x1 + t * dx;
-  const cy = y1 + t * dy;
-  return { x: cx, y: cy, dist: Math.hypot(px - cx, py - cy) };
-}
-
-function closestPointOnQuadCurve(px, py, x1, y1, cx, cy, x2, y2) {
-  let bestX = x1;
-  let bestY = y1;
-  let bestDist = Infinity;
-  const steps = 10;
-
-  for (let i = 0; i <= steps; i += 1) {
-    const t = i / steps;
-    const inv = 1 - t;
-    const qx = inv * inv * x1 + 2 * inv * t * cx + t * t * x2;
-    const qy = inv * inv * y1 + 2 * inv * t * cy + t * t * y2;
-    const d = Math.hypot(px - qx, py - qy);
-    if (d < bestDist) {
-      bestDist = d;
-      bestX = qx;
-      bestY = qy;
-    }
-  }
-
-  return { x: bestX, y: bestY, dist: bestDist };
-}
-
-// Кэш предрендеренных ореолов (шаг 15° — максимум 24 спрайта по 64x64)
-const fireflyGlowCache = new Map();
-
-function getFireflyGlowSprite(hue) {
-  if (typeof document === 'undefined') return null;
-  const bucket = ((Math.round(hue / 15) * 15) % 360 + 360) % 360;
-  let sprite = fireflyGlowCache.get(bucket);
-  if (sprite) return sprite;
-
-  const size = 64;
-  const half = size * 0.5;
-  sprite = document.createElement('canvas');
-  sprite.width = size;
-  sprite.height = size;
-  const sctx = sprite.getContext('2d');
-
-  const grad = sctx.createRadialGradient(half, half, 1, half, half, half);
-  grad.addColorStop(0, `hsla(${bucket}, 98%, 74%, 1)`);
-  grad.addColorStop(0.38, `hsla(${bucket}, 94%, 62%, 0.42)`);
-  grad.addColorStop(0.72, `hsla(${bucket}, 88%, 54%, 0.1)`);
-  grad.addColorStop(1, `hsla(${bucket}, 88%, 50%, 0)`);
-
-  sctx.fillStyle = grad;
-  sctx.beginPath();
-  sctx.arc(half, half, half, 0, Math.PI * 2);
-  sctx.fill();
-
-  fireflyGlowCache.set(bucket, sprite);
-  return sprite;
-}
-
-const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
 const MAX_SOCIAL_FIREFLIES = 2;
 const MAX_FLIGHT_SPARKS = 6;
 const RESPAWN_DURATION_SEC = 60;
@@ -154,6 +82,12 @@ class Firefly {
     this.constellationGlowBoost = 0;
     this.lastConstellationClimaxId = 0;
     this.lastConstellationDisperseId = 0;
+
+    // Притяжение к пульсирующим рогам жука-оленя в маскировке
+    this.hornBeaconTarget = null;
+    this.hornBeaconAngle = randomBetween(0, Math.PI * 2);
+    this.hornBeaconDir = Math.random() < 0.5 ? 1 : -1;
+    this.hornBeaconRadius = randomBetween(34, 62);
 
     this.isTangled = false;
 this.gratitudeTarget = null;
@@ -306,6 +240,7 @@ this.gratitudeTarget = null;
     this.eventInspectTimer = 0;
     this.eventInspectTarget = null;
     this.constellationGlowBoost = 0;
+    this.hornBeaconTarget = null;
   }
 
   spawnFlightSpark() {
@@ -973,6 +908,118 @@ startGratitudeOrbit(spider) {
     return true;
   }
 
+  updateStagHornBeacon(dt, w, h, stagBeetles, fireflies) {
+    // 1. Если светлячок уже кружит у рогов — проверяем, не вышел ли жук из маскировки
+    if (this.hornBeaconTarget) {
+      const b = this.hornBeaconTarget;
+      const stillHiding = Boolean(
+        b &&
+        !b.exitComplete &&
+        !b.isExiting &&
+        b.state === 'edge_hide'
+      );
+
+      if (!stillHiding) {
+        // Жук вылезает или взлетает — мягко рассыпаемся вверх, освобождая место
+        this.hornBeaconTarget = null;
+        this.angle = normalizeAngle(-Math.PI * 0.5 + randomBetween(-0.85, 0.85));
+        this.turnTimer = randomBetween(0.6, 1.2);
+        return false;
+      }
+
+      const hornPos = typeof b.getHornWorldPos === 'function'
+        ? b.getHornWorldPos()
+        : { x: b.x, y: b.y - 36 };
+
+      this.hornBeaconAngle += dt * 1.15 * this.hornBeaconDir;
+      const safeW = Math.max(this.margin + 10, w - this.margin);
+      const safeH = Math.max(this.margin + 10, h - 18);
+
+      // Кружим мягкой дугой над торчащими рогами, не уходя под нижнюю грань
+      const hoverX = clamp(
+        hornPos.x + Math.cos(this.hornBeaconAngle) * this.hornBeaconRadius,
+        this.margin,
+        safeW
+      );
+      const hoverY = clamp(
+        hornPos.y - 10 - Math.abs(Math.sin(this.hornBeaconAngle)) * (this.hornBeaconRadius * 0.65),
+        this.margin,
+        safeH
+      );
+
+      const dx = hoverX - this.x;
+      const dy = hoverY - this.y;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > 1.5) {
+        const desired = Math.atan2(dy, dx);
+        this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 3.8));
+        const moveSpd = dist > 90 ? Math.max(52, this.speed * 1.45) : Math.max(24, this.speed * 0.78);
+        const step = Math.min(dist, moveSpd * dt);
+        this.x = clamp(this.x + (dx / dist) * step, this.margin, safeW);
+        this.y = clamp(this.y + (dy / dist) * step, this.margin, safeH);
+      }
+
+      // Подстраиваем ритм мерцания под медленное дыхание рогов жука
+      if (typeof b.hidePulsePhase === 'number') {
+        const diffP = normalizeAngle(b.hidePulsePhase - this.pulsePhase);
+        this.pulsePhase += diffP * Math.min(1, dt * 1.6);
+      } else {
+        this.pulsePhase += dt * this.pulseSpeed * 0.65;
+      }
+      this.wingPhase += dt * 44;
+
+      this.sparkTimer -= dt * 0.75;
+      if (this.sparkTimer <= 0) {
+        this.spawnFlightSpark();
+        this.sparkTimer = randomBetween(0.85, 1.45);
+      }
+      this.updateSparks(dt);
+      return true;
+    }
+
+    // 2. Ищем жука-оленя в маскировке, к которому можно подлететь (до 3 светлячков на жука)
+    if (!Array.isArray(stagBeetles) || stagBeetles.length === 0) return false;
+    if (this.isTangled || this.isConsumed || this.isHidden || this.gratitudeTimer > 0) return false;
+
+    const maxPerBeetle = 3;
+    const attractRadius = 380;
+
+    for (let i = 0; i < stagBeetles.length; i += 1) {
+      const b = stagBeetles[i];
+      if (!b || b.exitComplete || b.isExiting || b.state !== 'edge_hide' || (b.hideBlend ?? 0) < 0.35) {
+        continue;
+      }
+
+      const hornPos = typeof b.getHornWorldPos === 'function'
+        ? b.getHornWorldPos()
+        : { x: b.x, y: b.y - 36 };
+      const dist = Math.hypot(this.x - hornPos.x, this.y - hornPos.y);
+      if (dist > attractRadius) continue;
+
+      let assignedCount = 0;
+      if (Array.isArray(fireflies)) {
+        for (let j = 0; j < fireflies.length; j += 1) {
+          const other = fireflies[j];
+          if (other && !other.isHidden && !other.isConsumed && other.hornBeaconTarget === b) {
+            assignedCount += 1;
+          }
+        }
+      }
+
+      if (assignedCount < maxPerBeetle) {
+        this.hornBeaconTarget = b;
+        this.hornBeaconAngle = randomBetween(0, Math.PI * 2);
+        this.hornBeaconDir = Math.random() < 0.5 ? 1 : -1;
+        this.hornBeaconRadius = randomBetween(34, 62);
+        this.socialState = 'drift';
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   update(dt, _cursorX, _cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
     this.idleBlend = context.idleBlend || 0;
@@ -1174,6 +1221,10 @@ startGratitudeOrbit(spider) {
       }
     }
     if (this.updateConstellationBehavior(dt, w, h, context.constellationEvent)) {
+      return;
+    }
+
+    if (this.updateStagHornBeacon(dt, w, h, context.stagBeetles, fireflies)) {
       return;
     }
 

@@ -428,8 +428,14 @@ function drawHunterCocoons(ctx, cocoons) {
     ctx.restore();
   }
 }
+
+const _pulseOut = { x: 0, y: 0, glint: 0 };
+
 function getPulseWave(px, py, webRef, pulses) {
-  if (!Array.isArray(pulses) || pulses.length === 0) return { x: 0, y: 0, glint: 0 };
+  _pulseOut.x = 0;
+  _pulseOut.y = 0;
+  _pulseOut.glint = 0;
+  if (!Array.isArray(pulses) || pulses.length === 0) return _pulseOut;
   let wx = 0;
   let wy = 0;
   let glint = 0;
@@ -454,7 +460,10 @@ function getPulseWave(px, py, webRef, pulses) {
       glint += env * 0.24;
     }
   }
-  return { x: wx, y: wy, glint };
+  _pulseOut.x = wx;
+  _pulseOut.y = wy;
+  _pulseOut.glint = glint;
+  return _pulseOut;
 }
 
 function drawHunterWebs(ctx, webs, state, activeWeb, spinnerPos, time, env = {}) {
@@ -483,9 +492,7 @@ function drawHunterWebs(ctx, webs, state, activeWeb, spinnerPos, time, env = {})
       const th = web.threads[tIdx];
       if (web.progress <= th.appearAt) continue;
       const localT = clamp((web.progress - th.appearAt) / 0.24, 0, 1);
-      const steps = 10;
-      const maxStep = Math.max(1, Math.floor(steps * localT));
-
+      
       const midX0 = (th.x1 + th.x2) * 0.5;
       const midY0 = (th.y1 + th.y2) * 0.5;
 
@@ -520,14 +527,21 @@ function drawHunterWebs(ctx, webs, state, activeWeb, spinnerPos, time, env = {})
       ctx.lineWidth = th.width * layerWidth;
       ctx.beginPath();
 
-      for (let s = 0; s <= maxStep; s += 1) {
-        const t = s / steps;
-        const inv = 1 - t;
-        const bendWeight = 4 * t * inv;
-        const px = inv * inv * th.x1 + 2 * inv * t * th.cx + t * t * th.x2 + swayX * bendWeight;
-        const py = inv * inv * th.y1 + 2 * inv * t * th.cy + t * t * th.y2 + swayY * bendWeight;
-        if (s === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+      if (localT >= 1) {
+        ctx.moveTo(th.x1, th.y1);
+        ctx.quadraticCurveTo(th.cx + swayX * 2, th.cy + swayY * 2, th.x2, th.y2);
+      } else {
+        const steps = 10;
+        const maxStep = Math.max(1, Math.floor(steps * localT));
+        for (let s = 0; s <= maxStep; s += 1) {
+          const t = s / steps;
+          const inv = 1 - t;
+          const bendWeight = 4 * t * inv;
+          const px = inv * inv * th.x1 + 2 * inv * t * th.cx + t * t * th.x2 + swayX * bendWeight;
+          const py = inv * inv * th.y1 + 2 * inv * t * th.cy + t * t * th.y2 + swayY * bendWeight;
+          if (s === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
       }
       ctx.stroke();
     }

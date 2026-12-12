@@ -6,16 +6,25 @@ const Firefly = require(path.join(__dirname, '..', 'creatures', 'firefly.js'));
 const Moth = require(path.join(__dirname, '..', 'creatures', 'moth.js'));
 const StickInsect = require(path.join(__dirname, '..', 'creatures', 'stick_insect.js'));
 const LightCentipede = require(path.join(__dirname, '..', 'creatures', 'light_centipede.js'));
+const StagBeetle = require(path.join(__dirname, '..', 'creatures', 'stag_beetle.js'));
+const {
+  getGlowSprite: getConstellationGlowSprite,
+  updateWebDebris,
+  drawWebDebris
+} = require(path.join(__dirname, '..', 'creatures', 'utils.js'));
 
 const MAX_MOTHS = 3;
 const MAX_STICK_INSECTS = 3;
 const MAX_CENTIPEDES = 5;
+const MAX_STAG_BEETLES = 3;
 const MIN_FIREFLIES = 1;
 const MAX_FIREFLIES = 10;
 const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
 
 const TARGET_FPS = 40;
+const IDLE_FPS = 24;
 const FRAME_INTERVAL_MS = 1000 / TARGET_FPS;
+const IDLE_FRAME_INTERVAL_MS = 1000 / IDLE_FPS;
 
 const WATCHER_CONFIG = {
   checkIntervalSec: 4.0,
@@ -77,9 +86,96 @@ const creaturesMenu = document.getElementById('creatures-menu');
 
 const btnSpidersMenu = document.getElementById('btn-spiders-menu');
 const btnCreaturesMenu = document.getElementById('btn-creatures-menu');
-const btnPause = document.getElementById('btn-pause');
+const btnLang = document.getElementById('btn-lang');
 const btnClearWeb = document.getElementById('btn-clear-web');
 const btnQuit = document.getElementById('btn-quit');
+
+const I18N = {
+  uk: {
+    spidersTitle: 'Оберіть павуків:',
+    gentleSpider: 'Домовик',
+    acidSpider: 'Мисливець',
+    creaturesTitle: 'Оберіть створіння:',
+    fireflies: 'Вогники',
+    firefliesCountTitle: 'Кількість вогників (1–10)',
+    moth: 'Міль',
+    mothCountTitle: 'Кількість молі (1–3)',
+    crystal: 'Кристал',
+    crystalCountTitle: 'Кількість кристалів (1–3)',
+    guide: 'Провідник',
+    guideCountTitle: 'Кількість провідників (1–5)',
+    liquidator: 'Ліквідатор',
+    liquidatorCountTitle: 'Кількість ліквідаторів (1–3)',
+    spidersBtn: 'Павуки',
+    creaturesBtn: 'Створіння',
+    quitBtn: 'Вихід',
+    expandPanel: 'Розгорнути панель',
+    collapsePanel: 'Згорнути панель',
+    clearWebTitle: 'Зцілити екран (виклик Ліквідатора)',
+    langBtnText: 'UA',
+    langBtnTitle: 'Switch to English'
+  },
+  en: {
+    spidersTitle: 'Choose spiders:',
+    gentleSpider: 'House Spider',
+    acidSpider: 'Hunter',
+    creaturesTitle: 'Choose creatures:',
+    fireflies: 'Fireflies',
+    firefliesCountTitle: 'Fireflies count (1–10)',
+    moth: 'Moth',
+    mothCountTitle: 'Moth count (1–3)',
+    crystal: 'Crystal',
+    crystalCountTitle: 'Crystal count (1–3)',
+    guide: 'Guide',
+    guideCountTitle: 'Guide count (1–5)',
+    liquidator: 'Liquidator',
+    liquidatorCountTitle: 'Liquidator count (1–3)',
+    spidersBtn: 'Spiders',
+    creaturesBtn: 'Creatures',
+    quitBtn: 'Quit',
+    expandPanel: 'Expand panel',
+    collapsePanel: 'Collapse panel',
+    clearWebTitle: 'Heal screen (summon Liquidator)',
+    langBtnText: 'EN',
+    langBtnTitle: 'Перемкнути на українську'
+  }
+};
+
+let currentLang = (() => {
+  try {
+    return localStorage.getItem('desktop-creatures-lang') === 'en' ? 'en' : 'uk';
+  } catch (_e) {
+    return 'uk';
+  }
+})();
+
+function applyLanguage() {
+  const dict = I18N[currentLang] || I18N.uk;
+  document.documentElement.lang = currentLang;
+
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const key = el.getAttribute('data-i18n');
+    if (key && dict[key]) {
+      el.textContent = dict[key];
+    }
+  });
+
+  document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+    const key = el.getAttribute('data-i18n-title');
+    if (key && dict[key]) {
+      el.title = dict[key];
+      if (el.hasAttribute('aria-label')) {
+        el.setAttribute('aria-label', dict[key]);
+      }
+    }
+  });
+
+  if (btnLang) {
+    btnLang.textContent = dict.langBtnText;
+    btnLang.title = dict.langBtnTitle;
+    btnLang.setAttribute('aria-label', dict.langBtnTitle);
+  }
+}
 
 const chkGentleSpider = document.getElementById('chk-gentle-spider');
 const chkAcidSpider = document.getElementById('chk-acid-spider');
@@ -100,6 +196,10 @@ const chkCentipede = document.getElementById('chk-centipede');
 const btnCentipedeMinus = document.getElementById('btn-centipede-minus');
 const btnCentipedePlus = document.getElementById('btn-centipede-plus');
 const centipedeCountLabel = document.getElementById('centipede-count-label');
+const chkStagBeetle = document.getElementById('chk-stag-beetle');
+const btnStagMinus = document.getElementById('btn-stag-minus');
+const btnStagPlus = document.getElementById('btn-stag-plus');
+const stagCountLabel = document.getElementById('stag-count-label');
 
 function clampVal(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -116,34 +216,7 @@ function getViewportSize() {
   };
 }
 
-// Кэш предрендеренных спрайтов свечения для созвездия (макс. 24 шт. по 64x64)
-const constellationSpriteCache = new Map();
-
-function getConstellationGlowSprite(hue) {
-  const bucket = ((Math.round(hue / 15) * 15) % 360 + 360) % 360;
-  let sprite = constellationSpriteCache.get(bucket);
-  if (sprite) return sprite;
-
-  const size = 64;
-  const half = size * 0.5;
-  sprite = document.createElement('canvas');
-  sprite.width = size;
-  sprite.height = size;
-  const sctx = sprite.getContext('2d');
-
-  const grad = sctx.createRadialGradient(half, half, 1, half, half, half);
-  grad.addColorStop(0, `hsla(${bucket}, 98%, 76%, 1)`);
-  grad.addColorStop(0.45, `hsla(${bucket}, 92%, 62%, 0.45)`);
-  grad.addColorStop(1, `hsla(${bucket}, 88%, 52%, 0)`);
-
-  sctx.fillStyle = grad;
-  sctx.beginPath();
-  sctx.arc(half, half, half, 0, Math.PI * 2);
-  sctx.fill();
-
-  constellationSpriteCache.set(bucket, sprite);
-  return sprite;
-}
+// Спрайты свечения берутся из общего кэша creatures/utils.js (getConstellationGlowSprite)
 
 const initialViewport = getViewportSize();
 const gentleSpider = new Spider();
@@ -165,6 +238,9 @@ const centipedesPool = Array.from({ length: MAX_CENTIPEDES }, (_, idx) => (
     initialHue: CENTIPEDE_INITIAL_HUES[idx % CENTIPEDE_INITIAL_HUES.length]
   })
 ));
+const stagBeetlesPool = Array.from({ length: MAX_STAG_BEETLES }, () => (
+  new StagBeetle(initialViewport.width, initialViewport.height)
+));
 
 let viewportWidth = initialViewport.width;
 let viewportHeight = initialViewport.height;
@@ -178,19 +254,52 @@ let desiredStickCount = 1;
 let prevActiveStickCount = 0;
 let desiredCentipedeCount = 1;
 let prevActiveCentipedeCount = 0;
+let desiredStagCount = 1;
+let prevActiveStagCount = 0;
 let activeCreatures = [];
+const frameFireflies = [];
+const frameMoths = [];
+const frameStickInsects = [];
+const frameCentipedes = [];
+const frameStagBeetles = [];
+const frameCreatedWebs = [];
+const frameTangledWebs = new Set();
+const frameContext = {
+  boundsWidth: 0,
+  boundsHeight: 0,
+  damageMarks: null,
+  gentleSpider: null,
+  acidSpider: null,
+  fireflies: frameFireflies,
+  moths: frameMoths,
+  stickInsects: frameStickInsects,
+  centipedes: frameCentipedes,
+  stagBeetles: frameStagBeetles,
+  createdWebs: frameCreatedWebs,
+  ecosystemEvent: null,
+  watcherEvent: null,
+  constellationEvent: null,
+  mothLightEvent: null,
+  spiderEvent: null,
+  idleBlend: 0,
+  webPulses: null
+};
 
 const damageMarks = [];
+let staticMarksCanvas = null;
+let staticMarksCtx = null;
+let staticMarksDirty = true;
+let lastStaticMarksCount = 0;
 
 let isInitialBoot = true;
 let wasGentleSpiderChecked = chkGentleSpider.checked;
 let wasAcidSpiderChecked = chkAcidSpider.checked;
 let openMenu = null;
 let isPanelCollapsed = true;
-let isPaused = false;
 let isInteractiveZone = false;
 let cursorX = -9999;
 let cursorY = -9999;
+let cursorMoved = false;
 // Режим «дыхания» экрана (притихание при 5-7 мин бездействия курсора)
 let lastUserActivityMs = performance.now();
 let idleThresholdSec = randBetween(300, 420); // 5-7 минут
@@ -1944,10 +2053,14 @@ function syncSteppers() {
   centipedeCountLabel.textContent = String(desiredCentipedeCount);
   btnCentipedeMinus.disabled = desiredCentipedeCount <= 1;
   btnCentipedePlus.disabled = desiredCentipedeCount >= MAX_CENTIPEDES;
+  stagCountLabel.textContent = String(desiredStagCount);
+  btnStagMinus.disabled = desiredStagCount <= 1;
+  btnStagPlus.disabled = desiredStagCount >= MAX_STAG_BEETLES;
 }
 
-function collectCreatedWebs(activeGentleSpider, activeAcidSpider) {
-  const createdWebs = [];
+function collectCreatedWebs(activeGentleSpider, activeAcidSpider, out = []) {
+  const createdWebs = out;
+  createdWebs.length = 0;
 
   if (activeAcidSpider && Array.isArray(activeAcidSpider.webs)) {
     for (const w of activeAcidSpider.webs) {
@@ -2067,7 +2180,13 @@ function buildActiveList() {
       list.push(p);
     }
   }
-
+  const nextStagCount = chkStagBeetle.checked ? desiredStagCount : 0;
+  for (let i = 0; i < MAX_STAG_BEETLES; i += 1) {
+    const b = stagBeetlesPool[i];
+    if (i < nextStagCount || isCreatureLeaving(b) || (b && b.cleanupSweepMode && !b.exitComplete)) {
+      list.push(b);
+    }
+  }
   const nextFireflyCount = chkFirefly.checked ? desiredFireflyCount : 0;
   for (let i = 0; i < MAX_FIREFLIES; i += 1) {
     const f = firefliesPool[i];
@@ -2106,6 +2225,7 @@ function rebuildActiveCreatures() {
   const nextMothCount = chkMoth.checked ? desiredMothCount : 0;
   const nextStickCount = chkStickInsect.checked ? desiredStickCount : 0;
   const nextCentipedeCount = chkCentipede.checked ? desiredCentipedeCount : 0;
+  const nextStagCount = chkStagBeetle.checked ? desiredStagCount : 0;
   const activeGentleForSpawn = (chkGentleSpider.checked || isGentleSpiderLeaving()) && !gentleSpider.exitComplete
     ? gentleSpider
     : null;
@@ -2180,10 +2300,27 @@ function rebuildActiveCreatures() {
       }
     }
   }
+
+  for (let i = 0; i < MAX_STAG_BEETLES; i += 1) {
+    const b = stagBeetlesPool[i];
+    if (!b) continue;
+    if (i < nextStagCount) {
+      if (i >= prevActiveStagCount || b.isExiting) {
+        if (typeof b.enterFromEdge === 'function') {
+          b.enterFromEdge(viewportWidth, viewportHeight);
+        }
+      }
+    } else if (i < prevActiveStagCount) {
+      if (typeof b.beginExitToEdge === 'function') {
+        b.beginExitToEdge(viewportWidth, viewportHeight);
+      }
+    }
+  }
   prevActiveFireflyCount = nextFireflyCount;
   prevActiveMothCount = nextMothCount;
   prevActiveStickCount = nextStickCount;
   prevActiveCentipedeCount = nextCentipedeCount;
+  prevActiveStagCount = nextStagCount;
 
   if (isInitialBoot) {
     if (chkGentleSpider.checked && typeof gentleSpider.enterFromEdge === 'function') {
@@ -2267,9 +2404,6 @@ function rebuildActiveCreatures() {
 
   syncSteppers();
   resizeCanvas();
-  if (isPaused) {
-    render();
-  }
 }
 
 function positionPopoverAboveButton(popoverEl, anchorBtn) {
@@ -2312,10 +2446,12 @@ function refreshPanelRectsCache() {
 }
 
 function syncUI() {
+  const dict = I18N[currentLang] || I18N.uk;
+  const toggleLabel = isPanelCollapsed ? dict.expandPanel : dict.collapsePanel;
   panelWrap.classList.toggle('collapsed', isPanelCollapsed);
   btnTogglePanel.textContent = isPanelCollapsed ? '‹' : '›';
-  btnTogglePanel.title = isPanelCollapsed ? 'Розгорнути панель' : 'Згорнути панель';
-  btnTogglePanel.setAttribute('aria-label', isPanelCollapsed ? 'Розгорнути панель' : 'Згорнути панель');
+  btnTogglePanel.title = toggleLabel;
+  btnTogglePanel.setAttribute('aria-label', toggleLabel);
 
   const showSpidersMenu = !isPanelCollapsed && openMenu === 'spiders';
   const showCreaturesMenu = !isPanelCollapsed && openMenu === 'creatures';
@@ -2332,10 +2468,6 @@ function syncUI() {
   btnSpidersMenu.classList.toggle('active-menu', showSpidersMenu);
   btnCreaturesMenu.classList.toggle('active-menu', showCreaturesMenu);
 
-  btnPause.textContent = isPaused ? '▶' : '⏸';
-  btnPause.classList.toggle('is-paused', isPaused);
-  btnPause.title = isPaused ? 'Пуск' : 'Пауза';
-  btnPause.setAttribute('aria-label', isPaused ? 'Пуск' : 'Пауза');
   syncSteppers();
   refreshPanelRectsCache();
 }
@@ -2354,6 +2486,7 @@ function resizeCanvas() {
   const targetPixelH = Math.max(1, Math.round(viewportHeight * currentDpr));
   if (canvas.width !== targetPixelW) canvas.width = targetPixelW;
   if (canvas.height !== targetPixelH) canvas.height = targetPixelH;
+  staticMarksDirty = true;
 
   applyCanvasDprTransform();
 
@@ -2381,9 +2514,6 @@ function resizeCanvas() {
     }
   }
   refreshPanelRectsCache();
-  if (isPaused) {
-    render();
-  }
 }
 
 function drawWatcherHole(mark) {
@@ -2563,77 +2693,129 @@ function drawWatcherHole(mark) {
   ctx.restore();
 }
 
+function drawSingleDamageMark(targetCtx, mark) {
+  const scale = 1.45;
+  targetCtx.save();
+  targetCtx.translate(mark.x, mark.y);
+  targetCtx.rotate(mark.angle);
+  targetCtx.scale(scale, scale);
+
+  if (mark.shape === 'slit') {
+    const h = mark.healing ? clampVal(mark.healProgress || 0, 0, 1) : 0;
+    const smoothH = h * h * (3 - 2 * h);
+    const lenScale = 1 - smoothH;
+    const thickScale = 1 - clampVal(smoothH * 1.25, 0, 1);
+    if (lenScale > 0.02) {
+      const halfLen = mark.len * 0.52 * lenScale;
+      const halfThick = Math.max(0.4, Math.max(2.6, mark.r * 0.34) * thickScale);
+
+      targetCtx.fillStyle = 'rgba(6, 6, 8, 0.94)';
+      targetCtx.strokeStyle = 'rgba(28, 28, 36, 0.95)';
+      targetCtx.lineWidth = 1.2;
+      targetCtx.beginPath();
+      targetCtx.moveTo(-halfLen, 0);
+      targetCtx.quadraticCurveTo(0, -halfThick, halfLen, 0);
+      targetCtx.quadraticCurveTo(0, halfThick, -halfLen, 0);
+      targetCtx.closePath();
+      targetCtx.fill();
+      targetCtx.stroke();
+    }
+  } else if (Array.isArray(mark.points) && mark.points.length > 0) {
+    targetCtx.fillStyle = 'rgba(6, 6, 8, 0.94)';
+    targetCtx.strokeStyle = 'rgba(28, 28, 36, 0.95)';
+    targetCtx.lineWidth = 1.2;
+    targetCtx.beginPath();
+    mark.points.forEach((pt, idx) => {
+      let vScale = 1;
+      if (mark.healing) {
+        const localH = clampVal(
+          ((mark.healProgress || 0) - (pt.healDelay || 0)) * (pt.healSpeed || 1),
+          0,
+          1
+        );
+        const smoothH = localH * localH * (3 - 2 * localH);
+        vScale = 1 - smoothH;
+      }
+      const px = pt.x * vScale;
+      const py = pt.y * vScale;
+      if (idx === 0) {
+        targetCtx.moveTo(px, py);
+      } else {
+        targetCtx.lineTo(px, py);
+      }
+    });
+    targetCtx.closePath();
+    targetCtx.fill();
+    targetCtx.stroke();
+  }
+
+  targetCtx.restore();
+}
+
 function drawDamageMarks() {
-  if (damageMarks.length === 0) return;
+  if (damageMarks.length === 0) {
+    lastStaticMarksCount = 0;
+    return;
+  }
+
+  let staticCount = 0;
+  let hasUncachedStatic = false;
+  for (let i = 0; i < damageMarks.length; i += 1) {
+    const m = damageMarks[i];
+    if (m && m.shape !== 'watcher_hole' && !m.healing) {
+      staticCount += 1;
+      if (!m._cachedStatic) hasUncachedStatic = true;
+    }
+  }
+
+  if (staticCount !== lastStaticMarksCount || hasUncachedStatic) {
+    staticMarksDirty = true;
+  }
+
+  if (staticCount > 0) {
+    if (staticMarksDirty) {
+      if (!staticMarksCanvas) {
+        staticMarksCanvas = document.createElement('canvas');
+        staticMarksCtx = staticMarksCanvas.getContext('2d');
+      }
+      if (staticMarksCanvas.width !== canvas.width) staticMarksCanvas.width = canvas.width;
+      if (staticMarksCanvas.height !== canvas.height) staticMarksCanvas.height = canvas.height;
+
+      staticMarksCtx.setTransform(currentDpr, 0, 0, currentDpr, 0, 0);
+      staticMarksCtx.clearRect(0, 0, viewportWidth, viewportHeight);
+      staticMarksCtx.save();
+      staticMarksCtx.lineCap = 'round';
+      staticMarksCtx.lineJoin = 'round';
+      for (let i = 0; i < damageMarks.length; i += 1) {
+        const m = damageMarks[i];
+        if (m && m.shape !== 'watcher_hole' && !m.healing) {
+          drawSingleDamageMark(staticMarksCtx, m);
+          m._cachedStatic = true;
+        }
+      }
+      staticMarksCtx.restore();
+      staticMarksDirty = false;
+      lastStaticMarksCount = staticCount;
+    }
+
+    ctx.drawImage(staticMarksCanvas, 0, 0, viewportWidth, viewportHeight);
+  } else {
+    lastStaticMarksCount = 0;
+    staticMarksDirty = false;
+  }
 
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-
-  for (const mark of damageMarks) {
+  for (let i = 0; i < damageMarks.length; i += 1) {
+    const mark = damageMarks[i];
+    if (!mark) continue;
     if (mark.shape === 'watcher_hole') {
       drawWatcherHole(mark);
-      continue;
+    } else if (mark.healing) {
+      drawSingleDamageMark(ctx, mark);
     }
-
-    const scale = 1.45;
-    ctx.save();
-    ctx.translate(mark.x, mark.y);
-    ctx.rotate(mark.angle);
-    ctx.scale(scale, scale);
-
-    if (mark.shape === 'slit') {
-      const h = mark.healing ? clampVal(mark.healProgress || 0, 0, 1) : 0;
-      const smoothH = h * h * (3 - 2 * h);
-      const lenScale = 1 - smoothH;
-      const thickScale = 1 - clampVal(smoothH * 1.25, 0, 1);
-      if (lenScale > 0.02) {
-        const halfLen = mark.len * 0.52 * lenScale;
-        const halfThick = Math.max(0.4, Math.max(2.6, mark.r * 0.34) * thickScale);
-
-        ctx.fillStyle = 'rgba(6, 6, 8, 0.94)';
-        ctx.strokeStyle = 'rgba(28, 28, 36, 0.95)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(-halfLen, 0);
-        ctx.quadraticCurveTo(0, -halfThick, halfLen, 0);
-        ctx.quadraticCurveTo(0, halfThick, -halfLen, 0);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
-    } else if (Array.isArray(mark.points) && mark.points.length > 0) {
-      ctx.fillStyle = 'rgba(6, 6, 8, 0.94)';
-      ctx.strokeStyle = 'rgba(28, 28, 36, 0.95)';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      mark.points.forEach((pt, idx) => {
-        let vScale = 1;
-        if (mark.healing) {
-          const localH = clampVal(
-            ((mark.healProgress || 0) - (pt.healDelay || 0)) * (pt.healSpeed || 1),
-            0,
-            1
-          );
-          const smoothH = localH * localH * (3 - 2 * localH);
-          vScale = 1 - smoothH;
-        }
-        const px = pt.x * vScale;
-        const py = pt.y * vScale;
-        if (idx === 0) {
-          ctx.moveTo(px, py);
-        } else {
-          ctx.lineTo(px, py);
-        }
-      });
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-    }
-
-    ctx.restore();
   }
-
   ctx.restore();
 }
 
@@ -2650,8 +2832,10 @@ function render() {
   const showGentle = chkGentleSpider.checked || isGentleSpiderLeaving();
   const showAcid = chkAcidSpider.checked || isAcidSpiderLeaving();
 
-  const tangledWebs = new Set();
-  for (const c of activeCreatures) {
+  const tangledWebs = frameTangledWebs;
+  tangledWebs.clear();
+  for (let i = 0; i < activeCreatures.length; i += 1) {
+    const c = activeCreatures[i];
     if (!c) continue;
     if (c.id === 'moth' && c.tangledInWeb) {
       tangledWebs.add(c.tangledInWeb);
@@ -2683,6 +2867,7 @@ function render() {
   }
 
   drawSpiderSharedThread();
+  drawWebDebris(ctx);
 
   for (const c of activeCreatures) {
     if (c && c.id === 'moth') {
@@ -2691,7 +2876,7 @@ function render() {
   }
 
   for (const c of activeCreatures) {
-    if (c && (c.id === 'spider' || c.id === 'realistic_spider' || c.id === 'stick_insect' || c.id === 'light_centipede')) {
+    if (c && (c.id === 'spider' || c.id === 'realistic_spider' || c.id === 'stick_insect' || c.id === 'light_centipede' || c.id === 'stag_beetle')) {
       drawCreatureBodyOnly(c);
     }
   }
@@ -2735,7 +2920,7 @@ function clearCursorPosition() {
 }
 
 function startLoop() {
-  if (rafId !== null || isPaused || document.hidden) return;
+  if (rafId !== null || document.hidden) return;
   lastTimestamp = performance.now();
   lastRenderTimestamp = 0;
   rafId = requestAnimationFrame(loop);
@@ -2750,79 +2935,111 @@ function stopLoop() {
 
 function loop(now) {
   rafId = null;
-  if (isPaused || document.hidden) return;
+  if (document.hidden) return;
 
   rafId = requestAnimationFrame(loop);
 
-  if (lastRenderTimestamp !== 0 && now - lastRenderTimestamp < FRAME_INTERVAL_MS) {
+  const currentIntervalMs = FRAME_INTERVAL_MS + (IDLE_FRAME_INTERVAL_MS - FRAME_INTERVAL_MS) * idleBlend;
+  if (lastRenderTimestamp !== 0 && now - lastRenderTimestamp < currentIntervalMs) {
     return;
   }
   lastRenderTimestamp = lastRenderTimestamp === 0
     ? now
-    : now - ((now - lastRenderTimestamp) % FRAME_INTERVAL_MS);
+    : now - ((now - lastRenderTimestamp) % currentIntervalMs);
 
   const dt = Math.min((now - lastTimestamp) / 1000, 0.05);
   lastTimestamp = now;
 
-  const activeFireflies = chkFirefly.checked
-    ? firefliesPool.slice(0, desiredFireflyCount)
-    : [];
-  const activeMoths = chkMoth.checked
-    ? mothsPool.slice(0, desiredMothCount)
-    : [];
-  const activeStickInsects = chkStickInsect.checked
-    ? stickInsectsPool.slice(0, desiredStickCount).filter((s) => s && !s.exitComplete && !s.isEntering && !s.isExiting)
-    : [];
-  const activeCentipedes = chkCentipede.checked
-    ? centipedesPool.slice(0, desiredCentipedeCount).filter((p) => p && !p.exitComplete && !p.isExiting)
-    : [];
+  if (cursorMoved) {
+    cursorMoved = false;
+    trackWebSwipe(cursorX, cursorY, now);
+  }
+
+  frameFireflies.length = 0;
+  if (chkFirefly.checked) {
+    for (let i = 0; i < desiredFireflyCount; i += 1) {
+      frameFireflies.push(firefliesPool[i]);
+    }
+  }
+  frameMoths.length = 0;
+  if (chkMoth.checked) {
+    for (let i = 0; i < desiredMothCount; i += 1) {
+      frameMoths.push(mothsPool[i]);
+    }
+  }
+  frameStickInsects.length = 0;
+  if (chkStickInsect.checked) {
+    for (let i = 0; i < desiredStickCount; i += 1) {
+      const s = stickInsectsPool[i];
+      if (s && !s.exitComplete && !s.isEntering && !s.isExiting) {
+        frameStickInsects.push(s);
+      }
+    }
+  }
+  frameCentipedes.length = 0;
+  if (chkCentipede.checked) {
+    for (let i = 0; i < desiredCentipedeCount; i += 1) {
+      const p = centipedesPool[i];
+      if (p && !p.exitComplete && !p.isExiting) {
+        frameCentipedes.push(p);
+      }
+    }
+  }
+  frameStagBeetles.length = 0;
+  if (chkStagBeetle.checked) {
+    for (let i = 0; i < desiredStagCount; i += 1) {
+      const b = stagBeetlesPool[i];
+      if (b && !b.exitComplete && !b.isExiting) {
+        frameStagBeetles.push(b);
+      }
+    }
+  }
+
   const activeGentleSpider = (chkGentleSpider.checked || isGentleSpiderLeaving()) && !gentleSpider.exitComplete
     ? gentleSpider
     : null;
   const activeAcidSpider = (chkAcidSpider.checked || isAcidSpiderLeaving()) && !acidSpider.exitComplete
     ? acidSpider
     : null;
-  const createdWebs = collectCreatedWebs(
+  collectCreatedWebs(
     chkGentleSpider.checked ? gentleSpider : null,
-    chkAcidSpider.checked ? acidSpider : null
+    chkAcidSpider.checked ? acidSpider : null,
+    frameCreatedWebs
   );
-  const ecosystemEvent = pollEcosystemEvent(now, activeMoths, activeAcidSpider);
+  const ecosystemEvent = pollEcosystemEvent(now, frameMoths, activeAcidSpider);
 
-  updateWatcherEvent(dt, activeMoths);
+  updateWatcherEvent(dt, frameMoths);
   updateDamageMarks(dt);
-  updateConstellationEvent(dt, activeFireflies);
-  updateMothLightEvent(dt, activeMoths, activeFireflies);
+  updateConstellationEvent(dt, frameFireflies);
+  updateMothLightEvent(dt, frameMoths, frameFireflies);
   updateSpiderEvent(dt);
   updateIdleAndPulses(dt, now);
+  updateWebDebris(dt);
 
-  for (const c of activeCreatures) {
-  if (!c || typeof c.update !== 'function') continue;
-  c.update(dt, cursorX, cursorY, viewportWidth, viewportHeight, {
-      boundsWidth: viewportWidth,
-      boundsHeight: viewportHeight,
-      damageMarks,
-      gentleSpider: activeGentleSpider,
-      acidSpider: activeAcidSpider,
-      fireflies: activeFireflies,
-      moths: activeMoths,
-      stickInsects: activeStickInsects,
-      centipedes: activeCentipedes,
-      createdWebs,
-      ecosystemEvent,
-      watcherEvent: watcherEvent.phase !== 'idle' ? watcherEvent : null,
-      constellationEvent: constellationEvent.phase !== 'idle' ? constellationEvent : null,
-      mothLightEvent,
-      spiderEvent: spiderEvent.phase !== 'idle' ? spiderEvent : null,
-      idleBlend,
-      webPulses,
-    });
+  frameContext.boundsWidth = viewportWidth;
+  frameContext.boundsHeight = viewportHeight;
+  frameContext.damageMarks = damageMarks;
+  frameContext.gentleSpider = activeGentleSpider;
+  frameContext.acidSpider = activeAcidSpider;
+  frameContext.ecosystemEvent = ecosystemEvent;
+  frameContext.watcherEvent = watcherEvent.phase !== 'idle' ? watcherEvent : null;
+  frameContext.constellationEvent = constellationEvent.phase !== 'idle' ? constellationEvent : null;
+  frameContext.mothLightEvent = mothLightEvent;
+  frameContext.spiderEvent = spiderEvent.phase !== 'idle' ? spiderEvent : null;
+  frameContext.idleBlend = idleBlend;
+  frameContext.webPulses = webPulses;
+
+  for (let i = 0; i < activeCreatures.length; i += 1) {
+    const c = activeCreatures[i];
+    if (!c || typeof c.update !== 'function') continue;
+    c.update(dt, cursorX, cursorY, viewportWidth, viewportHeight, frameContext);
   }
 
   const spiderExitingFinished =
     (!chkGentleSpider.checked && gentleSpider.exitComplete) ||
     (!chkAcidSpider.checked && acidSpider.exitComplete);
   const smallCreatureExitingFinished = activeCreatures.some(
-    (c) => c && (c.id === 'moth' || c.id === 'firefly' || c.id === 'stick_insect' || c.id === 'light_centipede') && c.exitComplete
+    (c) => c && (c.id === 'moth' || c.id === 'firefly' || c.id === 'stick_insect' || c.id === 'light_centipede' || c.id === 'stag_beetle') && c.exitComplete
   );
   if (spiderExitingFinished || smallCreatureExitingFinished) {
     rebuildActiveCreatures();
@@ -2836,7 +3053,7 @@ function loop(now) {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopLoop();
-  } else if (!isPaused) {
+  } else {
     startLoop();
   }
 });
@@ -2854,12 +3071,10 @@ window.addEventListener('resize', () => {
 panelWrap.addEventListener('transitionend', refreshPanelRectsCache);
 
 window.addEventListener('mousemove', (e) => {
-  const now = performance.now();
   cursorX = e.clientX;
   cursorY = e.clientY;
-  lastUserActivityMs = now;
-  trackWebSwipe(cursorX, cursorY, now);
-  updateMousePassthrough(cursorX, cursorY);
+  lastUserActivityMs = performance.now();
+  cursorMoved = true;
 });
 
 canvas.addEventListener('click', (e) => {
@@ -2922,6 +3137,7 @@ canvas.addEventListener('click', (e) => {
       stickInsects: chkStickInsect.checked ? stickInsectsPool.slice(0, desiredStickCount) : [],
       centipedes: chkCentipede.checked ? centipedesPool.slice(0, desiredCentipedeCount) : [],
       gentleSpider: chkGentleSpider.checked ? gentleSpider : null,
+      acidSpider: chkAcidSpider.checked ? acidSpider : null,
       createdWebs: collectCreatedWebs(
         chkGentleSpider.checked ? gentleSpider : null,
         chkAcidSpider.checked ? acidSpider : null
@@ -3040,15 +3256,37 @@ btnCentipedePlus.addEventListener('click', (e) => {
   }
 });
 
-btnPause.addEventListener('click', () => {
-  isPaused = !isPaused;
-  syncUI();
-  if (isPaused) {
-    stopLoop();
-    render();
-  } else {
-    startLoop();
+chkStagBeetle.addEventListener('change', rebuildActiveCreatures);
+
+btnStagMinus.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (desiredStagCount > 1) {
+    desiredStagCount -= 1;
+    rebuildActiveCreatures();
   }
+});
+
+btnStagPlus.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (desiredStagCount < MAX_STAG_BEETLES) {
+    desiredStagCount += 1;
+    if (!chkStagBeetle.checked) {
+      chkStagBeetle.checked = true;
+    }
+    rebuildActiveCreatures();
+  }
+});
+
+btnLang.addEventListener('click', (e) => {
+  e.stopPropagation();
+  currentLang = currentLang === 'uk' ? 'en' : 'uk';
+  try {
+    localStorage.setItem('desktop-creatures-lang', currentLang);
+  } catch (_e) {
+    // ignore storage errors
+  }
+  applyLanguage();
+  syncUI();
 });
 
 btnClearWeb.addEventListener('click', () => {
@@ -3056,53 +3294,85 @@ btnClearWeb.addEventListener('click', () => {
   viewportWidth = size.width;
   viewportHeight = size.height;
 
-  cancelWatcherEvent(true);
-  cancelConstellationEvent(true);
-  cancelSpiderEvent(true);
-  mothLightEvent.phase = 'idle';
-  mothLightEvent.targetMoth = null;
-  mothLightEvent.participants = [];
+  // 1. Дыра «Наблюдателя» плавно закрывается, а обычные дыры несинхронно и быстро заживают
+  cancelWatcherEvent(false);
+  let marksChanged = false;
+  for (let i = 0; i < damageMarks.length; i += 1) {
+    const m = damageMarks[i];
+    if (!m || m.isWatcherHole) continue;
+    m.healing = true;
+    m.healProgress = m.healProgress || 0;
+    m.healDelay = randBetween(0, 0.85);
+    m.healSpeed = randBetween(1.4, 2.5);
+    marksChanged = true;
+  }
+  if (marksChanged) {
+    staticMarksDirty = true;
+  }
 
-  activeEcosystemEvent = null;
-  activeEcosystemEventExpiresMs = 0;
-  seenTangledMothRefs = new WeakSet();
-  lastKnownCocoonCount = 0;
+  // 1.5. Активируем градиентное свечение кристаллов у всех активных Кристалов
+  if (chkStickInsect.checked) {
+    const sharedCrystalHue = Math.floor(Math.random() * 360);
+    for (let i = 0; i < desiredStickCount; i += 1) {
+      const stick = stickInsectsPool[i];
+      if (stick && !stick.exitComplete && typeof stick.triggerCrystalGradient === 'function') {
+        stick.triggerCrystalGradient((sharedCrystalHue + i * 28) % 360);
+      }
+    }
+  }
 
-  damageMarks.length = 0;
   webPulses.length = 0;
-  const clearedSet = new Set();
 
-  for (const c of activeCreatures) {
-    if (c && typeof c.clearWebs === 'function') {
-      c.clearWebs(mothsPool, firefliesPool, viewportWidth, viewportHeight);
-      clearedSet.add(c);
-    }
-  }
-  if (!clearedSet.has(gentleSpider) && typeof gentleSpider.clearWebs === 'function') {
-    gentleSpider.clearWebs(mothsPool, firefliesPool, viewportWidth, viewportHeight);
-  }
-  if (!clearedSet.has(acidSpider) && typeof acidSpider.clearWebs === 'function') {
-    acidSpider.clearWebs(mothsPool, firefliesPool, viewportWidth, viewportHeight);
-  }
+  // 2. Собираем все кастомные и охотничьи паутины (включая зону домашней паутины Домовика)
+  const activeGentle = (chkGentleSpider.checked || isGentleSpiderLeaving()) && !gentleSpider.exitComplete
+    ? gentleSpider
+    : null;
+  const activeAcid = (chkAcidSpider.checked || isAcidSpiderLeaving()) && !acidSpider.exitComplete
+    ? acidSpider
+    : null;
+  const cleanupContext = {
+    gentleSpider: activeGentle,
+    acidSpider: activeAcid,
+    createdWebs: collectCreatedWebs(activeGentle, activeAcid),
+    fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : [],
+    moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : []
+  };
 
-  removeCocoonsForMoths(null);
-  if (typeof acidSpider.clearPreyTarget === 'function') {
-    acidSpider.clearPreyTarget();
-  }
-  acidSpider.cursorReaction = 'threat';
-  acidSpider.cursorReactionTimer = 0;
-  acidSpider.provocationSurgeTimer = 0;
-  acidSpider.irritationPulse = 0;
-  acidSpider.threatDisplayTimer = 0;
+  const probeBeetle = stagBeetlesPool[0];
+  const targetWebs = probeBeetle && typeof probeBeetle.collectActiveWebs === 'function'
+    ? probeBeetle.collectActiveWebs(cleanupContext, { includeHomeCornerZone: true })
+    : [];
 
-  for (const f of firefliesPool) {
-    if (!isCreatureLeaving(f)) {
-      resetSingleFirefly(f);
-    }
+  // Если паутин нет и Ліквідатор выключен — незачем его поднимать
+  if (targetWebs.length === 0 && !chkStagBeetle.checked) {
+    return;
   }
 
-  if (isPaused) {
-    render();
+  // 3. Определяем, какие Ліквідаторы летят на зачистку
+  const useActiveBeetles = chkStagBeetle.checked;
+  const sweepCount = useActiveBeetles
+    ? desiredStagCount
+    : Math.min(MAX_STAG_BEETLES, Math.max(1, Math.ceil(targetWebs.length / 2)));
+
+  const dispatchList = stagBeetlesPool.slice(0, sweepCount);
+  const buckets = Array.from({ length: dispatchList.length }, () => []);
+  for (let i = 0; i < targetWebs.length; i += 1) {
+    buckets[i % dispatchList.length].push(targetWebs[i]);
+  }
+
+  for (let i = 0; i < dispatchList.length; i += 1) {
+    const beetle = dispatchList[i];
+    if (!beetle || typeof beetle.startCleanupSweep !== 'function') continue;
+    if (!useActiveBeetles && buckets[i].length === 0) continue;
+    beetle.startCleanupSweep(viewportWidth, viewportHeight, cleanupContext, {
+      webs: buckets[i],
+      spawnFromEdge: !useActiveBeetles,
+      exitAfter: !useActiveBeetles
+    });
+  }
+
+  if (!useActiveBeetles) {
+    activeCreatures = buildActiveList();
   }
 });
 
@@ -3110,6 +3380,7 @@ btnQuit.addEventListener('click', () => {
   ipcRenderer.send('quit-app');
 });
 
+applyLanguage();
 rebuildActiveCreatures();
 syncUI();
 startLoop();

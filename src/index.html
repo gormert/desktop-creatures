@@ -60,7 +60,7 @@
       background: var(--panel-grad);
       border: 1px solid var(--border-subtle);
       border-right: none;
-      box-shadow: -4px 6px 20px rgba(0, 0, 0, 0.58);
+      box-shadow: -2px 3px 8px rgba(0, 0, 0, 0.42);
       transform: translateX(0);
       transition:
         transform 0.3s var(--ease-smooth),
@@ -86,7 +86,7 @@
       border: 1px solid var(--acid-border);
       color: var(--text-main);
       font-size: 12px;
-      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.72);
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5);
       opacity: 0;
       transform: translateY(4px);
       pointer-events: none;
@@ -304,21 +304,17 @@
       box-shadow: 0 0 0 1px rgba(217, 255, 26, 0.22);
     }
 
-    .controls button.pause-symbol-btn {
-      width: 26px;
+    .controls button.lang-btn {
+      min-width: 30px;
       height: 26px;
-      padding: 0;
+      padding: 0 6px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 11px;
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
       line-height: 1;
-    }
-
-    .controls button.pause-symbol-btn.is-paused {
-      border-color: var(--acid-border);
-      background: var(--acid-soft);
-      color: var(--acid-yellow);
     }
 
     .controls button.quit-btn {
@@ -340,81 +336,89 @@
     <div class="bar-row" id="bar-row">
       <div class="main-panel-dock" id="main-panel-dock">
         <div class="menu-popover" id="spiders-menu">
-          <div class="menu-title">Оберіть павуків:</div>
-          <label class="menu-item">
-            <input type="checkbox" id="chk-gentle-spider" checked>
-            <span>Домовик</span>
-          </label>
-          <label class="menu-item">
-            <input type="checkbox" id="chk-acid-spider" checked>
-            <span>Мисливець</span>
-          </label>
-        </div>
+            <div class="menu-title" data-i18n="spidersTitle">Оберіть павуків:</div>
+            <label class="menu-item">
+              <input type="checkbox" id="chk-gentle-spider" checked>
+              <span data-i18n="gentleSpider">Домовик</span>
+            </label>
+            <label class="menu-item">
+              <input type="checkbox" id="chk-acid-spider" checked>
+              <span data-i18n="acidSpider">Мисливець</span>
+            </label>
+          </div>
 
-        <div class="menu-popover" id="creatures-menu">
-          <div class="menu-title">Оберіть створіння:</div>
-          <div class="moth-row">
-            <label class="menu-item">
-              <input type="checkbox" id="chk-firefly">
-              <span>Вогники</span>
-            </label>
-            <div class="stepper" title="Кількість вогників (1–10)">
-              <button id="btn-firefly-minus" type="button">−</button>
-              <span id="firefly-count-label">8</span>
-              <button id="btn-firefly-plus" type="button">+</button>
+          <div class="menu-popover" id="creatures-menu">
+            <div class="menu-title" data-i18n="creaturesTitle">Оберіть створіння:</div>
+            <div class="moth-row">
+              <label class="menu-item">
+                <input type="checkbox" id="chk-firefly">
+                <span data-i18n="fireflies">Вогники</span>
+              </label>
+              <div class="stepper" data-i18n-title="firefliesCountTitle" title="Кількість вогників (1–10)">
+                <button id="btn-firefly-minus" type="button">−</button>
+                <span id="firefly-count-label">8</span>
+                <button id="btn-firefly-plus" type="button">+</button>
+              </div>
+            </div>
+            <div class="moth-row">
+              <label class="menu-item">
+                <input type="checkbox" id="chk-moth">
+                <span data-i18n="moth">Міль</span>
+              </label>
+              <div class="stepper" data-i18n-title="mothCountTitle" title="Кількість молі (1–3)">
+                <button id="btn-moth-minus" type="button">−</button>
+                <span id="moth-count-label">1</span>
+                <button id="btn-moth-plus" type="button">+</button>
+              </div>
+            </div>
+            <div class="moth-row">
+              <label class="menu-item">
+                <input type="checkbox" id="chk-stick-insect">
+                <span data-i18n="crystal">Кристал</span>
+              </label>
+              <div class="stepper" data-i18n-title="crystalCountTitle" title="Кількість кристалів (1–3)">
+                <button id="btn-stick-minus" type="button">−</button>
+                <span id="stick-count-label">1</span>
+                <button id="btn-stick-plus" type="button">+</button>
+              </div>
+            </div>
+            <div class="moth-row">
+              <label class="menu-item">
+                <input type="checkbox" id="chk-centipede">
+                <span data-i18n="guide">Провідник</span>
+              </label>
+              <div class="stepper" data-i18n-title="guideCountTitle" title="Кількість провідників (1–5)">
+                <button id="btn-centipede-minus" type="button">−</button>
+                <span id="centipede-count-label">1</span>
+                <button id="btn-centipede-plus" type="button">+</button>
+              </div>
+            </div>
+            <div class="moth-row">
+              <label class="menu-item">
+                <input type="checkbox" id="chk-stag-beetle">
+                <span data-i18n="liquidator">Ліквідатор</span>
+              </label>
+              <div class="stepper" data-i18n-title="liquidatorCountTitle" title="Кількість ліквідаторів (1–3)">
+                <button id="btn-stag-minus" type="button">−</button>
+                <span id="stag-count-label">1</span>
+                <button id="btn-stag-plus" type="button">+</button>
+              </div>
             </div>
           </div>
-          <div class="moth-row">
-            <label class="menu-item">
-              <input type="checkbox" id="chk-moth">
-              <span>Міль</span>
-            </label>
-            <div class="stepper" title="Кількість молі (1–3)">
-              <button id="btn-moth-minus" type="button">−</button>
-              <span id="moth-count-label">1</span>
-              <button id="btn-moth-plus" type="button">+</button>
-            </div>
-          </div>
-          <div class="moth-row">
-            <label class="menu-item">
-              <input type="checkbox" id="chk-stick-insect">
-              <span>Кристал</span>
-            </label>
-            <div class="stepper" title="Кількість кристалів (1–3)">
-              <button id="btn-stick-minus" type="button">−</button>
-              <span id="stick-count-label">1</span>
-              <button id="btn-stick-plus" type="button">+</button>
-            </div>
-          </div>
-          <div class="moth-row">
-            <label class="menu-item">
-             <input type="checkbox" id="chk-centipede">
-             <span>Провідник</span>
-           </label>
-           <div class="stepper" title="Кількість провідників (1–2)">
-             <button id="btn-centipede-minus" type="button">−</button>
-             <span id="centipede-count-label">1</span>
-             <button id="btn-centipede-plus" type="button">+</button>
-           </div>
-         </div>
-      </div>
 
-        <button id="btn-toggle-panel" class="toggle-arrow" type="button" title="Розгорнути панель" aria-label="Розгорнути панель">‹</button>
-        <button id="btn-clear-web" class="brush-dock-btn" type="button" title="Прибрати павутину мітлою" aria-label="Прибрати павутину мітлою">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M19.5 3.5L12 11" />
-            <path d="M10.2 9.2L14.8 13.8" />
-            <path d="M11 10L5.2 16.2C4.5 17 4.9 18.3 6 18.7L11.4 20.4L16 14" />
-            <path d="M8.8 14.2L7.2 18.6" />
-            <path d="M11.6 15.2L10.3 19.6" />
-          </svg>
-        </button>
-        <div class="controls" id="controls">
-          <button id="btn-spiders-menu" type="button">Павуки</button>
-          <button id="btn-creatures-menu" type="button">Створіння</button>
-          <button id="btn-pause" class="pause-symbol-btn" type="button" title="Пауза / Пуск" aria-label="Пауза">⏸</button>
-          <button id="btn-quit" class="quit-btn" type="button">Вихід</button>
-        </div>
+          <button id="btn-toggle-panel" class="toggle-arrow" type="button" title="Розгорнути панель" aria-label="Розгорнути панель">‹</button>
+          <button id="btn-clear-web" class="brush-dock-btn" type="button" data-i18n-title="clearWebTitle" title="Очистити екран (виклик Ліквідатора)" aria-label="Очистити екран (виклик Ліквідатора)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M19.5 4.5C13.5 4.5 7.5 7.8 5.5 14.5C5.1 15.9 5.5 17.5 6.8 18.2C8.2 19 10 18.8 11.5 18.2C17.2 15.8 19.8 10.5 19.5 4.5Z" />
+              <path d="M4.5 19.5C7.2 16.5 11.2 12.8 15.8 9.2" />
+            </svg>
+          </button>
+          <div class="controls" id="controls">
+            <button id="btn-spiders-menu" type="button" data-i18n="spidersBtn">Павуки</button>
+            <button id="btn-creatures-menu" type="button" data-i18n="creaturesBtn">Створіння</button>
+            <button id="btn-lang" class="lang-btn" type="button" title="Switch to English" aria-label="Switch to English">UA</button>
+            <button id="btn-quit" class="quit-btn" type="button" data-i18n="quitBtn">Вихід</button>
+          </div>
       </div>
     </div>
   </div>

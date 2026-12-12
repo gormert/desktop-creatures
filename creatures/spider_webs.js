@@ -340,8 +340,13 @@ function generateWebSegments(style, ox, oy, scale, rotation) {
   return segments;
 }
 
+const _pulseOut = { x: 0, y: 0, glint: 0 };
+
 function getPulseWave(px, py, webRef, pulses) {
-  if (!Array.isArray(pulses) || pulses.length === 0) return { x: 0, y: 0, glint: 0 };
+  _pulseOut.x = 0;
+  _pulseOut.y = 0;
+  _pulseOut.glint = 0;
+  if (!Array.isArray(pulses) || pulses.length === 0) return _pulseOut;
   let wx = 0;
   let wy = 0;
   let glint = 0;
@@ -366,8 +371,12 @@ function getPulseWave(px, py, webRef, pulses) {
       glint += env * 0.28;
     }
   }
-  return { x: wx, y: wy, glint };
+ _pulseOut.x = wx;
+  _pulseOut.y = wy;
+  _pulseOut.glint = glint;
+  return _pulseOut;
 }
+
 function drawCornerWeb(ctx, cornerWeb, env = {}) {
   if (!cornerWeb) return;
   const growth = clamp(cornerWeb.progress ?? 1, 0, 1);
@@ -392,6 +401,7 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
     return dShimmer < 38 ? (1 - dShimmer / 38) * 0.24 : 0;
   };
 
+  const _breezeOut = { x: 0, y: 0 };
   const getBreezeAndPush = (px, py) => {
     const breezePhase = px * 0.015 + py * 0.012 + waveTime * 1.15;
     let bx = Math.sin(breezePhase) * 2.1 * growth;
@@ -408,9 +418,9 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
       }
     }
     const pw = getPulseWave(px, py, cornerWeb, env.webPulses);
-    bx += pw.x * growth;
-    by += pw.y * growth;
-    return { x: bx, y: by };
+    _breezeOut.x = bx + pw.x * growth;
+    _breezeOut.y = by + pw.y * growth;
+    return _breezeOut;
   };
 
   const rayTips = [];
@@ -608,19 +618,24 @@ function drawCustomWeb(ctx, customWeb, env = {}) {
       ctx.quadraticCurveTo(mx, my, ex, ey);
       ctx.stroke();
     } else if (seg.type === 'curve') {
-      const steps = 12;
-      const maxStep = Math.max(1, Math.floor(steps * localT));
       ctx.beginPath();
-      for (let s = 0; s <= maxStep; s += 1) {
-        const t = s / steps;
-        const inv = 1 - t;
-        const bendWeight = 4 * t * inv;
-        const px = inv * inv * seg.x1 + 2 * inv * t * seg.cx + t * t * seg.x2 + swayX * bendWeight;
-        const py = inv * inv * seg.y1 + 2 * inv * t * seg.cy + t * t * seg.y2 + swayY * bendWeight;
-        if (s === 0) {
-          ctx.moveTo(px, py);
-        } else {
-          ctx.lineTo(px, py);
+      if (localT >= 1) {
+        ctx.moveTo(seg.x1, seg.y1);
+        ctx.quadraticCurveTo(seg.cx + swayX * 2, seg.cy + swayY * 2, seg.x2, seg.y2);
+      } else {
+        const steps = 12;
+        const maxStep = Math.max(1, Math.floor(steps * localT));
+        for (let s = 0; s <= maxStep; s += 1) {
+          const t = s / steps;
+          const inv = 1 - t;
+          const bendWeight = 4 * t * inv;
+          const px = inv * inv * seg.x1 + 2 * inv * t * seg.cx + t * t * seg.x2 + swayX * bendWeight;
+          const py = inv * inv * seg.y1 + 2 * inv * t * seg.cy + t * t * seg.y2 + swayY * bendWeight;
+          if (s === 0) {
+            ctx.moveTo(px, py);
+          } else {
+            ctx.lineTo(px, py);
+          }
         }
       }
       ctx.stroke();

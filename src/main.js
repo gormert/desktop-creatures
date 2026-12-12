@@ -1,6 +1,18 @@
 const { app, BrowserWindow, ipcMain, screen } = require('electron');
 
+// Снижаем потребление RAM и убираем артефакты альфа-канала на других мониторах
+app.commandLine.appendSwitch('disable-http-cache');
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
+app.commandLine.appendSwitch('force-color-profile', 'srgb');
+
 let mainWindow = null;
+let topmostTimer = null;
+
+function ensureAlwaysOnTop() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  mainWindow.moveTop();
+}
 
 function createWindow() {
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
@@ -14,17 +26,35 @@ function createWindow() {
     frame: false,
     alwaysOnTop: true,
     skipTaskbar: true,
+    focusable: false,
     webPreferences: {
       nodeIntegration: true,
       contextIsolation: false,
       spellcheck: false,
       enableWebSQL: false,
-      backgroundThrottling: true
+      backgroundThrottling: true,
+      devTools: process.env.DEBUG_CREATURES === '1'
     }
   });
 
   mainWindow.loadFile('src/index.html');
   mainWindow.setIgnoreMouseEvents(true, { forward: true });
+  mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  ensureAlwaysOnTop();
+
+  mainWindow.on('show', ensureAlwaysOnTop);
+  mainWindow.on('restore', ensureAlwaysOnTop);
+  mainWindow.on('blur', ensureAlwaysOnTop);
+
+  topmostTimer = setInterval(ensureAlwaysOnTop, 3000);
+
+  mainWindow.on('closed', () => {
+    if (topmostTimer) {
+      clearInterval(topmostTimer);
+      topmostTimer = null;
+    }
+    mainWindow = null;
+  });
 }
 
 ipcMain.on('set-ignore-mouse', (event, ignore) => {

@@ -7,7 +7,8 @@ const {
   normalizeAngle,
   lerpHue,
   hslToString,
-  solveJoint
+  solveJoint,
+  spawnWebBreakDebris
 } = require('./utils.js');
 const {
   WEB_STYLES,
@@ -25,6 +26,9 @@ const DEFAULT_TEMPERAMENT = {
   patience: 0.65 // терпение
 };
 
+const _spiderLegPts = Array.from({ length: 8 }, () => ({
+  hx: 0, hy: 0, cx: 0, cy: 0, jx: 0, jy: 0, bx: 0, by: 0, fx: 0, fy: 0
+}));
 
 class Spider {
   constructor(options = {}) {
@@ -217,6 +221,11 @@ class Spider {
     this.isClicked = false;
     this.time = 0;
 
+    // Реакция на запугивание от жука-оленя
+    this.stagLookTimer = 0;
+    this.stagThreatSource = null;
+    this.stagReactCooldown = 0;
+
     this.colorState = {
       bodyH: 240,
       bodyS: 10,
@@ -243,6 +252,9 @@ class Spider {
 
   clearCustomWebState() {
     if (!this.customWeb) return;
+    if (this.customWeb.active && (this.customWeb.progress ?? 0) > 0.04) {
+      spawnWebBreakDebris(this.customWeb);
+    }
     this.customWeb.active = false;
     this.customWeb.progress = 0;
     this.customWeb.baseRadius = GENTLE_CUSTOM_WEB_BASE_RADIUS;
@@ -2079,6 +2091,9 @@ class Spider {
 
   startWeavingWeb(boundsWidth, boundsHeight, preset = null, context = {}) {
     const oldRef = this.customWeb;
+    if (oldRef && oldRef.active && (oldRef.progress ?? 0) > 0.04) {
+      spawnWebBreakDebris(oldRef);
+    }
     this.releaseTangledCreaturesFromWeb(context.moths || null, context.fireflies || null, oldRef);
 
     const t = this.temperament;
@@ -2327,7 +2342,10 @@ class Spider {
     const isCalmIdle = this.state === 'home' && !this.isEnteringFromEdge && (this.autonomyMode === 'long_idle' || this.autonomyMode === 'rest');
     const activityBoost = (isCalmIdle ? 0.68 : 0.88) + t.activity * 0.35 + rhythm * 0.08;
     const speedFactor = clamp((0.68 + speedMag / 145) * activityBoost, 0.5, 1.55) * (isBrushSweeping ? 1.75 : 1.0);
-    let airborneCount = this.legs.filter((l) => l.stepping).length;
+    let airborneCount = 0;
+    for (let i = 0; i < this.legs.length; i += 1) {
+      if (this.legs[i].stepping) airborneCount += 1;
+    }
 
     const releasingFrontLegs = this.releaseAnimTimer > 0;
     const consumingFrontLegs = this.consumeAnimTimer > 0;
@@ -2857,6 +2875,47 @@ if (this.refusedFireflies.size > 0) {
     }
 
     this.clearSpiderEventAnim(dt);
+
+    // Реакция на запугивание жука-оленя: повернуться посмотреть -> убежать
+    if (this.stagReactCooldown > 0) {
+      this.stagReactCooldown = Math.max(0, this.stagReactCooldown - dt);
+    }
+    if (!isMirrorDance && !this.isEnteringFromEdge && this.state !== 'scared') {
+      if (this.stagLookTimer > 0 && this.stagThreatSource && !this.stagThreatSource.exitComplete) {
+        this.stagLookTimer = Math.max(0, this.stagLookTimer - dt);
+        const ang = Math.atan2(this.stagThreatSource.y - this.y, this.stagThreatSource.x - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 8.5));
+        this.time += dt * 1.1;
+
+        if (this.stagLookTimer <= 0) {
+          const threatX = this.stagThreatSource.x;
+          const threatY = this.stagThreatSource.y;
+          this.stagThreatSource = null;
+          this.stagReactCooldown = randomBetween(10, 18);
+          this.enterState('scared', w, h, { threatX, threatY, approachingThreat: true }, context);
+        }
+
+        this.updateLegPhysics(dt, 0, false);
+        this.updateColorTransition(dt, w, h);
+        return;
+      } else if (this.stagReactCooldown <= 0 && Array.isArray(context.stagBeetles)) {
+        const threateningBeetle = context.stagBeetles.find(
+          (b) =>
+            b &&
+            !b.exitComplete &&
+            b.state === 'threat_display' &&
+            (b.threatTargetSpider === this || Math.hypot(b.x - this.x, b.y - this.y) <= 175)
+        );
+        if (threateningBeetle) {
+          this.stagThreatSource = threateningBeetle;
+          this.stagLookTimer = randomBetween(0.45, 0.75);
+        }
+      }
+    } else {
+      this.stagLookTimer = 0;
+      this.stagThreatSource = null;
+    }
+
 // Реакция на 3 взмаха по своей паутине — подбегаем проверить сеть
  if (
    !this.isEnteringFromEdge &&
@@ -2973,7 +3032,8 @@ if (this.refusedFireflies.size > 0) {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    for (let i = 0; i < this.legConfigs.length; i += 1) {
+    const legCount = this.legConfigs.length;
+    for (let i = 0; i < legCount; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
       const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading);
@@ -3007,31 +3067,41 @@ if (this.refusedFireflies.size > 0) {
       const bendSign = cfg.side === 1 ? -1 : 1;
       const joint = solveJoint(hipWorld.x, hipWorld.y, liftedFootX, liftedFootY, cfg.seg1, cfg.seg2, bendSign);
 
-      const ctrlX = (hipWorld.x + joint.jointX) * 0.5;
-      const ctrlY = (hipWorld.y + joint.jointY) * 0.5 - 1.4;
-
-      const bootStartX = joint.jointX + (liftedFootX - joint.jointX) * 0.74;
-      const bootStartY = joint.jointY + (liftedFootY - joint.jointY) * 0.74;
-
-      ctx.strokeStyle = legColor;
-      ctx.lineWidth = 1.35;
-      ctx.beginPath();
-      ctx.moveTo(hipWorld.x, hipWorld.y);
-      ctx.quadraticCurveTo(ctrlX, ctrlY, joint.jointX, joint.jointY);
-      ctx.lineTo(bootStartX, bootStartY);
-      ctx.stroke();
-
-      const bootGrad = ctx.createLinearGradient(bootStartX, bootStartY, liftedFootX, liftedFootY);
-      bootGrad.addColorStop(0, legColor);
-      bootGrad.addColorStop(0.4, bootColor);
-      bootGrad.addColorStop(1, bootColor);
-      ctx.strokeStyle = bootGrad;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(bootStartX, bootStartY);
-      ctx.lineTo(liftedFootX, liftedFootY);
-      ctx.stroke();
+      const pt = _spiderLegPts[i];
+      pt.hx = hipWorld.x;
+      pt.hy = hipWorld.y;
+      pt.cx = (hipWorld.x + joint.jointX) * 0.5;
+      pt.cy = (hipWorld.y + joint.jointY) * 0.5 - 1.4;
+      pt.jx = joint.jointX;
+      pt.jy = joint.jointY;
+      pt.bx = joint.jointX + (liftedFootX - joint.jointX) * 0.74;
+      pt.by = joint.jointY + (liftedFootY - joint.jointY) * 0.74;
+      pt.fx = liftedFootX;
+      pt.fy = liftedFootY;
     }
+
+    // 1. Все 8 основных сегментов лап за 1 вызов
+    ctx.strokeStyle = legColor;
+    ctx.lineWidth = 1.35;
+    ctx.beginPath();
+    for (let i = 0; i < legCount; i += 1) {
+      const p = _spiderLegPts[i];
+      ctx.moveTo(p.hx, p.hy);
+      ctx.quadraticCurveTo(p.cx, p.cy, p.jx, p.jy);
+      ctx.lineTo(p.bx, p.by);
+    }
+    ctx.stroke();
+
+    // 2. Все 8 кончиков лап («сапожков») за 1 вызов без создания градиентов
+    ctx.strokeStyle = bootColor;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < legCount; i += 1) {
+      const p = _spiderLegPts[i];
+      ctx.moveTo(p.bx, p.by);
+      ctx.lineTo(p.fx, p.fy);
+    }
+    ctx.stroke();
     ctx.restore();
 
     ctx.save();
