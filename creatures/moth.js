@@ -9,6 +9,54 @@ const {
 
 
 let nextMothUid = 1;
+
+// 4 морфы бражника: фиолетово-синяя, серо-чёрная, тёмно-бордовая, тёмно-терракотовая
+const MOTH_MORPHS = [
+  {
+    name: 'violet_blue',
+    foreA: [92, 54, 152],
+    foreB: [42, 68, 162],
+    hindA: [48, 38, 108],
+    hindB: [28, 44, 118],
+    vein: 'rgba(170, 160, 228, 0.34)',
+    body: 'rgba(30, 26, 48, 0.96)',
+    thorax: 'rgba(40, 34, 62, 0.98)',
+    band: 'rgba(116, 98, 168, 0.35)'
+  },
+  {
+    name: 'gray_black',
+    foreA: [64, 68, 76],
+    foreB: [34, 36, 42],
+    hindA: [46, 48, 54],
+    hindB: [24, 26, 30],
+    vein: 'rgba(150, 156, 168, 0.30)',
+    body: 'rgba(22, 23, 27, 0.96)',
+    thorax: 'rgba(34, 36, 42, 0.98)',
+    band: 'rgba(118, 122, 132, 0.32)'
+  },
+  {
+    name: 'dark_burgundy',
+    foreA: [112, 28, 46],
+    foreB: [74, 18, 34],
+    hindA: [84, 22, 36],
+    hindB: [52, 14, 24],
+    vein: 'rgba(196, 112, 128, 0.30)',
+    body: 'rgba(38, 18, 24, 0.96)',
+    thorax: 'rgba(52, 22, 30, 0.98)',
+    band: 'rgba(154, 66, 84, 0.34)'
+  },
+  {
+    name: 'dark_terracotta',
+    foreA: [132, 64, 40],
+    foreB: [94, 44, 28],
+    hindA: [104, 48, 30],
+    hindB: [68, 32, 20],
+    vein: 'rgba(206, 144, 112, 0.30)',
+    body: 'rgba(42, 26, 20, 0.96)',
+    thorax: 'rgba(58, 34, 24, 0.98)',
+    band: 'rgba(166, 96, 66, 0.34)'
+  }
+];
 let mothAuraSprite = null;
 
 function getMothAuraSprite() {
@@ -36,6 +84,8 @@ class Moth {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
     this.id = 'moth';
     this.uid = options.uid ?? nextMothUid++;
+    this.morphIndex = typeof options.morphIndex === 'number' ? options.morphIndex : (this.uid - 1);
+    this.morph = MOTH_MORPHS[Math.abs(this.morphIndex) % MOTH_MORPHS.length];
     this.margin = options.margin ?? 36;
     this.hitRadius = options.hitRadius ?? 24;
     this.fearRadius = 95;
@@ -96,6 +146,17 @@ class Moth {
     this.fearTimer = 0;
     this.damageTimer = randomBetween(4.2, 7.0);
     this.pauseTimer = 0;
+
+    // Кувырок по клику, освобождение из сети, пыльца и вихрь от Ліквідатора
+    this.tangleClickCount = 0;
+    this.tangleGraceTimer = 0;
+    this.tumbleTimer = 0;
+    this.tumbleDir = 1;
+    this.tumbleAngle = 0;
+    this.gustTimer = 0;
+    this.gustVx = 0;
+    this.gustVy = 0;
+    this.pollen = [];
 
     // Состояния плавного вылета и ухода через правую грань
     this.isEntering = false;
@@ -186,6 +247,7 @@ class Moth {
     this.tangleTimer = 0;
     this.tangleAnchorX = null;
     this.tangleAnchorY = null;
+    this.tangleClickCount = 0;
   }
 
   canMakeHole() {
@@ -238,10 +300,116 @@ fleeFromPoint(px, py) {
     return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
   }
 
+  spawnPollenCloud(count = 7, speedMul = 1.0) {
+    const morph = this.morph || MOTH_MORPHS[0];
+    const baseCol = morph.foreA || [120, 90, 160];
+    for (let i = 0; i < count; i += 1) {
+      if (this.pollen.length >= 24) this.pollen.shift();
+      const ang = randomBetween(0, Math.PI * 2);
+      const spd = randomBetween(16, 46) * speedMul;
+      this.pollen.push({
+        x: this.x + randomBetween(-5, 5),
+        y: this.y + randomBetween(-5, 5),
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - randomBetween(4, 14),
+        r: randomBetween(1.1, 2.3),
+        life: 1.0,
+        decay: randomBetween(1.1, 1.8),
+        color: `${Math.min(255, baseCol[0] + 55)}, ${Math.min(255, baseCol[1] + 55)}, ${Math.min(255, baseCol[2] + 55)}`
+      });
+    }
+  }
+
+  updatePollen(dt) {
+    for (let i = this.pollen.length - 1; i >= 0; i -= 1) {
+      const p = this.pollen[i];
+      p.vx *= Math.pow(0.28, dt);
+      p.vy *= Math.pow(0.28, dt);
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= p.decay * dt;
+      if (p.life <= 0) {
+        this.pollen.splice(i, 1);
+      }
+    }
+  }
+
+  applyStagVortex(dt, stagBeetles) {
+    if (!Array.isArray(stagBeetles) || stagBeetles.length === 0) return;
+    if (this.tangledInWeb || this.state === 'cocooned' || this.state === 'eliminated') return;
+
+    const vortexRadius = 155;
+    for (let i = 0; i < stagBeetles.length; i += 1) {
+      const b = stagBeetles[i];
+      if (!b || b.exitComplete) continue;
+      const isRushing = b.state === 'wing_rush' || b.state === 'cleanup_exit_fly';
+      if (!isRushing) continue;
+
+      const dx = this.x - b.x;
+      const dy = this.y - b.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > vortexRadius || dist < 0.01) continue;
+
+      const strength = 1 - dist / vortexRadius;
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const bCos = Math.cos(b.heading || 0);
+      const bSin = Math.sin(b.heading || 0);
+      // Поток отбрасывает в сторону и чуть вперёд по следу жука
+      const pushSpeed = (135 + 150 * strength);
+      this.gustVx = (nx * 0.78 + bCos * 0.22) * pushSpeed;
+      this.gustVy = (ny * 0.78 + bSin * 0.22) * pushSpeed;
+      this.gustTimer = Math.max(this.gustTimer, 0.45 + 0.35 * strength);
+      this.fearTimer = Math.max(this.fearTimer, 0.7);
+      if (this.state === 'piercing') {
+        this.state = 'flutter';
+        this.pauseTimer = 0;
+        this.wingFold = 0;
+      }
+      if (Math.random() < dt * 14) {
+        this.spawnPollenCloud(2, 1.15);
+      }
+      break;
+    }
+  }
+
   toggleClicked() {
     if (this.isEntering || this.isExiting || this.exitComplete) return;
     if (this.state === 'cocooned' || this.state === 'eliminated') return;
-    this.angle = normalizeAngle(this.angle + Math.PI * 0.5);
+
+    // Если моль запуталась в паутине — 2 клика помогают ей вырваться самой
+    if (this.tangledInWeb) {
+      this.tangleClickCount = (this.tangleClickCount || 0) + 1;
+      this.spawnPollenCloud(6, 0.9);
+      this.wingPhase += 2.2;
+      if (this.tangleClickCount >= 2) {
+        this.clearEntanglement();
+        this.tangleGraceTimer = 2.6;
+        if (this.state === 'targeted') {
+          this.state = 'flutter';
+        }
+        this.wingFold = 0;
+        this.tumbleDir = Math.random() < 0.5 ? -1 : 1;
+        this.tumbleTimer = 0.48;
+        this.tumbleAngle = randomBetween(0, Math.PI * 2);
+        this.angle = this.tumbleAngle;
+        this.spawnPollenCloud(9, 1.25);
+      }
+      return;
+    }
+
+    // Обычный клик: короткий кувырок и рывок в сторону со сбросом пыльцы
+    if (this.state === 'piercing') {
+      this.state = 'flutter';
+      this.pauseTimer = 0;
+      this.wingFold = 0;
+    }
+    this.tumbleDir = Math.random() < 0.5 ? -1 : 1;
+    this.tumbleTimer = 0.46;
+    this.tumbleAngle = normalizeAngle(this.angle + this.tumbleDir * randomBetween(1.15, 2.25));
+    this.angle = this.tumbleAngle;
+    this.fearTimer = Math.max(this.fearTimer, 0.55);
+    this.spawnPollenCloud(8, 1.0);
   }
 
   markTargeted() {
@@ -346,7 +514,7 @@ fleeFromPoint(px, py) {
 
   checkCreatedWebsEntanglement(createdWebs, dt) {
     if (!Array.isArray(createdWebs) || createdWebs.length === 0) return false;
-    if (this.tangledInWeb || this.state === 'targeted' || this.state === 'cocooned' || this.state === 'eliminated') {
+    if (this.tangleGraceTimer > 0 || this.tangledInWeb || this.state === 'targeted' || this.state === 'cocooned' || this.state === 'eliminated') {
       return false;
     }
 
@@ -505,13 +673,19 @@ fleeFromPoint(px, py) {
 
     if (watcherEvent.scarePulseId && watcherEvent.scarePulseId > this.lastWatcherScareId) {
       this.lastWatcherScareId = watcherEvent.scarePulseId;
+      const isOrbiter = Array.isArray(watcherEvent.orbitMoths) && watcherEvent.orbitMoths.includes(this);
       const distFromHole = Math.hypot(this.x - watcherEvent.x, this.y - watcherEvent.y);
-      if (distFromHole <= 190) {
+      if (isOrbiter || distFromHole <= 190) {
         this.state = 'flutter';
         this.wingFold = 0;
-        this.fearTimer = Math.max(this.fearTimer, randomBetween(0.85, 1.35));
+        this.fearTimer = Math.max(this.fearTimer, randomBetween(1.1, 1.6));
         const fleeAngle = Math.atan2(this.y - watcherEvent.y, this.x - watcherEvent.x);
-        this.angle = normalizeAngle(fleeAngle + randomBetween(-0.55, 0.55));
+        this.fleeAngle = normalizeAngle(fleeAngle + randomBetween(-0.45, 0.45));
+        this.fleeBoostTimer = Math.max(this.fleeBoostTimer || 0, 1.15);
+        this.angle = this.fleeAngle;
+        if (typeof this.spawnPollenCloud === 'function') {
+          this.spawnPollenCloud(5, 1.1);
+        }
         return false;
       }
     }
@@ -585,6 +759,41 @@ fleeFromPoint(px, py) {
       return true;
     }
 
+    if (
+      (watcherEvent.phase === 'pause_before_eyes' || watcherEvent.phase === 'watching') &&
+      Array.isArray(watcherEvent.orbitMoths) &&
+      watcherEvent.orbitMoths.includes(this)
+    ) {
+      if (this.state === 'piercing') {
+        this.state = 'flutter';
+      }
+      this.wingFold = Math.max(0, this.wingFold - dt * 6.0);
+      this.watcherOrbitAngle = normalizeAngle(
+        this.watcherOrbitAngle + this.watcherOrbitDir * dt * (1.05 * this.watcherSpeedFactor)
+      );
+
+      const orbitR = 54 + this.watcherRadiusOffset * 0.9;
+      const goalX = clamp(watcherEvent.x + Math.cos(this.watcherOrbitAngle) * orbitR, this.margin, safeW);
+      const goalY = clamp(watcherEvent.y + Math.sin(this.watcherOrbitAngle) * (orbitR * 0.82), this.margin, safeH);
+
+      const dx = goalX - this.x;
+      const dy = goalY - this.y;
+      const dist = Math.hypot(dx, dy);
+      const desiredAngle = Math.atan2(dy, dx);
+      this.angle = normalizeAngle(
+        this.angle + normalizeAngle(desiredAngle - this.angle) * Math.min(1, dt * 5.2)
+      );
+
+      const orbitSpeed = dist > 42 ? this.baseSpeed * 1.45 : this.baseSpeed * 1.05;
+      this.speed += (orbitSpeed - this.speed) * Math.min(1, dt * 6.0);
+      this.wingPhase += dt * 26;
+
+      const flutterOffset = Math.sin(this.wingPhase * 0.45) * 0.16;
+      this.x = clamp(this.x + Math.cos(this.angle + flutterOffset) * this.speed * dt, this.margin, safeW);
+      this.y = clamp(this.y + Math.sin(this.angle + flutterOffset) * this.speed * dt, this.margin, safeH);
+      return true;
+    }
+
     return false;
   }
 
@@ -600,7 +809,12 @@ fleeFromPoint(px, py) {
     } else if (this.lightDanceBlend > 0) {
       this.lightDanceBlend = Math.max(0, this.lightDanceBlend - dt * 1.8);
     }
-// Сценарий 3: Рывок отлёта при испуге
+this.updatePollen(dt);
+    if (this.tangleGraceTimer > 0) {
+      this.tangleGraceTimer = Math.max(0, this.tangleGraceTimer - dt);
+    }
+
+    // Сценарий 3: Рывок отлёта при испуге
     if (this.fleeBoostTimer > 0) {
       this.fleeBoostTimer = Math.max(0, this.fleeBoostTimer - dt);
       const speed = 155 * (0.4 + 0.6 * (this.fleeBoostTimer / 1.25));
@@ -608,6 +822,32 @@ fleeFromPoint(px, py) {
       const maxY = Math.max(this.margin + 10, (boundsHeight || 720) - this.margin);
       this.x = clamp(this.x + Math.cos(this.fleeAngle) * speed * dt, this.margin, maxX);
       this.y = clamp(this.y + Math.sin(this.fleeAngle) * speed * dt, this.margin, maxY);
+    }
+
+    // Кувырок и рывок в сторону после клика
+    if (this.tumbleTimer > 0) {
+      this.tumbleTimer = Math.max(0, this.tumbleTimer - dt);
+      const k = this.tumbleTimer / 0.46;
+      const dashSpeed = 165 * (0.35 + 0.65 * k);
+      const maxX = Math.max(this.margin + 10, (boundsWidth || 1280) - this.margin);
+      const maxY = Math.max(this.margin + 10, (boundsHeight || 720) - this.margin);
+      this.x = clamp(this.x + Math.cos(this.tumbleAngle) * dashSpeed * dt, this.margin, maxX);
+      this.y = clamp(this.y + Math.sin(this.tumbleAngle) * dashSpeed * dt, this.margin, maxY);
+      this.wingPhase += dt * 36;
+    }
+
+    // Снос воздушным вихрем от пролетающего Ліквідатора
+    this.applyStagVortex(dt, context.stagBeetles);
+    if (this.gustTimer > 0) {
+      this.gustTimer = Math.max(0, this.gustTimer - dt);
+      const decay = Math.pow(0.18, dt);
+      this.gustVx *= decay;
+      this.gustVy *= decay;
+      const maxX = Math.max(this.margin + 10, (boundsWidth || 1280) - this.margin);
+      const maxY = Math.max(this.margin + 10, (boundsHeight || 720) - this.margin);
+      this.x = clamp(this.x + this.gustVx * dt, this.margin, maxX);
+      this.y = clamp(this.y + this.gustVy * dt, this.margin, maxY);
+      this.wingPhase += dt * 42;
     }
 
     const activeDamageMarks = Array.isArray(context.damageMarks) ? context.damageMarks : null;
@@ -815,16 +1055,27 @@ fleeFromPoint(px, py) {
   draw(ctx, _options = {}) {
     if (this.exitComplete || this.opacity <= 0.01) return;
 
+    // Облачко пыльцы (в мировых координатах)
+    if (this.pollen && this.pollen.length > 0) {
+      ctx.save();
+      for (let i = 0; i < this.pollen.length; i += 1) {
+        const p = this.pollen[i];
+        const a = clamp(p.life, 0, 1) * 0.72 * this.opacity;
+        if (a <= 0.01) continue;
+        ctx.fillStyle = `rgba(${p.color}, ${a.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r * (0.5 + 0.5 * p.life), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
     const s = this.size;
     ctx.save();
     ctx.translate(this.x, this.y);
     ctx.globalAlpha = this.opacity;
 
-    const glowR = s * 1.55;
-    const auraSprite = getMothAuraSprite();
-    if (auraSprite) {
-      ctx.drawImage(auraSprite, -glowR, -glowR, glowR * 2, glowR * 2);
-    }
+    // Без свечения и ореолов
 
     if (this.state === 'cocooned') {
       const rX = s * (0.52 + 0.14 * this.cocoonProgress) * this.cocoonBulge;
@@ -858,114 +1109,188 @@ fleeFromPoint(px, py) {
       return;
     }
 
-    ctx.rotate(this.angle - Math.PI * 0.5);
+    const tumbleSpin = this.tumbleTimer > 0
+      ? this.tumbleDir * (1 - this.tumbleTimer / 0.46) * Math.PI * 2
+      : 0;
+    ctx.rotate(this.angle - Math.PI * 0.5 + tumbleSpin);
 
-    const openFlap = Math.abs(Math.cos(this.wingPhase));
-    const foldedFactor = 1 - this.wingFold * 0.78;
-    const flap = openFlap * foldedFactor;
-    const upperSpan = s * (0.22 + (0.26 + 0.82 * flap) * foldedFactor);
-    const lowerSpan = s * (0.16 + (0.18 + 0.6 * flap) * foldedFactor);
+    const morph = this.morph || MOTH_MORPHS[0];
+    const fold = clamp(this.wingFold || 0, 0, 1);
+    const eyeOpen = clamp(1 - fold * 1.15, 0, 1);
+
+    // В полёте крылья раскрыты и быстро дребезжат; при посадке складываются в треугольник
+    const buzz = Math.sin(this.wingPhase * 3.4) * (1 - fold * 0.95);
+    const buzzHind = Math.sin(this.wingPhase * 3.4 + 0.55) * (1 - fold * 0.95);
 
     const shiftA = 0.5 + 0.5 * Math.sin(this.colorPhase);
     const shiftB = 0.5 + 0.5 * Math.cos(this.colorPhase * 0.85 + 1.2);
     const dance = clamp(this.lightDanceBlend || 0, 0, 1);
     const shimmer = 0.5 + 0.5 * Math.sin(this.lightDancePhase || 0);
 
-    const baseTopR = shiftA > 0.5 ? 116 : 42;
-    const baseTopG = shiftA > 0.5 ? 58 : 74;
-    const baseTopB = shiftA > 0.5 ? 185 : 196;
-    const targetTopR = Math.round(255);
-    const targetTopG = Math.round(188 + shimmer * 64);
-    const targetTopB = Math.round(222 + shimmer * 33);
-    const topR = Math.round(baseTopR + (targetTopR - baseTopR) * dance);
-    const topG = Math.round(baseTopG + (targetTopG - baseTopG) * dance);
-    const topB = Math.round(baseTopB + (targetTopB - baseTopB) * dance);
+    const mix3 = (a, b, t) => [
+      Math.round(a[0] + (b[0] - a[0]) * t),
+      Math.round(a[1] + (b[1] - a[1]) * t),
+      Math.round(a[2] + (b[2] - a[2]) * t)
+    ];
 
-    const baseBotR = shiftB > 0.5 ? 26 : 78;
-    const baseBotG = shiftB > 0.5 ? 28 : 42;
-    const baseBotB = shiftB > 0.5 ? 48 : 138;
-    const targetBotR = Math.round(244 + shimmer * 11);
-    const targetBotG = Math.round(162 + shimmer * 80);
-    const targetBotB = Math.round(205 + shimmer * 48);
-    const botR = Math.round(baseBotR + (targetBotR - baseBotR) * dance);
-    const botG = Math.round(baseBotG + (targetBotG - baseBotG) * dance);
-    const botB = Math.round(baseBotB + (targetBotB - baseBotB) * dance);
+    const fBase = mix3(morph.foreA, morph.foreB, shiftA);
+    const hBase = mix3(morph.hindA, morph.hindB, shiftB);
 
-    const wingTopColor = `rgba(${topR}, ${topG}, ${topB}, ${0.78 + 0.14 * shiftB + 0.08 * dance})`;
-    const wingBotColor = `rgba(${botR}, ${botG}, ${botB}, ${0.86 + 0.08 * dance})`;
+    const danceTop = [255, Math.round(188 + shimmer * 64), Math.round(222 + shimmer * 33)];
+    const danceBot = [Math.round(244 + shimmer * 11), Math.round(162 + shimmer * 80), Math.round(205 + shimmer * 48)];
+
+    const fCol = mix3(fBase, danceTop, dance);
+    const hCol = mix3(hBase, danceBot, dance);
+
+    const foreColor = `rgba(${fCol[0]}, ${fCol[1]}, ${fCol[2]}, 0.94)`;
+    const hindColor = `rgba(${hCol[0]}, ${hCol[1]}, ${hCol[2]}, 0.92)`;
 
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    ctx.strokeStyle = 'rgba(185, 178, 220, 0.88)';
-    ctx.lineWidth = 1.0;
+    // 1. Плотное веретенообразное брюшко бражника (под крыльями, чтобы при посадке накрывалось ими)
+    ctx.fillStyle = morph.body;
+    ctx.strokeStyle = 'rgba(8, 8, 12, 0.92)';
+    ctx.lineWidth = 0.85;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.1, s * 0.52);
-    ctx.quadraticCurveTo(-s * 0.34, s * 0.92, -s * 0.45, s * 0.8);
-    ctx.moveTo(s * 0.1, s * 0.52);
-    ctx.quadraticCurveTo(s * 0.34, s * 0.92, s * 0.45, s * 0.8);
+    ctx.moveTo(-s * 0.24, s * 0.08);
+    ctx.bezierCurveTo(-s * 0.29, -s * 0.34, -s * 0.22, -s * 0.84, 0, -s * 1.18);
+    ctx.bezierCurveTo(s * 0.22, -s * 0.84, s * 0.29, -s * 0.34, s * 0.24, s * 0.08);
+    ctx.closePath();
+    ctx.fill();
     ctx.stroke();
 
-    for (const side of [-1, 1]) {
-      ctx.fillStyle = wingBotColor;
-      ctx.strokeStyle = 'rgba(14, 14, 24, 0.85)';
-      ctx.lineWidth = 0.9;
+    // Поперечные полосы брюшка
+    ctx.strokeStyle = morph.band;
+    ctx.lineWidth = 0.9;
+    const segYs = [-s * 0.14, -s * 0.34, -s * 0.54, -s * 0.74, -s * 0.92];
+    const segWs = [s * 0.24, s * 0.25, s * 0.22, s * 0.17, s * 0.10];
+    for (let i = 0; i < segYs.length; i += 1) {
       ctx.beginPath();
-      ctx.moveTo(side * s * 0.12, -s * 0.12);
-      ctx.quadraticCurveTo(
-        side * (lowerSpan * 0.95 + s * 0.12 * foldedFactor),
-        -s * (0.5 + 0.25 * this.wingFold),
-        side * (lowerSpan * 0.55 + s * 0.08 * foldedFactor),
-        -s * (0.9 + 0.15 * this.wingFold)
-      );
-      ctx.quadraticCurveTo(side * s * 0.16, -s * 0.78, side * s * 0.1, -s * 0.22);
-      ctx.closePath();
-      ctx.fill();
+      ctx.moveTo(-segWs[i], segYs[i]);
+      ctx.quadraticCurveTo(0, segYs[i] - s * 0.04, segWs[i], segYs[i]);
       ctx.stroke();
     }
 
+    // 2. Задние (широкие округлые) крылья — в полёте под передними, при посадке прячутся под них
+    const hindSweep = 0.04 + fold * 1.06 + buzzHind * 0.19;
+    const hindScaleX = 1 - fold * 0.48;
     for (const side of [-1, 1]) {
-      ctx.fillStyle = wingTopColor;
-      ctx.strokeStyle = 'rgba(12, 12, 20, 0.88)';
-      ctx.lineWidth = 1.0;
+      ctx.save();
+      ctx.translate(side * s * (0.14 * (1 - fold * 0.65)), s * 0.06);
+      ctx.rotate(-side * hindSweep);
+      ctx.scale(hindScaleX, 1);
+
+      const hSpan = s * 1.18;
+      ctx.fillStyle = hindColor;
+      ctx.strokeStyle = 'rgba(10, 10, 16, 0.88)';
+      ctx.lineWidth = 0.85;
       ctx.beginPath();
-      ctx.moveTo(side * s * 0.14, s * 0.22);
-      ctx.quadraticCurveTo(
-        side * (upperSpan + s * 0.2 * foldedFactor),
-        s * (0.52 - 0.35 * this.wingFold),
-        side * (upperSpan * 0.9 + s * 0.12 * foldedFactor),
-        -s * (0.05 + 0.3 * this.wingFold)
-      );
-      ctx.quadraticCurveTo(side * (lowerSpan * 0.72), -s * 0.28, side * s * 0.12, -s * 0.08);
+      ctx.moveTo(0, s * 0.04);
+      ctx.quadraticCurveTo(side * hSpan * 0.62, s * 0.02, side * hSpan, -s * 0.18);
+      ctx.bezierCurveTo(side * hSpan * 0.96, -s * 0.56, side * hSpan * 0.50, -s * 0.74, side * hSpan * 0.14, -s * 0.58);
+      ctx.lineTo(0, -s * 0.32);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(195, 180, 255, 0.35)';
-      ctx.lineWidth = 0.7;
-      ctx.beginPath();
-      ctx.moveTo(side * s * 0.16, s * 0.14);
-      ctx.lineTo(side * (upperSpan * 0.7 + s * 0.1 * foldedFactor), s * (0.3 - 0.22 * this.wingFold));
-      ctx.moveTo(side * s * 0.16, s * 0.04);
-      ctx.lineTo(side * (upperSpan * 0.62 + s * 0.08 * foldedFactor), s * (0.02 - 0.12 * this.wingFold));
-      ctx.stroke();
+      ctx.restore();
     }
 
-    ctx.fillStyle = 'rgba(26, 24, 38, 0.95)';
+    // 3. Передние (мощные вытянутые, с мягко закруглённой вершиной) крылья бражника
+    const foreSweep = -0.10 + fold * 1.18 + buzz * 0.20;
+    const foreSpanScale = 1 - fold * 0.18;
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(side * s * (0.15 * (1 - fold * 0.82)), s * 0.26);
+      ctx.rotate(-side * foreSweep);
+
+      const span = s * 1.88 * foreSpanScale;
+      ctx.fillStyle = foreColor;
+      ctx.strokeStyle = 'rgba(10, 10, 16, 0.92)';
+      ctx.lineWidth = 0.95;
+      ctx.beginPath();
+      ctx.moveTo(0, s * 0.10);
+      // Передний край с лёгким подъёмом и широкой закруглённой вершиной
+      ctx.bezierCurveTo(side * span * 0.42, s * 0.34, side * span * 0.88, s * 0.38, side * span, s * 0.14);
+      // Плавный выпуклый внешний край к заднему углу
+      ctx.bezierCurveTo(side * span * 1.02, -s * 0.14, side * span * 0.68, -s * 0.38, side * span * 0.24, -s * 0.38);
+      ctx.lineTo(0, -s * 0.22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Прожилки переднего крыла
+      ctx.strokeStyle = morph.vein;
+      ctx.lineWidth = 0.65;
+      ctx.beginPath();
+      ctx.moveTo(side * s * 0.08, s * 0.06);
+      ctx.quadraticCurveTo(side * span * 0.48, s * 0.18, side * span * 0.88, s * 0.12);
+      ctx.moveTo(side * s * 0.08, -s * 0.06);
+      ctx.quadraticCurveTo(side * span * 0.44, -s * 0.06, side * span * 0.72, -s * 0.18);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    // 4. Массивная овальная грудь (спинка)
+    ctx.fillStyle = morph.thorax;
+    ctx.strokeStyle = 'rgba(8, 8, 12, 0.92)';
+    ctx.lineWidth = 0.9;
     ctx.beginPath();
-    ctx.ellipse(0, 0, s * 0.19, s * 0.48, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, s * 0.22, s * 0.31, s * 0.33, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(145, 130, 195, 0.55)';
-    ctx.lineWidth = 0.75;
-    for (const py of [-s * 0.25, -s * 0.08, s * 0.1, s * 0.28]) {
+    // 5. Жёлтый глаз на спинке (без свечения; чётко виден в полёте, закрывается при посадке)
+    const eyeY = s * 0.22;
+    const eyeRx = s * 0.25;
+    const eyeRy = s * 0.17 * eyeOpen;
+
+    if (eyeOpen > 0.1) {
+      ctx.fillStyle = '#f2cc38';
+      ctx.strokeStyle = 'rgba(10, 9, 12, 0.92)';
+      ctx.lineWidth = 0.6;
       ctx.beginPath();
-      ctx.moveTo(-s * 0.17, py);
-      ctx.lineTo(-s * 0.3, py - 0.9);
-      ctx.moveTo(s * 0.17, py);
-      ctx.lineTo(s * 0.3, py - 0.9);
+      ctx.moveTo(-eyeRx, eyeY);
+      ctx.quadraticCurveTo(0, eyeY - eyeRy * 1.45, eyeRx, eyeY);
+      ctx.quadraticCurveTo(0, eyeY + eyeRy * 1.45, -eyeRx, eyeY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Вертикальный тёмный зрачок
+      ctx.fillStyle = 'rgba(10, 8, 12, 0.96)';
+      ctx.beginPath();
+      ctx.ellipse(0, eyeY, Math.max(0.85, eyeRx * 0.25), Math.max(0.7, eyeRy * 0.82), 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Закрытый глаз — тонкая тёмная щель на спинке
+      ctx.strokeStyle = 'rgba(12, 10, 14, 0.92)';
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(-eyeRx * 0.88, eyeY);
+      ctx.quadraticCurveTo(0, eyeY + s * 0.03, eyeRx * 0.88, eyeY);
       ctx.stroke();
     }
+
+    // 6. Компактная голова и V-образные усики бражника
+    ctx.fillStyle = morph.body;
+    ctx.strokeStyle = 'rgba(8, 8, 12, 0.92)';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.ellipse(0, s * 0.56, s * 0.16, s * 0.13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(182, 174, 194, 0.85)';
+    ctx.lineWidth = 1.05;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.08, s * 0.62);
+    ctx.quadraticCurveTo(-s * 0.34, s * 0.86, -s * 0.64, s * 1.04);
+    ctx.moveTo(s * 0.08, s * 0.62);
+    ctx.quadraticCurveTo(s * 0.34, s * 0.86, s * 0.64, s * 1.04);
+    ctx.stroke();
 
     ctx.restore();
   }

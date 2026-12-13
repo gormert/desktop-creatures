@@ -124,7 +124,9 @@ class StickInsect {
     this.crystalCluster = this.buildCrystalCluster();
     this.lightAbsorbCooldown = 0;
     this.mothTintCooldown = 0;
-    this.mossTimer = 3;   // «Внутренний мох» через 3 сек (как только встанет в idle)
+    this.lastConstellationClimaxId = 0;
+    this.constellationWaveQueue = [];
+    this.mossTimer = 3; // «Внутренний мох» через 3 сек (как только встанет в idle)
     this.prismTimer = 10; // «Призма дня» через 10 сек
     this.driftTimer = 18; // «Дрейф граней» через 18 сек
     this.ambientPulsePhase = randomBetween(0, Math.PI * 2);
@@ -499,6 +501,56 @@ class StickInsect {
     }
   }
 
+  updateConstellationReaction(dt, constellationEvent) {
+    if (
+      constellationEvent &&
+      constellationEvent.phase === 'climax' &&
+      constellationEvent.climaxPulseId &&
+      constellationEvent.climaxPulseId > this.lastConstellationClimaxId
+    ) {
+      this.lastConstellationClimaxId = constellationEvent.climaxPulseId;
+      const dist = Math.hypot((constellationEvent.x ?? this.x) - this.x, (constellationEvent.y ?? this.y) - this.y);
+      const baseDelay = clamp(dist / 700, 0.06, 0.85);
+      const baseHue = typeof constellationEvent.climaxHue === 'number'
+        ? constellationEvent.climaxHue
+        : Math.floor(randomBetween(0, 360));
+      const count = this.crystalCluster.length;
+      const mid = (count - 1) * 0.5;
+
+      for (let i = 0; i < count; i += 1) {
+        const c = this.crystalCluster[i];
+        if (!c) continue;
+        const hue = ((baseHue + (i - mid) * 14) % 360 + 360) % 360;
+        this.constellationWaveQueue.push({
+          crystal: c,
+          delay: baseDelay + i * 0.14,
+          hue,
+          glow: clamp(0.68 + (1 - Math.abs(i - mid) * 0.25) * 0.14, 0.64, 0.84),
+          hold: randomBetween(14.0, 19.0)
+        });
+      }
+    }
+
+    for (let i = this.constellationWaveQueue.length - 1; i >= 0; i -= 1) {
+      const item = this.constellationWaveQueue[i];
+      item.delay -= dt;
+      if (item.delay <= 0) {
+        const c = item.crystal;
+        if (c) {
+          c.absorbedHue = item.hue;
+          c.absorbedSat = 74;
+          c.absorbedLit = 58;
+          c.absorbHoldTimer = Math.max(c.absorbHoldTimer || 0, item.hold);
+          c.targetGlow = Math.max(c.targetGlow || 0.22, item.glow);
+          c.colorSource = 'encounter';
+          c.ambientMode = 'constellation';
+          c.hueDriftSpeed = 0;
+        }
+        this.constellationWaveQueue.splice(i, 1);
+      }
+    }
+  }
+
   updateFireflyCrystalReaction(dt, fireflies, moths = null) {
     if (this.lightAbsorbCooldown > 0) {
       this.lightAbsorbCooldown = Math.max(0, this.lightAbsorbCooldown - dt);
@@ -572,7 +624,7 @@ class StickInsect {
 
       if (c.absorbHoldTimer > 0) {
         c.absorbHoldTimer = Math.max(0, c.absorbHoldTimer - dt);
-        const blendRate = c.colorSource === 'ambient' ? 1.4 : 3.8;
+        const blendRate = c.colorSource === 'ambient' ? 1.4 : (c.ambientMode === 'constellation' ? 1.7 : 3.8);
         c.absorbBlend = lerp(c.absorbBlend, 1.0, Math.min(1, dt * blendRate));
 
         if (c.colorSource === 'ambient') {
@@ -585,7 +637,7 @@ class StickInsect {
           }
         }
       } else {
-        const fadeRate = c.ambientMode === 'prism' ? 0.55 : 1.15;
+        const fadeRate = c.ambientMode === 'constellation' ? 0.35 : (c.ambientMode === 'prism' ? 0.55 : 1.15);
         c.absorbBlend = lerp(c.absorbBlend, 0.0, Math.min(1, dt * fadeRate));
         c.targetGlow = lerp(c.targetGlow, 0.22, Math.min(1, dt * 1.1));
         if (c.absorbBlend < 0.02) {
@@ -916,6 +968,7 @@ class StickInsect {
       }
       const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
       this.updateLegPhysics(dt, speedMag);
+      this.updateConstellationReaction(dt, context.constellationEvent || null);
       this.updateFireflyCrystalReaction(dt, context.fireflies || null, context.moths || null);
       this.updateAmbientCrystalEvents(dt);
       return;
@@ -1054,6 +1107,7 @@ class StickInsect {
 
     const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
     this.updateLegPhysics(dt, speedMag);
+    this.updateConstellationReaction(dt, context.constellationEvent || null);
     this.updateFireflyCrystalReaction(dt, context.fireflies || null, context.moths || null);
     this.updateAmbientCrystalEvents(dt);
   }

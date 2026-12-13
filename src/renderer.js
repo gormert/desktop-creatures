@@ -13,7 +13,7 @@ const {
   drawWebDebris
 } = require(path.join(__dirname, '..', 'creatures', 'utils.js'));
 
-const MAX_MOTHS = 3;
+const MAX_MOTHS = 5;
 const MAX_STICK_INSECTS = 3;
 const MAX_CENTIPEDES = 5;
 const MAX_STAG_BEETLES = 3;
@@ -99,7 +99,7 @@ const I18N = {
     fireflies: 'Вогники',
     firefliesCountTitle: 'Кількість вогників (1–10)',
     moth: 'Міль',
-    mothCountTitle: 'Кількість молі (1–3)',
+    mothCountTitle: 'Кількість молі (1–5)',
     crystal: 'Кристал',
     crystalCountTitle: 'Кількість кристалів (1–3)',
     guide: 'Провідник',
@@ -123,7 +123,7 @@ const I18N = {
     fireflies: 'Fireflies',
     firefliesCountTitle: 'Fireflies count (1–10)',
     moth: 'Moth',
-    mothCountTitle: 'Moth count (1–3)',
+    mothCountTitle: 'Moth count (1–5)',
     crystal: 'Crystal',
     crystalCountTitle: 'Crystal count (1–3)',
     guide: 'Guide',
@@ -228,7 +228,7 @@ const firefliesPool = Array.from({ length: MAX_FIREFLIES }, (_, idx) => {
   const startHue = Math.round((360 / MAX_FIREFLIES) * idx);
   return new Firefly(initialViewport.width, initialViewport.height, { hue: startHue });
 });
-const mothsPool = Array.from({ length: MAX_MOTHS }, () => new Moth(initialViewport.width, initialViewport.height));
+const mothsPool = Array.from({ length: MAX_MOTHS }, (_, idx) => new Moth(initialViewport.width, initialViewport.height, { morphIndex: idx }));
 const stickInsectsPool = Array.from({ length: MAX_STICK_INSECTS }, () => new StickInsect(initialViewport.width, initialViewport.height));
 const CENTIPEDE_ARCHETYPES = ['guardian', 'courser', 'drifter'];
 const CENTIPEDE_INITIAL_HUES = [165, 210, 38, 282, 142];
@@ -457,7 +457,8 @@ const watcherEvent = {
   scareReturnTimer: 0,
   scarePulseId: 0,
   holeMark: null,
-  eyes: []
+  eyes: [],
+  orbitMoths: []
 };
 const mothLightEvent = {
   phase: 'idle',
@@ -468,9 +469,7 @@ const mothLightEvent = {
 };
 
 function updateMothLightEvent(dt, activeMothsList, activeFirefliesList) {
-  const noSpiders =
-    (!chkGentleSpider.checked && gentleSpider.exitComplete) &&
-    (!chkAcidSpider.checked && acidSpider.exitComplete);
+  const noHunter = !chkAcidSpider.checked && acidSpider.exitComplete;
 
   const activeMoths = Array.isArray(activeMothsList)
     ? activeMothsList.filter((m) => m && !m.exitComplete && !m.tangledInWeb)
@@ -479,7 +478,7 @@ function updateMothLightEvent(dt, activeMothsList, activeFirefliesList) {
     ? activeFirefliesList.filter((f) => f && !f.exitComplete && !f.isHidden && !f.isConsumed && !f.isTangled && (f.gratitudeTimer || 0) <= 0)
     : [];
 
-  if (!noSpiders || activeMoths.length === 0 || freeFireflies.length < 2) {
+  if (!noHunter || activeMoths.length === 0 || freeFireflies.length < 2) {
     mothLightEvent.phase = 'idle';
     mothLightEvent.targetMoth = null;
     mothLightEvent.participants = [];
@@ -618,8 +617,9 @@ function areOnlyMothsActive() {
     !chkGentleSpider.checked &&
     !chkAcidSpider.checked &&
     !chkFirefly.checked &&
-    !isGentleSpiderLeaving() &&
     !chkStickInsect.checked &&
+    !chkStagBeetle.checked &&
+    !isGentleSpiderLeaving() &&
     !isAcidSpiderLeaving()
   );
 }
@@ -630,9 +630,7 @@ function areOnlyFirefliesActive() {
     desiredFireflyCount >= 3 &&
     !chkGentleSpider.checked &&
     !chkAcidSpider.checked &&
-    !chkMoth.checked &&
     !isGentleSpiderLeaving() &&
-    !chkStickInsect.checked &&
     !isAcidSpiderLeaving()
   );
 }
@@ -1257,6 +1255,7 @@ function resetWatcherToIdle(withCooldown = false) {
   watcherEvent.healElapsed = 0;
   watcherEvent.scareReturnTimer = 0;
   watcherEvent.eyes = [];
+  watcherEvent.orbitMoths = [];
   watcherEvent.checkTimer = WATCHER_CONFIG.checkIntervalSec;
   if (withCooldown) {
     watcherEvent.cooldownTimer = randBetween(WATCHER_CONFIG.cooldownMin, WATCHER_CONFIG.cooldownMax);
@@ -1412,6 +1411,11 @@ function updateWatcherEvent(dt, activeMoths) {
     if (watcherEvent.timer <= 0) {
       watcherEvent.openProgress = 1;
       if (watcherEvent.holeMark) watcherEvent.holeMark.openProgress = 1;
+      watcherEvent.orbitMoths = activeMoths
+        .filter((m) => m && !m.exitComplete && !m.isExiting)
+        .slice()
+        .sort((a, b) => Math.hypot(a.x - watcherEvent.x, a.y - watcherEvent.y) - Math.hypot(b.x - watcherEvent.x, b.y - watcherEvent.y))
+        .slice(0, 3);
       watcherEvent.timer = randBetween(WATCHER_CONFIG.pauseBeforeEyesMin, WATCHER_CONFIG.pauseBeforeEyesMax);
       watcherEvent.phase = 'pause_before_eyes';
     }
@@ -1799,6 +1803,18 @@ function updateConstellationEvent(dt, activeFireflies) {
     updateConstellationTargets(dt, 1.0);
 
     if (ev.timer <= 0) {
+      let climaxHue = ev.overrideHue;
+      if (climaxHue === null && ev.participants.length > 0) {
+        let sinSum = 0;
+        let cosSum = 0;
+        for (const p of ev.participants) {
+          const rad = ((p.firefly.hue ?? 0) * Math.PI) / 180;
+          sinSum += Math.sin(rad);
+          cosSum += Math.cos(rad);
+        }
+        climaxHue = ((Math.atan2(sinSum, cosSum) * 180) / Math.PI + 360) % 360;
+      }
+      ev.climaxHue = climaxHue ?? 180;
       ev.phase = 'climax';
       ev.timer = CONSTELLATION_CONFIG.climaxDuration;
       ev.flashProgress = 0;
@@ -2824,6 +2840,24 @@ function drawCreatureBodyOnly(creature) {
   creature.draw(ctx, { skipWebs: true, skipCocoons: true });
 }
 
+function getCreatureRenderLayer(c) {
+  if (!c) return -1;
+  if (c.id === 'stag_beetle') {
+    const isFlying =
+      (c.flightHeight || 0) > 0.12 ||
+      c.state === 'wing_rush' ||
+      c.state === 'return_bottom' ||
+      c.state === 'cleanup_exit_fly';
+    return isFlying ? 6 : 0;
+  }
+  if (c.id === 'spider' || c.id === 'realistic_spider') return 1;
+  if (c.id === 'stick_insect') return 2;
+  if (c.id === 'light_centipede') return 3;
+  if (c.id === 'moth') return 4;
+  if (c.id === 'firefly') return 5;
+  return 1;
+}
+
 function render() {
   applyCanvasDprTransform();
   ctx.clearRect(0, 0, viewportWidth, viewportHeight);
@@ -2869,24 +2903,18 @@ function render() {
   drawSpiderSharedThread();
   drawWebDebris(ctx);
 
-  for (const c of activeCreatures) {
-    if (c && c.id === 'moth') {
-      drawCreatureBodyOnly(c);
+  for (let layer = 0; layer <= 6; layer += 1) {
+    if (layer === 5) {
+      drawConstellationGlow();
     }
-  }
-
-  for (const c of activeCreatures) {
-    if (c && (c.id === 'spider' || c.id === 'realistic_spider' || c.id === 'stick_insect' || c.id === 'light_centipede' || c.id === 'stag_beetle')) {
-      drawCreatureBodyOnly(c);
+    for (let i = 0; i < activeCreatures.length; i += 1) {
+      const c = activeCreatures[i];
+      if (getCreatureRenderLayer(c) === layer) {
+        drawCreatureBodyOnly(c);
+      }
     }
-  }
-
-  drawSpiderDanceHearts();
-  drawConstellationGlow();
-
-  for (const c of activeCreatures) {
-    if (c && c.id === 'firefly') {
-      drawCreatureBodyOnly(c);
+    if (layer === 1) {
+      drawSpiderDanceHearts();
     }
   }
 }
@@ -3115,8 +3143,13 @@ canvas.addEventListener('click', (e) => {
 
   if (!nearestCreature) return;
 
-  if (nearestCreature.id === 'moth' && chkAcidSpider.checked && typeof acidSpider.attackMoth === 'function') {
-    acidSpider.attackMoth(nearestCreature, true, activeMoths);
+  if (nearestCreature.id === 'moth') {
+    if (typeof nearestCreature.toggleClicked === 'function') {
+      nearestCreature.toggleClicked();
+    }
+    if (chkAcidSpider.checked && typeof acidSpider.attackMoth === 'function') {
+      acidSpider.attackMoth(nearestCreature, true, activeMoths);
+    }
     return;
   }
 
