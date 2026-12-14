@@ -2,6 +2,7 @@ const {
   GENTLE_CUSTOM_WEB_BASE_RADIUS,
   clamp,
   randomBetween,
+  lerp,
   normalizeAngle,
   closestPointOnSegment,
   closestPointOnQuadCurve
@@ -572,11 +573,13 @@ fleeFromPoint(px, py) {
     if (!Array.isArray(damageMarks)) return;
     for (let i = damageMarks.length - 1; i >= 0; i -= 1) {
       const m = damageMarks[i];
-      if (m && (m.mothUid === this.uid || m.ownerId === this.uid) && !m.healing) {
-        m.healing = true;
-        m.healProgress = 0;
-        m.healDelay = randomBetween(0, 0.35);
-        m.healSpeed = randomBetween(0.65, 1.1);
+      if (m && (m.mothUid === this.uid || m.ownerId === this.uid)) {
+        if (!m.healing || (m.healDelay || 0) > 0.45) {
+          m.healing = true;
+          m.healProgress = m.healProgress || 0;
+          m.healDelay = randomBetween(0, 0.35);
+          m.healSpeed = randomBetween(0.65, 1.1);
+        }
       }
     }
   }
@@ -910,6 +913,18 @@ this.updatePollen(dt);
       return;
     }
 
+    // Поймана Регентом: слабое трепетание, плавное уменьшение и исчезновение в лапах
+    if (this.isCaught) {
+      const prog = clamp(this.eatProgress || 0, 0, 1);
+      this.wingPhase += dt * lerp(26, 8, prog);
+      this.wingFold = lerp(0.25, 0.85, prog);
+      this.opacity = clamp(1 - Math.pow(prog, 1.5), 0, 1);
+      if (Math.random() < dt * 3.5) {
+        this.spawnPollenCloud(1, 0.55);
+      }
+      return;
+    }
+
     this.syncTargetedStateWithHunter(context.acidSpider);
 
     if (this.chewCooldown > 0) {
@@ -1113,6 +1128,11 @@ this.updatePollen(dt);
       ? this.tumbleDir * (1 - this.tumbleTimer / 0.46) * Math.PI * 2
       : 0;
     ctx.rotate(this.angle - Math.PI * 0.5 + tumbleSpin);
+
+    if (this.isCaught) {
+      const shrink = clamp(1 - (this.eatProgress || 0) * 0.82, 0.16, 1);
+      ctx.scale(shrink, shrink);
+    }
 
     const morph = this.morph || MOTH_MORPHS[0];
     const fold = clamp(this.wingFold || 0, 0, 1);

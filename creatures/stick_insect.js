@@ -989,6 +989,53 @@ class StickInsect {
       return;
     }
 
+    // Ответная реакция на танец-покачивание Регента (social_crystal)
+    const mantis = context.mantis;
+    if (
+      mantis &&
+      !mantis.exitComplete &&
+      mantis.state === 'social_crystal' &&
+      mantis.socialPartner === this &&
+      this.state !== 'walk_fast' &&
+      this.state !== 'deep_hide'
+    ) {
+      this.bodyOpacity = lerp(this.bodyOpacity, 1.0, Math.min(1, dt * 3.0));
+      this.deepHideBlend = lerp(this.deepHideBlend, 0, Math.min(1, dt * 3.5));
+      this.activityBlend = lerp(this.activityBlend, 0.42, Math.min(1, dt * 2.5));
+      this.time += dt * 0.85;
+
+      const angToMantis = Math.atan2(mantis.y - this.y, mantis.x - this.x);
+      const diffM = normalizeAngle(angToMantis - this.heading);
+      this.heading = normalizeAngle(this.heading + diffM * Math.min(1, dt * 2.6));
+      this.turnRateActual = dt > 0 ? Math.abs(diffM * Math.min(1, dt * 2.6)) / dt : 0;
+
+      // Синхронное покачивание корпусом в такт Регенту
+      const mantisSway = Math.sin(mantis.swayPhase || this.time * 3.2);
+      this.bodySwayOffset = lerp(this.bodySwayOffset, mantisSway * 4.8, Math.min(1, dt * 5.0));
+      this.bodySurgeOffset = lerp(this.bodySurgeOffset, Math.cos((mantis.swayPhase || 0) * 2) * 1.4, Math.min(1, dt * 4.0));
+
+      // Мягкий отклик кристаллов в тон морфы Регента
+      if (this.lightAbsorbCooldown <= 0 && mantis.morph && typeof mantis.morph.spotHue === 'number') {
+        this.lightAbsorbCooldown = 1.6;
+        const c = this.crystalCluster[Math.floor(Math.random() * this.crystalCluster.length)];
+        if (c) {
+          c.absorbedHue = mantis.morph.spotHue;
+          c.absorbedSat = 72;
+          c.absorbedLit = 56;
+          c.absorbHoldTimer = Math.max(c.absorbHoldTimer || 0, 2.8);
+          c.targetGlow = Math.max(c.targetGlow || 0.22, 0.62);
+          c.colorSource = 'encounter';
+          c.ambientMode = 'none';
+        }
+      }
+
+      this.updateLegPhysics(dt, 0);
+      this.updateConstellationReaction(dt, context.constellationEvent || null);
+      this.updateFireflyCrystalReaction(dt, context.fireflies || null, context.moths || null);
+      this.updateAmbientCrystalEvents(dt);
+      return;
+    }
+
     this.stateTimer -= dt;
 
     // Плавная полупрозрачность: пока разворачивается — ещё виден, затем растворяется

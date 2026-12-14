@@ -308,10 +308,13 @@ class RealisticSpider {
     this.enterState('prowl', w, h, null, null, context);
   }
 
-  isMothValidTarget(moth, activeMoths = null) {
+  isMothValidTarget(moth, activeMoths = null, mantis = null) {
     if (!moth || typeof moth !== 'object') return false;
-    if (moth.isHidden || moth.isEntering || moth.isExiting || moth.exitComplete) return false;
+    if (moth.isHidden || moth.isCaught || moth.isEntering || moth.isExiting || moth.exitComplete) return false;
     if (moth.state === 'cocooned' || moth.state === 'eliminated') return false;
+    if (mantis && !mantis.exitComplete && (mantis.targetMoth === moth || mantis.caughtMoth === moth)) {
+      return false;
+    }
     if (typeof moth.x !== 'number' || typeof moth.y !== 'number') return false;
     if (Number.isNaN(moth.x) || Number.isNaN(moth.y)) return false;
     if (Array.isArray(activeMoths)) {
@@ -1122,7 +1125,7 @@ class RealisticSpider {
   }
 
   evaluateMoths(moths, damageMarks, dt, context = {}) {
-    if (this.preyMoth && !this.isMothValidTarget(this.preyMoth, moths)) {
+    if (this.preyMoth && !this.isMothValidTarget(this.preyMoth, moths, context.mantis)) {
       this.clearPreyTarget();
       if (this.state === 'hunt_moth') {
         this.state = 'prowl';
@@ -1149,7 +1152,7 @@ class RealisticSpider {
     const isBusyHunting = this.state === 'hunt_moth' || this.state === 'wrap_cocoon';
 
     for (const moth of moths) {
-      if (!this.isMothValidTarget(moth, moths)) continue;
+      if (!this.isMothValidTarget(moth, moths, context.mantis)) continue;
 
       if (moth.tangledInWeb && !isBusyHunting) {
         this.autoHuntCooldown = 1.6;
@@ -1824,6 +1827,61 @@ class RealisticSpider {
       return;
     }
 
+    // Ответная реакция на общение или стойку угрозы Регента (social_spider / threat_display)
+    const mantis = context.mantis;
+    const mantisSocial = Boolean(
+      mantis &&
+      !mantis.exitComplete &&
+      mantis.state === 'social_spider' &&
+      mantis.socialPartner === this
+    );
+    const mantisThreat = Boolean(
+      mantis &&
+      !mantis.exitComplete &&
+      mantis.state === 'threat_display' &&
+      (mantis.threatTarget === this || Math.hypot(mantis.x - this.x, mantis.y - this.y) <= 170)
+    );
+    if (
+      !isMirrorDance &&
+      !this.isEnteringFromEdge &&
+      !inCursorZone &&
+      this.state !== 'hunt_moth' &&
+      this.state !== 'wrap_cocoon' &&
+      (mantisSocial || mantisThreat)
+    ) {
+      if (this.state === 'weave') {
+        this.rememberInterruptedWeb();
+        this.state = 'prowl';
+      }
+      const angToMantis = Math.atan2(mantis.y - this.y, mantis.x - this.x);
+      if (mantisThreat) {
+        this.threatDisplayTimer = Math.max(this.threatDisplayTimer, 0.35);
+        this.huntColorBlend = lerp(this.huntColorBlend, 0.9, Math.min(1, dt * 6.5));
+        this.curiosityGreenBlend = lerp(this.curiosityGreenBlend, 0, Math.min(1, dt * 6));
+        this.time += dt * 1.4;
+        this.weightShift = Math.sin(this.time * 4.4) * 0.58;
+        this.turnTowardAngle(angToMantis + this.weightShift * 0.12, 9.0, dt);
+        this.clearSpiderEventAnim(dt);
+        this.updateCocoons(dt, w, h);
+        this.updateLegPhysics(dt, 0, true, false, false, false, false);
+      } else {
+        this.threatDisplayTimer = 0;
+        this.turnTowardAngle(angToMantis, 7.2, dt);
+        this.time += dt * 1.15;
+        this.curiosityGreenBlend = lerp(this.curiosityGreenBlend, 0.78, Math.min(1, dt * 4.5));
+        this.huntColorBlend = lerp(this.huntColorBlend, 0, Math.min(1, dt * 5));
+        this.weightShift = Math.sin(this.time * 3.4) * 0.25;
+        this.eventGestureType = 'wave_both';
+        this.eventFrontWavePhase += dt * 5.6;
+        this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.78, Math.min(1, dt * 8));
+        this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, 0, Math.min(1, dt * 8));
+        this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, 0, Math.min(1, dt * 8));
+        this.updateCocoons(dt, w, h);
+        this.updateLegPhysics(dt, 0, false, false, false, false, false);
+      }
+      return;
+    }
+
     this.clearSpiderEventAnim(dt);
 
     // Ответная реакция на запугивание жука-оленя: повернуться и ненадолго встать в угрожающую стойку
@@ -1961,7 +2019,7 @@ class RealisticSpider {
     this.abdomenSway *= Math.pow(0.15, dt);
 
     if (this.state === 'hunt_moth') {
-      if (!this.isMothValidTarget(this.preyMoth, context.moths)) {
+      if (!this.isMothValidTarget(this.preyMoth, context.moths, context.mantis)) {
         this.clearPreyTarget();
         this.enterState('prowl', w, h, null, null, context);
       } else if (this.huntWindupTimer > 0) {

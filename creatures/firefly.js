@@ -83,6 +83,9 @@ class Firefly {
     this.lastConstellationClimaxId = 0;
     this.lastConstellationDisperseId = 0;
 
+    // Дирижирование Регента (плавный сбор вокруг него и разлёт к Кристаллам)
+    this.mantisConduct = null;
+
     // Притяжение к пульсирующим рогам жука-оленя в маскировке
     this.hornBeaconTarget = null;
     this.hornBeaconAngle = randomBetween(0, Math.PI * 2);
@@ -1020,6 +1023,92 @@ startGratitudeOrbit(spider) {
     return false;
   }
 
+  updateMantisConduct(dt, w, h) {
+    const mc = this.mantisConduct;
+    if (!mc) return false;
+
+    const safeW = Math.max(this.margin + 10, w - this.margin);
+    const safeH = Math.max(this.margin + 10, h - this.margin);
+
+    if (mc.phase === 'gather') {
+      const mantis = mc.mantis;
+      const stillConducting = Boolean(
+        mantis &&
+        !mantis.exitComplete &&
+        !mantis.isExiting &&
+        (mantis.state === 'conduct_gather' || mantis.state === 'conduct_dispatch')
+      );
+      if (!stillConducting) {
+        this.mantisConduct = null;
+        return false;
+      }
+
+      // Плавное кружение вокруг Регента по заданному радиусу
+      mc.orbitAngle = normalizeAngle((mc.orbitAngle ?? 0) + dt * (mc.orbitSpeed ?? 1.45));
+      const waveR = (mc.orbitRadius ?? 74) + Math.sin((mantis.conductWavePhase || 0) * 1.3 + (mc.slotIndex || 0) * 0.9) * 14;
+      const gx = clamp(mantis.x + Math.cos(mc.orbitAngle) * waveR, this.margin, safeW);
+      const gy = clamp(mantis.y + Math.sin(mc.orbitAngle) * waveR, this.margin, safeH);
+
+      const dx = gx - this.x;
+      const dy = gy - this.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 1.5) {
+        const desired = Math.atan2(dy, dx);
+        const turnRate = dist > 70 ? 4.2 : 6.0;
+        this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * turnRate));
+        const moveSpd = dist > 80 ? Math.max(76, this.speed * 2.0) : Math.max(38, this.speed * 1.2);
+        const step = Math.min(dist, moveSpd * dt);
+        this.x = clamp(this.x + Math.cos(this.angle) * step, this.margin, safeW);
+        this.y = clamp(this.y + Math.sin(this.angle) * step, this.margin, safeH);
+      }
+
+      this.pulsePhase += dt * this.pulseSpeed * 1.75;
+      this.wingPhase += dt * 62;
+      this.sparkTimer -= dt * 1.25;
+      if (this.sparkTimer <= 0) {
+        this.spawnFlightSpark();
+        this.sparkTimer = randomBetween(0.45, 0.9);
+      }
+      this.updateSparks(dt);
+      return true;
+    }
+
+    if (mc.phase === 'dispatch') {
+      mc.dispatchTimer = (mc.dispatchTimer ?? 3.5) - dt;
+      const gx = clamp(mc.goalX ?? this.x, this.margin, safeW);
+      const gy = clamp(mc.goalY ?? this.y, this.margin, safeH);
+      const dx = gx - this.x;
+      const dy = gy - this.y;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > 28 && mc.dispatchTimer > 0) {
+        const desired = Math.atan2(dy, dx);
+        this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 4.8));
+        const moveSpd = dist > 90 ? 102 : 64;
+        const step = Math.min(dist, moveSpd * dt);
+        this.x = clamp(this.x + Math.cos(this.angle) * step, this.margin, safeW);
+        this.y = clamp(this.y + Math.sin(this.angle) * step, this.margin, safeH);
+
+        this.pulsePhase += dt * this.pulseSpeed * 1.9;
+        this.wingPhase += dt * 68;
+        this.sparkTimer -= dt * 1.4;
+        if (this.sparkTimer <= 0) {
+          this.spawnFlightSpark();
+          this.sparkTimer = randomBetween(0.4, 0.8);
+        }
+        this.updateSparks(dt);
+        return true;
+      }
+
+      // Долетел до Кристалла / цели — отпускаем в свободный полёт рядом с ней
+      this.mantisConduct = null;
+      return false;
+    }
+
+    this.mantisConduct = null;
+    return false;
+  }
+
   update(dt, _cursorX, _cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
     this.idleBlend = context.idleBlend || 0;
@@ -1221,6 +1310,10 @@ startGratitudeOrbit(spider) {
       }
     }
     if (this.updateConstellationBehavior(dt, w, h, context.constellationEvent)) {
+      return;
+    }
+
+    if (this.updateMantisConduct(dt, w, h)) {
       return;
     }
 

@@ -2874,6 +2874,32 @@ if (this.refusedFireflies.size > 0) {
       return;
     }
 
+    // Ответная реакция на общение с Регентом (social_spider)
+    const mantis = context.mantis;
+    if (
+      !isMirrorDance &&
+      !this.isEnteringFromEdge &&
+      !this.predatorMode &&
+      this.state !== 'scared' &&
+      mantis &&
+      !mantis.exitComplete &&
+      mantis.state === 'social_spider' &&
+      mantis.socialPartner === this
+    ) {
+      const angToMantis = Math.atan2(mantis.y - this.y, mantis.x - this.x);
+      this.heading = normalizeAngle(this.heading + normalizeAngle(angToMantis - this.heading) * Math.min(1, dt * 6.0));
+      this.time += dt * 1.15;
+      this.eventGestureType = 'wave_both';
+      this.eventFrontWavePhase += dt * 5.8;
+      this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.72, Math.min(1, dt * 8));
+      this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, 0, Math.min(1, dt * 8));
+      this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, 0, Math.min(1, dt * 8));
+
+      this.updateLegPhysics(dt, 0, false);
+      this.updateColorTransition(dt, w, h);
+      return;
+    }
+
     this.clearSpiderEventAnim(dt);
 
     // Реакция на запугивание жука-оленя: повернуться посмотреть -> убежать

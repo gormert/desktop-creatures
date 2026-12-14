@@ -1,0 +1,2864 @@
+const {
+  clamp,
+  randomBetween,
+  lerp,
+  heightSafe,
+  normalizeAngle,
+  lerpHue,
+  hslToString,
+  solveJoint
+} = require('./utils.js');
+
+const MANTIS_MORPHS = [
+  {
+    id: 'emerald_leaf',
+    bodyHue: 132,
+    bodySat: 28,
+    bodyLit: 18,
+    accentHue: 118,
+    accentSat: 32,
+    accentLit: 28,
+    petalHue: 126,
+    petalSat: 26,
+    petalLit: 36,
+    wingHue: 138,
+    wingSat: 20,
+    wingLit: 42,
+    spotHue: 42,
+    spotSat: 78,
+    spotLit: 54,
+    // Хранитель рощи: спокойный дирижёр, любит Кристаллов и походку «лист на ветру»
+    temperament: {
+      conductChance: 0.85,
+      conductDurationMul: 1.25,
+      huntChance: 0.45,
+      huntRadius: 270,
+      socialChance: 0.78,
+      groomChance: 0.34,
+      ambushChance: 0.22,
+      ambushDurationMul: 1.0,
+      hopChance: 0.28,
+      walkWeights: [0.3, 0.55, 0.15] // business, leaf_sway, creep
+    }
+  },
+  {
+    id: 'orchid_petal',
+    bodyHue: 324,
+    bodySat: 22,
+    bodyLit: 22,
+    accentHue: 316,
+    accentSat: 28,
+    accentLit: 32,
+    petalHue: 332,
+    petalSat: 30,
+    petalLit: 46,
+    wingHue: 322,
+    wingSat: 22,
+    wingLit: 50,
+    spotHue: 292,
+    spotSat: 72,
+    spotLit: 56,
+    // Аристократ-хищник: стремительный, любит перелёты, охоту и умывание
+    temperament: {
+      conductChance: 0.62,
+      conductDurationMul: 0.95,
+      huntChance: 0.88,
+      huntRadius: 380,
+      socialChance: 0.48,
+      groomChance: 0.52,
+      ambushChance: 0.14,
+      ambushDurationMul: 0.8,
+      hopChance: 0.62,
+      walkWeights: [0.65, 0.2, 0.15] // business, leaf_sway, creep
+    }
+  },
+  {
+    id: 'dusk_bark',
+    bodyHue: 26,
+    bodySat: 22,
+    bodyLit: 15,
+    accentHue: 30,
+    accentSat: 30,
+    accentLit: 25,
+    petalHue: 24,
+    petalSat: 18,
+    petalLit: 32,
+    wingHue: 28,
+    wingSat: 16,
+    wingLit: 40,
+    spotHue: 184,
+    spotSat: 70,
+    spotLit: 52,
+    // Тень коры: скрытный засадник, предпочитает крадущийся шаг и засаду в углу
+    temperament: {
+      conductChance: 0.52,
+      conductDurationMul: 1.0,
+      huntChance: 0.72,
+      huntRadius: 320,
+      socialChance: 0.36,
+      groomChance: 0.28,
+      ambushChance: 0.48,
+      ambushDurationMul: 1.45,
+      hopChance: 0.18,
+      walkWeights: [0.22, 0.28, 0.5] // business, leaf_sway, creep
+    }
+  }
+];
+
+class RegentMantis {
+  constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
+    this.id = 'mantis';
+    this.scale = options.scale ?? 1.52;
+    this.margin = options.margin ?? 58;
+    this.hitRadius = options.hitRadius ?? 54;
+
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+
+    // Домашняя зона — правый верхний угол
+    this.homeCornerX = options.homeCornerX ?? Math.max(this.margin + 40, w - 115);
+    this.homeCornerY = options.homeCornerY ?? 108;
+
+    this.x = options.x ?? clamp(this.homeCornerX - randomBetween(-15, 55), this.margin, w - this.margin);
+    this.y = options.y ?? clamp(this.homeCornerY + randomBetween(-15, 55), this.margin, h - this.margin);
+    this.heading = options.heading ?? Math.PI * 0.72;
+    this.turnRateActual = 0;
+    this.turnSignedRate = 0;
+    this.bodyBend = 0; // изгиб брюшка на стыке со спинкой
+    this.bodyRoll = 0; // лёгкий боковой наклон корпуса
+    this.stepSurge = 0; // микро-толчок корпуса при шаге
+    this.walkPhase = randomBetween(0, Math.PI * 2);
+    this.armPullTimer = randomBetween(1.6, 3.4); // пауза до подтягивания передней лапой
+    this.armPullPhase = 0; // 0 = нет, 0..1 = цикл замаха и подтягивания
+    this.armPullSide = 1; // -1 левая, 1 правая, 0 обе
+    this.armPullSurge = 0;
+
+    // 3 морфы: смена окраса при каждом новом входе
+    this.morphIndex = Math.floor(Math.random() * MANTIS_MORPHS.length);
+    this.morph = MANTIS_MORPHS[this.morphIndex];
+
+    // Жизненный цикл окна
+    this.isEntering = false;
+    this.isExiting = false;
+    this.exitComplete = false;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
+
+    // Состояния:
+    // 'corner_watch' | 'patrol' | 'conduct_gather' | 'conduct_dispatch' |
+    // 'stalk_moth' | 'strike_moth' | 'eating_moth' | 'groom' |
+    // 'social_spider' | 'social_crystal'
+    this.state = 'corner_watch';
+    this.stateTimer = randomBetween(3.0, 6.0);
+    this.time = randomBetween(0, 30);
+
+    // Микромимика головы, усиков, тела и крыльев
+    this.headRelAngle = 0;
+    this.headTargetRel = 0;
+    this.headScanTimer = randomBetween(0.8, 2.2);
+    this.swayPhase = randomBetween(0, Math.PI * 2);
+    this.swayAmount = 0;
+    this.wingSpreadBlend = 0;
+    this.wingSpreadTarget = 0;
+    this.tegminaOpenBlend = 0;   // 0..1 — разведение плотных хитиновых надкрылий
+    this.hindWingOpenBlend = 0;  // 0..1 — выход длинных перепончатых крыльев
+    this.antennaPhase = randomBetween(0, Math.PI * 2);
+    this.crystalGlow = 0;        // 0..1 — мягкий кристаллический отклик лезвий
+    this.gesturePhase = 0;
+
+    // Положение передних хватательных лап (-1..1 по раскрытию, вылету и ритму)
+    this.leftArmSpread = 0;
+    this.rightArmSpread = 0;
+    this.leftArmReach = 0;
+    this.rightArmReach = 0;
+    this.armRhythmSeed = randomBetween(0, 10);
+
+    // Дирижирование светлячками
+    this.conductCooldown = randomBetween(6, 12);
+    this.conductedFireflies = [];
+    this.pendingConductFireflies = [];
+    this.conductWavePhase = 0;
+    this.dispatchPointX = w * 0.5;
+    this.dispatchPointY = h * 0.5;
+
+    // Охота и поедание моли
+    this.huntCooldown = randomBetween(14, 24);
+    this.targetMoth = null;
+    this.caughtMoth = null;
+    this.eatProgress = 0; // 0..1
+    this.chewPhase = 0;
+    this.dustParticles = [];
+
+    // Общение с пауками и кристаллами + осмотр дыр на экране
+    this.socialCooldown = randomBetween(6, 12);
+    this.socialPartner = null;
+    this.inspectHoleTarget = null;
+
+    // Умывание (чистка передних лап-кос и подтягивание опорных средних лап к мордочке)
+    this.groomCooldown = randomBetween(8, 16);
+    this.groomMode = 'arm'; // 'arm' | 'walking_leg'
+    this.groomSide = -1; // -1 левая, 1 правая
+    this.groomLegIndex = -1; // 0 (средняя левая) | 1 (средняя правая)
+    this.groomLegBlend = 0; // 0..1 плавность подтягивания/возврата опорной лапки
+    this.watchShiftTimer = randomBetween(1.4, 2.8);
+    this.watchTargetHeading = this.heading;
+
+    // Разнообразие походок и короткий перелёт-прыжок
+    this.walkStyle = 'business'; // 'business' | 'leaf_sway' | 'creep'
+    this.leafBurstTimer = randomBetween(0.8, 1.5);
+    this.leafPauseTimer = 0;
+    this.hopCooldown = randomBetween(28, 52);
+    this.hopProgress = 0;
+    this.hopStartX = this.x;
+    this.hopStartY = this.y;
+    this.hopGoalX = this.x;
+    this.hopGoalY = this.y;
+    this.flightHeight = 0; // 0..1 подъём корпуса при перелёте
+
+    // Засада в углу, стойка угрозы, разминка крыльев и любопытство к курсору
+    this.ambushCooldown = randomBetween(35, 65);
+    this.ambushBlend = 0;
+    this.threatCooldown = randomBetween(8, 16);
+    this.threatTarget = null;
+    this.threatPhase = 0;
+    this.wingStretchTimer = randomBetween(7, 15);
+    this.wingStretchActive = 0;
+    this.cursorStillTimer = 0;
+    this.lastCursorX = null;
+    this.lastCursorY = null;
+    this.cursorCuriousCooldown = randomBetween(12, 22);
+
+    // Впитывание цвета светлячков, обход паутин и магические эффекты морф
+    this.absorbedSpotHue = this.morph.spotHue;
+    this.absorbedSpotBlend = 0;
+    this.avoidWebDir = 0;
+    this.magicParticles = []; // золотистые споры, сиреневый шлейф, лунные искры
+    this.manifestBlend = 1.0; // 0..1 плавное проявление корпуса при входе на экран
+    this.eyeGlintBlend = 0;   // 0..1 цветной отблеск в глазах при слежении за целью
+
+    this.targetX = this.x;
+    this.targetY = this.y;
+
+    // 4 тонкие угловатые ходильные лапы (2 средние + 2 длинные задние)
+    this.legConfigs = [
+      { side: -1, hipX: -3.2, hipY: -3.5, forwardPull: 4, spreadOut: 26, seg1: 19, seg2: 21, stepThreshold: 16, stepRate: 5.2 },
+      { side: 1, hipX: 3.2, hipY: -3.5, forwardPull: 4, spreadOut: 26, seg1: 19, seg2: 21, stepThreshold: 16, stepRate: 5.2 },
+      { side: -1, hipX: -3.6, hipY: -10.5, forwardPull: -22, spreadOut: 28, seg1: 24, seg2: 27, stepThreshold: 18, stepRate: 4.8 },
+      { side: 1, hipX: 3.6, hipY: -10.5, forwardPull: -22, spreadOut: 28, seg1: 24, seg2: 27, stepThreshold: 18, stepRate: 4.8 }
+    ];
+
+    this.legs = this.legConfigs.map((cfg) => {
+      const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, 0);
+      return {
+        footX: ideal.x,
+        footY: ideal.y,
+        startX: ideal.x,
+        startY: ideal.y,
+        goalX: ideal.x,
+        goalY: ideal.y,
+        stepping: false,
+        stepProgress: 0,
+        liftHeight: 0
+      };
+    });
+
+    this.rebuildMorphGeometry();
+  }
+
+  rebuildMorphGeometry() {
+    this.pronotumRidges = this.buildPronotumRidges();
+    this.pronotumSpines = this.buildPronotumSpines();
+  }
+
+  buildPronotumRidges() {
+    const morphId = this.morph ? this.morph.id : 'emerald_leaf';
+    const count = morphId === 'emerald_leaf' ? 14 : (morphId === 'orchid_petal' ? 4 : 10);
+    const ridges = [];
+    for (let i = 0; i < count; i += 1) {
+      const y1 = randomBetween(-2.2, 14.5);
+      const len = morphId === 'emerald_leaf' ? randomBetween(5.0, 10.5) : randomBetween(4.0, 9.0);
+      const x1 = randomBetween(-1.9, 1.9);
+      ridges.push({
+        x1,
+        y1,
+        cx: x1 + randomBetween(-0.75, 0.75),
+        cy: y1 + len * 0.5,
+        x2: x1 + randomBetween(-0.55, 0.55),
+        y2: Math.min(20.5, y1 + len),
+        isLight: Math.random() < (morphId === 'orchid_petal' ? 0.75 : 0.45),
+        alpha: morphId === 'orchid_petal' ? randomBetween(0.18, 0.34) : randomBetween(0.32, 0.58)
+      });
+    }
+    return ridges;
+  }
+
+  buildPronotumSpines() {
+    const morphId = this.morph ? this.morph.id : 'emerald_leaf';
+    if (morphId === 'orchid_petal') return [];
+
+    const count = morphId === 'emerald_leaf' ? 18 : 10;
+    const spines = [];
+    for (let i = 0; i < count; i += 1) {
+      const t = i / Math.max(1, count - 1);
+      const ly = lerp(-1.8, 19.6, t);
+      const side = i % 2 === 0 ? -1 : 1;
+      const waistPinch = Math.sin(t * Math.PI);
+      const halfW = lerp(2.3, 1.45, waistPinch) + (t > 0.72 ? (t - 0.72) * 5.2 : 0);
+      const isWoody = morphId === 'emerald_leaf';
+      spines.push({
+        side,
+        baseX: side * (halfW - 0.2),
+        baseY: ly,
+        len: isWoody ? randomBetween(1.6, 3.1) : randomBetween(1.1, 2.0),
+        width: isWoody ? randomBetween(0.95, 1.55) : randomBetween(0.8, 1.3),
+        tilt: randomBetween(-0.5, -0.15)
+      });
+    }
+    return spines;
+  }
+
+  pickNextMorph() {
+    this.morphIndex = (this.morphIndex + 1) % MANTIS_MORPHS.length;
+    this.morph = MANTIS_MORPHS[this.morphIndex];
+    this.absorbedSpotHue = this.morph.spotHue;
+    this.absorbedSpotBlend = 0;
+    this.rebuildMorphGeometry();
+  }
+
+  localToWorld(lx, ly, cx, cy, heading) {
+    const rot = heading - Math.PI * 0.5;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const sx = lx * this.scale;
+    const sy = ly * this.scale;
+    return {
+      x: cx + sx * cosR - sy * sinR,
+      y: cy + sx * sinR + sy * cosR
+    };
+  }
+
+  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0) {
+    const lx = cfg.hipX + cfg.side * cfg.spreadOut;
+    const ly = cfg.hipY + cfg.forwardPull + stridePush;
+    return this.localToWorld(lx, ly, cx, cy, heading);
+  }
+
+  snapLegs() {
+    for (let i = 0; i < this.legConfigs.length; i += 1) {
+      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0);
+      const leg = this.legs[i];
+      leg.footX = ideal.x;
+      leg.footY = ideal.y;
+      leg.startX = ideal.x;
+      leg.startY = ideal.y;
+      leg.goalX = ideal.x;
+      leg.goalY = ideal.y;
+      leg.stepping = false;
+      leg.stepProgress = 0;
+      leg.liftHeight = 0;
+    }
+  }
+
+  enterFromEdge(boundsWidth = 1280, boundsHeight = 720) {
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+    this.homeCornerX = Math.max(this.margin + 40, w - 115);
+
+    // Если ещё на экране и в процессе выхода — оставляем морфу и разворачиваем обратно
+    if (this.isExiting && !this.exitComplete) {
+      this.isExiting = false;
+      this.exitTargetX = null;
+      this.exitTargetY = null;
+      this.targetX = clamp(this.homeCornerX - randomBetween(10, 85), this.margin, w - this.margin);
+      this.targetY = clamp(this.homeCornerY + randomBetween(0, 75), this.margin, h - this.margin);
+      this.isEntering = this.x > w - this.margin;
+      if (!this.isEntering) {
+        this.state = 'patrol';
+        this.stateTimer = randomBetween(3.0, 5.5);
+      }
+      return;
+    }
+
+    // Новый вход после полного ухода — меняем морфу
+    this.pickNextMorph();
+
+    this.isEntering = true;
+    this.isExiting = false;
+    this.exitComplete = false;
+    this.wingSpreadBlend = 0;
+    this.wingSpreadTarget = 0;
+    this.tegminaOpenBlend = 0;
+    this.hindWingOpenBlend = 0;
+    this.manifestBlend = 0.0;
+    this.crystalGlow = 0;
+    this.eyeGlintBlend = 0;
+    this.ambushBlend = 0;
+    this.groomLegIndex = -1;
+    this.groomLegBlend = 0;
+    this.inspectHoleTarget = null;
+    this.wingStretchActive = 0;
+    this.magicParticles.length = 0;
+    this.dustParticles.length = 0;
+    this.absorbedSpotHue = this.morph.spotHue;
+    this.absorbedSpotBlend = 0;
+    this.caughtMoth = null;
+    this.targetMoth = null;
+    this.conductedFireflies.length = 0;
+    this.pendingConductFireflies.length = 0;
+
+    // Вход из правого верхнего угла
+    this.x = w + 48;
+    this.y = clamp(randomBetween(36, 95), 24, h * 0.35);
+    this.targetX = clamp(this.homeCornerX - randomBetween(10, 85), this.margin, w - this.margin);
+    this.targetY = clamp(this.homeCornerY + randomBetween(0, 75), this.margin, h - this.margin);
+    this.heading = Math.atan2(this.targetY - this.y, this.targetX - this.x);
+    this.snapLegs();
+  }
+
+  beginExitToEdge(boundsWidth = 1280, boundsHeight = 720) {
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+    this.isEntering = false;
+    this.isExiting = true;
+    this.exitComplete = false;
+    this.wingSpreadTarget = 0;
+    this.inspectHoleTarget = null;
+    this.releaseCaughtMoth(false);
+    this.conductedFireflies.length = 0;
+    this.pendingConductFireflies.length = 0;
+    const exitSpeedMul = this.morph?.id === 'orchid_petal' ? 1.15 : (this.morph?.id === 'emerald_leaf' ? 0.9 : 1.0);
+    this.exitSpeed = 62 * exitSpeedMul;
+    this.exitTargetX = w + 145;
+    this.exitTargetY = clamp(this.y < h * 0.35 ? this.y : 48, 24, h * 0.35);
+    this.state = 'patrol';
+  }
+
+  resize(width, height) {
+    const w = Math.max(240, width || 1280);
+    const h = Math.max(240, height || 720);
+    this.homeCornerX = Math.max(this.margin + 40, w - 115);
+    if (this.isExiting) {
+      this.exitTargetX = w + 145;
+      this.exitTargetY = clamp(48, 24, h * 0.3);
+      return;
+    }
+    if (this.isEntering) return;
+    const prevX = this.x;
+    const prevY = this.y;
+
+    this.x = clamp(this.x, this.margin, w - this.margin);
+    this.y = clamp(this.y, this.margin, heightSafe(h, this.margin));
+    this.targetX = clamp(this.targetX, this.margin, w - this.margin);
+    this.targetY = clamp(this.targetY, this.margin, heightSafe(h, this.margin));
+
+    const dx = this.x - prevX;
+    const dy = this.y - prevY;
+    if (dx !== 0 || dy !== 0) {
+      for (const leg of this.legs) {
+        leg.footX += dx;
+        leg.footY += dy;
+        leg.startX += dx;
+        leg.startY += dy;
+        leg.goalX += dx;
+        leg.goalY += dy;
+      }
+    }
+  }
+
+  isPointNear(px, py) {
+    if (this.isEntering || this.isExiting || this.exitComplete) return false;
+    return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
+  }
+
+  // Клик по Регенту: если есть светлячки — сразу запускает дирижирование, иначе делает жест крыльями и лапами
+  toggleClicked(boundsWidth = 1280, boundsHeight = 720, context = {}) {
+    if (this.isEntering || this.isExiting || this.exitComplete) return;
+    if (this.state === 'eating_moth') return;
+
+    const freeFireflies = this.findFreeFireflies(context.fireflies, 520);
+    if (freeFireflies.length > 0) {
+      this.startConducting(freeFireflies, boundsWidth, boundsHeight);
+      return;
+    }
+
+    // Жест-приветствие с раскрытием крыльев и передних лап
+    this.wingSpreadTarget = 0.9;
+    this.state = 'corner_watch';
+    this.stateTimer = 2.4;
+    this.gesturePhase = 0;
+  }
+
+  findFreeFireflies(fireflies, maxDist = 420) {
+    if (!Array.isArray(fireflies) || fireflies.length === 0) return [];
+    const list = [];
+    for (const f of fireflies) {
+      if (!f || f.isHidden || f.isConsumed || f.isTangled || f.isEntering || f.isExiting) continue;
+      if (typeof f.x !== 'number' || typeof f.y !== 'number') continue;
+      const d = Math.hypot(f.x - this.x, f.y - this.y);
+      if (d <= maxDist) list.push(f);
+    }
+    return list;
+  }
+
+  findHuntableMoth(moths, maxDist = 230, acidSpider = null) {
+    if (!Array.isArray(moths) || moths.length === 0) return null;
+    let best = null;
+    let bestD = maxDist;
+    for (const m of moths) {
+      if (!m || m.isHidden || m.isConsumed || m.isCaught || m.isEntering || m.isExiting) continue;
+      if (m.state === 'targeted' || m.state === 'cocooned' || m.state === 'eliminated' || m.tangledInWeb) continue;
+      if (acidSpider && !acidSpider.exitComplete && acidSpider.preyMoth === m) continue;
+      if (typeof m.x !== 'number' || typeof m.y !== 'number') continue;
+      const d = Math.hypot(m.x - this.x, m.y - this.y);
+      if (d < bestD) {
+        bestD = d;
+        best = m;
+      }
+    }
+    return best;
+  }
+
+  findNearbySpider(context = {}, maxDist = 200) {
+    const candidates = [context.gentleSpider, context.acidSpider].filter(
+      (s) => s && !s.exitComplete && !s.isEntering && !s.isExiting && typeof s.x === 'number'
+    );
+    for (const s of candidates) {
+      if (Math.hypot(s.x - this.x, s.y - this.y) <= maxDist) return s;
+    }
+    return null;
+  }
+
+  findNearbyCrystal(stickInsects, maxDist = 220) {
+    if (!Array.isArray(stickInsects)) return null;
+    for (const st of stickInsects) {
+      if (!st || st.exitComplete || st.isEntering || st.isExiting) continue;
+      if (Math.hypot(st.x - this.x, st.y - this.y) <= maxDist) return st;
+    }
+    return null;
+  }
+
+  startConducting(fireflies, boundsWidth, boundsHeight) {
+    this.conductedFireflies = fireflies.slice(0, 8);
+    this.conductWavePhase = 0;
+    this.armRhythmSeed = randomBetween(0, 10);
+    this.wingSpreadTarget = 0.45;
+    const temp = this.morph.temperament || {};
+    const durMul = temp.conductDurationMul ?? 1.0;
+    this.state = 'conduct_gather';
+    this.stateTimer = randomBetween(5.0, 7.2) * durMul;
+    this.dispatchPointX = clamp(boundsWidth * randomBetween(0.32, 0.78), this.margin, boundsWidth - this.margin);
+    this.dispatchPointY = clamp(boundsHeight * randomBetween(0.25, 0.75), this.margin, boundsHeight - this.margin);
+
+    const count = this.conductedFireflies.length;
+    for (let i = 0; i < count; i += 1) {
+      const f = this.conductedFireflies[i];
+      if (!f) continue;
+      // Равномерно распределяем светлячков по кругу вокруг Регента
+      const baseAngle = (Math.PI * 2 * i) / Math.max(1, count) + randomBetween(-0.2, 0.2);
+      f.mantisConduct = {
+        mantis: this,
+        phase: 'gather',
+        slotIndex: i,
+        orbitAngle: baseAngle,
+        orbitRadius: randomBetween(64, 88),
+        orbitSpeed: randomBetween(1.25, 1.65) * (i % 2 === 0 ? 1 : -1),
+        goalX: null,
+        goalY: null,
+        dispatchTimer: 0
+      };
+    }
+  }
+
+  beginConductRitual(fireflies) {
+    this.pendingConductFireflies = Array.isArray(fireflies) ? fireflies.slice(0, 8) : [];
+    this.conductWavePhase = 0;
+    this.armRhythmSeed = randomBetween(0, 10);
+    this.wingSpreadTarget = 0.25;
+    this.state = 'conduct_ritual';
+    this.stateTimer = randomBetween(1.45, 2.15);
+  }
+
+  dispatchFirefliesToTargets(context = {}) {
+    const activeSticks = Array.isArray(context.stickInsects)
+      ? context.stickInsects.filter((s) => s && !s.exitComplete && !s.isExiting)
+      : [];
+
+    for (let i = 0; i < this.conductedFireflies.length; i += 1) {
+      const f = this.conductedFireflies[i];
+      if (!f || f.isHidden || f.isConsumed || f.isTangled) continue;
+
+      let goalX = this.dispatchPointX + randomBetween(-48, 48);
+      let goalY = this.dispatchPointY + randomBetween(-48, 48);
+
+      // Если есть Кристаллы (палочники) — отправляем светлячков прямо к ним
+      if (activeSticks.length > 0) {
+        const stick = activeSticks[i % activeSticks.length];
+        goalX = stick.x + randomBetween(-38, 38);
+        goalY = stick.y + randomBetween(-38, 38);
+      }
+
+      f.mantisConduct = {
+        mantis: this,
+        phase: 'dispatch',
+        goalX,
+        goalY,
+        dispatchTimer: randomBetween(3.6, 5.2)
+      };
+    }
+
+    this.conductedFireflies.length = 0;
+    this.conductCooldown = randomBetween(14, 24);
+  }
+
+  releaseCaughtMoth(consumed = false) {
+    const m = this.caughtMoth;
+    if (!m) return;
+    m.isCaught = false;
+    m.eatProgress = 0;
+    if (consumed) {
+      m.state = 'eliminated';
+      m.opacity = 1;
+    } else {
+      m.opacity = 1;
+    }
+    this.caughtMoth = null;
+  }
+
+  spawnMothDust(x, y, count = 4) {
+    for (let i = 0; i < count; i += 1) {
+      this.dustParticles.push({
+        x: x + randomBetween(-5, 5),
+        y: y + randomBetween(-5, 5),
+        vx: randomBetween(-18, 18),
+        vy: randomBetween(8, 28),
+        size: randomBetween(1.1, 2.2),
+        life: 1.0,
+        hue: randomBetween(245, 295)
+      });
+    }
+  }
+
+  spawnMagicParticle(x, y, kind = 'spore', hue = null) {
+    if (this.magicParticles.length >= 24) {
+      this.magicParticles.shift();
+    }
+    const activeHue = hue ?? lerpHue(
+      this.morph.spotHue,
+      this.absorbedSpotHue ?? this.morph.spotHue,
+      clamp(this.absorbedSpotBlend || 0, 0, 1)
+    );
+    if (kind === 'slash') {
+      this.magicParticles.push({
+        kind: 'slash',
+        x: x + randomBetween(-4, 4),
+        y: y + randomBetween(-4, 4),
+        vx: randomBetween(-14, 14),
+        vy: randomBetween(-14, 14),
+        size: randomBetween(2.0, 3.6),
+        life: 1.0,
+        decay: randomBetween(2.2, 3.0),
+        hue: activeHue
+      });
+    } else if (kind === 'lunar') {
+      this.magicParticles.push({
+        kind: 'lunar',
+        x: x + randomBetween(-8, 8),
+        y: y + randomBetween(-8, 8),
+        vx: randomBetween(-10, 10),
+        vy: randomBetween(-18, -5),
+        size: randomBetween(1.2, 2.3),
+        life: 1.0,
+        decay: randomBetween(0.9, 1.4),
+        hue: activeHue
+      });
+    } else {
+      // 'spore' — медленно оседающие золотистые споры для emerald_leaf
+      this.magicParticles.push({
+        kind: 'spore',
+        x: x + randomBetween(-10, 10),
+        y: y + randomBetween(-6, 6),
+        vx: randomBetween(-9, 9),
+        vy: randomBetween(6, 18),
+        size: randomBetween(1.3, 2.5),
+        life: 1.0,
+        decay: randomBetween(0.65, 1.05),
+        hue: activeHue
+      });
+    }
+  }
+
+  pickCornerPatrolTarget(boundsWidth, boundsHeight) {
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+    const maxW = Math.max(this.margin + 30, w - this.margin);
+    const safeH = heightSafe(h, this.margin);
+
+    this.homeCornerX = Math.max(this.margin + 40, w - 115);
+    // 72% времени держимся в правом верхнем углу и окрестностях
+    if (Math.random() < 0.72) {
+      this.targetX = clamp(this.homeCornerX - randomBetween(-45, 220), this.margin, maxW);
+      this.targetY = clamp(this.homeCornerY + randomBetween(-45, 190), this.margin, safeH);
+    } else {
+      this.targetX = clamp(w * randomBetween(0.42, 0.82), this.margin, maxW);
+      this.targetY = clamp(h * randomBetween(0.16, 0.62), this.margin, safeH);
+    }
+  }
+
+  startGrooming(forceMode = null) {
+    this.state = 'groom';
+    this.gesturePhase = 0;
+    this.groomMode = forceMode || (Math.random() < 0.55 ? 'walking_leg' : 'arm');
+    this.groomSide = Math.random() < 0.5 ? -1 : 1;
+    this.groomLegIndex = this.groomMode === 'walking_leg' ? (this.groomSide < 0 ? 0 : 1) : -1;
+    this.stateTimer = this.groomMode === 'walking_leg' ? randomBetween(3.2, 4.8) : randomBetween(2.2, 3.6);
+    this.groomCooldown = randomBetween(14, 26);
+  }
+
+  tryTriggerThreat(context = {}, cursorX, cursorY) {
+    if (this.threatCooldown > 0) return false;
+    const allowed =
+      this.state === 'corner_watch' ||
+      this.state === 'patrol' ||
+      this.state === 'groom' ||
+      this.state === 'corner_ambush';
+    if (!allowed) return false;
+
+    let threat = null;
+    // 1. Близкий Мисливець
+    const hunter = context.acidSpider;
+    if (hunter && !hunter.exitComplete && !hunter.isEntering && !hunter.isExiting) {
+      if (Math.hypot(hunter.x - this.x, hunter.y - this.y) <= 135) {
+        threat = hunter;
+      }
+    }
+    // 2. Близкий Ликвидатор
+    if (!threat && Array.isArray(context.stagBeetles)) {
+      for (let i = 0; i < context.stagBeetles.length; i += 1) {
+        const b = context.stagBeetles[i];
+        if (b && !b.exitComplete && !b.isEntering && !b.isExiting && b.state !== 'edge_hide') {
+          if (Math.hypot(b.x - this.x, b.y - this.y) <= 130) {
+            threat = b;
+            break;
+          }
+        }
+      }
+    }
+    // 3. Резкий тычок курсором прямо в Регента
+    if (!threat && typeof cursorX === 'number' && typeof cursorY === 'number') {
+      const distC = Math.hypot(cursorX - this.x, cursorY - this.y);
+      const speedC = (this.lastCursorX !== null && this.lastCursorY !== null)
+        ? Math.hypot(cursorX - this.lastCursorX, cursorY - this.lastCursorY)
+        : 0;
+      if (distC <= 68 && speedC >= 16) {
+        threat = { x: cursorX, y: cursorY };
+      }
+    }
+
+    if (!threat) return false;
+
+    this.threatTarget = threat;
+    this.threatPhase = 0;
+    this.state = 'threat_display';
+    this.stateTimer = randomBetween(2.2, 3.3);
+    this.wingSpreadTarget = 0.96;
+    this.threatCooldown = randomBetween(18, 32);
+    this.groomLegIndex = -1;
+    return true;
+  }
+
+  chooseNextState(boundsWidth, boundsHeight, context = {}) {
+    this.wingSpreadTarget = 0;
+    this.socialPartner = null;
+    this.groomLegIndex = -1;
+    const temp = this.morph.temperament || {};
+
+    // 1. Дирижирование светлячками (в авторежиме — с плавным ритуалом-паузой перед сбором)
+    if (this.conductCooldown <= 0) {
+      const freeFireflies = this.findFreeFireflies(context.fireflies, 460);
+      if (freeFireflies.length >= 2 && Math.random() < (temp.conductChance ?? 0.65)) {
+        this.beginConductRitual(freeFireflies);
+        return;
+      }
+    }
+
+    // 2. Охота на близкую моль
+    if (this.huntCooldown <= 0) {
+      const moth = this.findHuntableMoth(context.moths, temp.huntRadius ?? 340, context.acidSpider);
+      if (moth && Math.random() < (temp.huntChance ?? 0.72)) {
+        this.targetMoth = moth;
+        this.state = 'stalk_moth';
+        this.stateTimer = 6.0;
+        return;
+      }
+    }
+
+    // 3. Общение с Кристаллом (танец-покачивание) или с пауком (жесты)
+    if (this.socialCooldown <= 0) {
+      const socialCh = temp.socialChance ?? 0.55;
+      const crystal = this.findNearbyCrystal(context.stickInsects, 220);
+      if (crystal && Math.random() < socialCh) {
+        this.socialPartner = crystal;
+        this.state = 'social_crystal';
+        this.stateTimer = randomBetween(3.8, 6.2);
+        this.socialCooldown = randomBetween(12, 20);
+        return;
+      }
+
+      const spider = this.findNearbySpider(context, 240);
+      if (spider && Math.random() < socialCh) {
+        this.socialPartner = spider;
+        this.state = 'social_spider';
+        this.stateTimer = randomBetween(3.0, 5.0);
+        this.wingSpreadTarget = 0.55;
+        this.socialCooldown = randomBetween(12, 20);
+        return;
+      }
+    }
+
+    // 4. Умывание (чистка передних или опорных лап)
+    if (this.groomCooldown <= 0 && Math.random() < (temp.groomChance ?? 0.34)) {
+      this.startGrooming();
+      return;
+    }
+
+    // 4.5. Любопытство к дырам на экране (особенно у dusk_bark и orchid_petal)
+    const holeChance = this.morph?.id === 'dusk_bark' ? 0.34 : (this.morph?.id === 'orchid_petal' ? 0.24 : 0.12);
+    if (Array.isArray(context.damageMarks) && context.damageMarks.length > 0 && Math.random() < holeChance) {
+      let nearMark = null;
+      let bestD = 320;
+      for (let i = 0; i < context.damageMarks.length; i += 1) {
+        const mk = context.damageMarks[i];
+        if (!mk || mk.isWatcherHole || typeof mk.x !== 'number' || typeof mk.y !== 'number') continue;
+        const d = Math.hypot(mk.x - this.x, mk.y - this.y);
+        if (d < bestD) {
+          bestD = d;
+          nearMark = { x: mk.x, y: mk.y };
+        }
+      }
+      if (nearMark) {
+        this.inspectHoleTarget = nearMark;
+        this.state = 'inspect_hole';
+        this.stateTimer = randomBetween(3.2, 5.2);
+        return;
+      }
+    }
+
+    // 5. Засада в правом верхнем углу («Поза ветки»)
+    const idleMul = 1 + clamp(context.idleBlend || 0, 0, 1) * 0.45;
+    if (this.ambushCooldown <= 0 && Math.random() < (temp.ambushChance ?? 0.24) * idleMul) {
+      this.state = 'corner_ambush';
+      this.stateTimer = randomBetween(10.0, 18.0) * (temp.ambushDurationMul ?? 1.0) * idleMul;
+      this.ambushCooldown = randomBetween(45, 85);
+      return;
+    }
+
+    // 6. Активный осмотр территории или переход (с выбором стиля походки / редким перелётом)
+    if (Math.random() < 0.46) {
+      this.state = 'corner_watch';
+      this.stateTimer = randomBetween(3.0, 5.8);
+      this.watchShiftTimer = randomBetween(1.1, 2.2);
+      this.watchTargetHeading = normalizeAngle(this.heading + randomBetween(-0.55, 0.55));
+    } else {
+      this.pickCornerPatrolTarget(boundsWidth, boundsHeight);
+      const distToTarget = Math.hypot(this.targetX - this.x, this.targetY - this.y);
+      if (this.hopCooldown <= 0 && distToTarget >= 155 && Math.random() < (temp.hopChance ?? 0.38)) {
+        this.startWingHop(this.targetX, this.targetY, boundsWidth, boundsHeight);
+        return;
+      }
+
+      const weights = Array.isArray(temp.walkWeights) ? temp.walkWeights : [0.45, 0.35, 0.2];
+      const styleRoll = Math.random();
+      this.walkStyle = styleRoll < weights[0]
+        ? 'business'
+        : (styleRoll < weights[0] + weights[1] ? 'leaf_sway' : 'creep');
+      this.leafBurstTimer = randomBetween(0.75, 1.45);
+      this.leafPauseTimer = 0;
+      this.state = 'patrol';
+      this.stateTimer = randomBetween(3.8, 6.8);
+    }
+  }
+
+  collectWebZones(context = {}) {
+    const zones = [];
+    const gs = context.gentleSpider;
+    if (gs && !gs.exitComplete && gs.cornerWeb && (gs.cornerWeb.progress ?? 0) > 0.15) {
+      const cw = gs.cornerWeb;
+      const activeReach = (cw.reach ?? 215) * (0.2 + 0.8 * clamp(cw.progress ?? 1, 0, 1));
+      zones.push({ x: cw.x ?? 0, y: cw.y ?? 0, radius: activeReach });
+    }
+    if (Array.isArray(context.createdWebs)) {
+      for (let i = 0; i < context.createdWebs.length; i += 1) {
+        const w = context.createdWebs[i];
+        if (w && typeof w.x === 'number' && typeof w.y === 'number') {
+          zones.push({ x: w.x, y: w.y, radius: w.radius ?? 90 });
+        }
+      }
+    }
+    return zones;
+  }
+
+  startWingHop(destX, destY, boundsWidth, boundsHeight) {
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+    const dx = destX - this.x;
+    const dy = destY - this.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const hopDist = clamp(dist, 140, 260);
+
+    this.hopStartX = this.x;
+    this.hopStartY = this.y;
+    this.hopGoalX = clamp(this.x + (dx / dist) * hopDist, this.margin, w - this.margin);
+    this.hopGoalY = clamp(this.y + (dy / dist) * hopDist, this.margin, heightSafe(h, this.margin));
+    this.hopProgress = 0;
+    this.state = 'wing_hop';
+    this.stateTimer = 1.45;
+    this.wingSpreadTarget = 0.95;
+    this.hopCooldown = randomBetween(48, 85);
+  }
+
+  moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 3.6, allowEdge = false, webZones = null) {
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+    const minX = allowEdge ? -120 : this.margin;
+    const minY = allowEdge ? -120 : this.margin;
+    const maxX = allowEdge ? w + 210 : w - this.margin;
+    const maxY = allowEdge ? h + 120 : heightSafe(h, this.margin);
+
+    let steerX = destX - this.x;
+    let steerY = destY - this.y;
+    const dist = Math.hypot(steerX, steerY);
+    const prevHeading = this.heading;
+    let blocked = false;
+
+    // Мягкий обход паутин (как у Кристалла)
+    if (!allowEdge && Array.isArray(webZones) && webZones.length > 0 && dist > 2) {
+      const dirX = steerX / dist;
+      const dirY = steerY / dist;
+      for (let i = 0; i < webZones.length; i += 1) {
+        const z = webZones[i];
+        const dxZ = this.x - z.x;
+        const dyZ = this.y - z.y;
+        const distZ = Math.hypot(dxZ, dyZ) || 1;
+        const safeR = z.radius + 36;
+        const softR = safeR + 36;
+        if (distZ < softR) {
+          blocked = true;
+          const nx = dxZ / distZ;
+          const ny = dyZ / distZ;
+          if (this.avoidWebDir === 0) {
+            this.avoidWebDir = (nx * dirY - ny * dirX) >= 0 ? 1 : -1;
+          }
+          const tx = -ny * this.avoidWebDir;
+          const ty = nx * this.avoidWebDir;
+          const strength = clamp((softR - distZ) / (softR - safeR + 18), 0, 1.3);
+          steerX = dirX + (tx * 1.1 + nx * 0.85) * strength;
+          steerY = dirY + (ty * 1.1 + ny * 0.85) * strength;
+          break;
+        }
+      }
+    }
+    if (!blocked) this.avoidWebDir = 0;
+
+    if (dist > 1.5) {
+      const desired = Math.atan2(steerY, steerX);
+      const diff = normalizeAngle(desired - this.heading);
+      this.heading = normalizeAngle(this.heading + diff * Math.min(1, turnSpeed * dt));
+
+      const step = Math.min(dist, speed * dt);
+      this.x = clamp(this.x + Math.cos(this.heading) * step, minX, maxX);
+      this.y = clamp(this.y + Math.sin(this.heading) * step, minY, maxY);
+    }
+
+    const signedDelta = normalizeAngle(this.heading - prevHeading);
+    this.turnRateActual = dt > 0 ? Math.abs(signedDelta) / dt : 0;
+    this.turnSignedRate = dt > 0 ? signedDelta / dt : 0;
+    return dist;
+  }
+
+  updateLegs(dt, speedMag, planted = false) {
+    let airborne = this.legs.filter((l) => l.stepping).length;
+    const speedBoost = clamp(1.0 + speedMag / 55, 1.0, 1.85);
+    let leanTarget = 0;
+    let surgeTarget = 0;
+
+    const isCleaningLeg = this.state === 'groom' && this.groomMode === 'walking_leg' && this.groomLegIndex >= 0;
+    const groomTargetBlend = isCleaningLeg && this.stateTimer > 0.45 ? 1 : 0;
+    this.groomLegBlend = lerp(this.groomLegBlend, groomTargetBlend, Math.min(1, dt * 5.2));
+
+    for (let i = 0; i < this.legConfigs.length; i += 1) {
+      const cfg = this.legConfigs[i];
+      const leg = this.legs[i];
+      const stridePush = speedMag > 1.5 && !planted ? (cfg.forwardPull >= 0 ? 9.5 : -7.5) : 0;
+      const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush);
+
+      // Если эту опорную лапку сейчас чистит — плавно подтягиваем её точно ко рту
+      if (i === this.groomLegIndex && this.groomLegBlend > 0.02) {
+        const nibbleX = Math.sin(this.gesturePhase * 2.2) * 1.1;
+        const nibbleY = Math.cos(this.gesturePhase * 2.6) * 1.4;
+        const mouthPt = this.localToWorld(cfg.side * 2.2 + nibbleX, 24.4 + nibbleY, this.x, this.y, this.heading);
+        leg.stepping = false;
+        leg.stepProgress = 0;
+        leg.footX = lerp(ideal.x, mouthPt.x, this.groomLegBlend);
+        leg.footY = lerp(ideal.y, mouthPt.y, this.groomLegBlend);
+        leg.liftHeight = 0;
+        leanTarget += cfg.side * this.groomLegBlend * 0.10;
+        continue;
+      }
+
+      if (leg.stepping) {
+        leg.stepProgress = Math.min(1, leg.stepProgress + dt * cfg.stepRate * speedBoost);
+        const p = leg.stepProgress;
+        const smooth = p * p * (3 - 2 * p);
+        const arc = Math.sin(p * Math.PI) * (cfg.side * 4.5 * this.scale);
+        const perpX = -Math.sin(this.heading) * arc;
+        const perpY = Math.cos(this.heading) * arc;
+        leg.footX = lerp(leg.startX, leg.goalX, smooth) + perpX;
+        leg.footY = lerp(leg.startY, leg.goalY, smooth) + perpY;
+        leg.liftHeight = Math.sin(p * Math.PI) * 5.6 * this.scale;
+
+        leanTarget -= cfg.side * Math.sin(p * Math.PI) * 0.085;
+        surgeTarget += Math.sin(p * Math.PI) * 1.2;
+
+        if (leg.stepProgress >= 1) {
+          leg.stepping = false;
+          leg.stepProgress = 0;
+          leg.liftHeight = 0;
+          leg.footX = leg.goalX;
+          leg.footY = leg.goalY;
+          airborne = Math.max(0, airborne - 1);
+        }
+      } else {
+        const drift = Math.hypot(ideal.x - leg.footX, ideal.y - leg.footY);
+        const turnAdj = this.turnRateActual > 0.8 ? -3.5 * this.scale : 0;
+        const threshold = Math.max(12, (planted ? cfg.stepThreshold * 1.35 : cfg.stepThreshold * 0.86) * this.scale + turnAdj);
+        if (drift > threshold && airborne < 2) {
+          leg.stepping = true;
+          leg.stepProgress = 0;
+          leg.startX = leg.footX;
+          leg.startY = leg.footY;
+          leg.goalX = ideal.x;
+          leg.goalY = ideal.y;
+          airborne += 1;
+        }
+      }
+    }
+
+    // Подвижный изгиб в стыке спинки и брюшка (реагирует на повороты и ритм ходьбы)
+    const walkFlex = speedMag > 2 ? Math.sin(this.walkPhase) * 0.11 : 0;
+    const bendTarget = clamp(-this.turnSignedRate * 0.30 + walkFlex, -0.46, 0.46);
+    const rollTarget = clamp(leanTarget + this.turnSignedRate * 0.11, -0.24, 0.24);
+    this.bodyBend = lerp(this.bodyBend, bendTarget, Math.min(1, dt * 7.0));
+    this.bodyRoll = lerp(this.bodyRoll, rollTarget, Math.min(1, dt * 7.5));
+    this.stepSurge = lerp(this.stepSurge, surgeTarget + this.armPullSurge, Math.min(1, dt * 8.5));
+  }
+
+  updateMicroMimicry(dt, cursorX, cursorY, context = {}) {
+    this.headScanTimer -= dt;
+    this.wingSpreadBlend = lerp(this.wingSpreadBlend, this.wingSpreadTarget, Math.min(1, dt * 4.5));
+
+    // Двухступенчатое раскрытие: сначала расходятся плотные надкрылья, затем выходят длинные перепончатые крылья
+    const targetOpen = clamp(this.wingSpreadTarget, 0, 1);
+    const tegminaGoal = targetOpen > 0.05 ? targetOpen : (this.hindWingOpenBlend > 0.12 ? 0.65 : 0);
+    this.tegminaOpenBlend = lerp(this.tegminaOpenBlend, tegminaGoal, Math.min(1, dt * (targetOpen > 0.05 ? 6.2 : 4.8)));
+
+    const hindGoal = (targetOpen > 0.05 && this.tegminaOpenBlend > targetOpen * 0.48) ? targetOpen : 0;
+    this.hindWingOpenBlend = lerp(this.hindWingOpenBlend, hindGoal, Math.min(1, dt * (targetOpen > 0.05 ? 6.8 : 6.2)));
+
+    // Живое шевеление усиков (быстрее при охоте, угрозе и дирижировании)
+    const antRate = (this.state === 'stalk_moth' || this.state === 'aim_moth' || this.state === 'strike_moth') ? 8.2
+      : (this.state === 'threat_display') ? 6.8
+      : (this.state === 'conduct_gather' || this.state === 'conduct_dispatch') ? 4.8
+      : (this.state === 'corner_ambush') ? 0.9 : 2.1;
+    this.antennaPhase += dt * antRate;
+
+    // Мягкий кристаллический отклик лезвий при дирижировании, угрозе, атаке и жестах
+    const glowGoal = (this.state === 'threat_display') ? 1.0
+      : (this.state === 'conduct_gather' || this.state === 'conduct_dispatch') ? 0.92
+      : (this.state === 'conduct_ritual') ? 0.45
+      : (this.state === 'aim_moth' || this.state === 'strike_moth' || this.state === 'stalk_moth') ? 0.78
+      : (this.state === 'social_spider' || this.state === 'social_crystal') ? 0.45
+      : (this.state === 'corner_ambush') ? 0.02 : 0.08;
+    this.crystalGlow = lerp(this.crystalGlow, glowGoal, Math.min(1, dt * 4.0));
+
+    // Плавный переход в режим засады и проявление корпуса при входе
+    this.ambushBlend = lerp(this.ambushBlend, this.state === 'corner_ambush' ? 1 : 0, Math.min(1, dt * 2.2));
+    this.manifestBlend = lerp(this.manifestBlend, 1.0, Math.min(1, dt * 1.45));
+
+    // Определяем, куда смотрит независимая треугольная голова
+    let lookTarget = null;
+    if (this.state === 'stalk_moth' || this.state === 'aim_moth' || this.state === 'strike_moth') {
+      lookTarget = this.targetMoth;
+    } else if (this.state === 'threat_display') {
+      lookTarget = this.threatTarget;
+    } else if (this.state === 'social_spider' || this.state === 'social_crystal') {
+      lookTarget = this.socialPartner;
+    } else if (this.state === 'inspect_hole') {
+      lookTarget = this.inspectHoleTarget;
+    } else if (this.state === 'eating_moth') {
+      this.headTargetRel = Math.sin(this.chewPhase * 2.2) * 0.16;
+    } else if (this.state === 'groom') {
+      this.headTargetRel = this.groomSide * 0.34 + Math.sin(this.gesturePhase * 2.4) * 0.12;
+    } else if (typeof cursorX === 'number' && typeof cursorY === 'number' && Math.hypot(cursorX - this.x, cursorY - this.y) < 185) {
+      lookTarget = { x: cursorX, y: cursorY };
+    } else if (this.headScanTimer <= 0) {
+      this.headScanTimer = this.state === 'corner_watch' ? randomBetween(0.65, 1.55) : randomBetween(1.1, 2.4);
+      this.headTargetRel = randomBetween(-0.62, 0.62);
+    }
+
+    if (lookTarget && typeof lookTarget.x === 'number') {
+      const angToTarget = Math.atan2(lookTarget.y - this.y, lookTarget.x - this.x);
+      this.headTargetRel = clamp(normalizeAngle(angToTarget - this.heading), -0.68, 0.68);
+    }
+
+    this.headRelAngle = lerp(this.headRelAngle, this.headTargetRel, Math.min(1, dt * 6.5));
+
+    // Цветной отблеск в глазах при фокусе на цели, дирижировании или угрозе
+    const glintGoal = (
+      lookTarget !== null ||
+      this.state === 'conduct_gather' ||
+      this.state === 'conduct_dispatch' ||
+      this.state === 'constellation_conduct' ||
+      this.state === 'threat_display'
+    ) ? 1.0 : 0.0;
+    this.eyeGlintBlend = lerp(this.eyeGlintBlend, glintGoal, Math.min(1, dt * 4.5));
+
+    // Раскачивание корпуса: резкий параллакс в aim_moth, танец с Кристаллом, лёгкий ветер в паузах
+    const isLeafPause = this.state === 'patrol' && this.walkStyle === 'leaf_sway' && this.leafPauseTimer > 0;
+    const targetSway = this.state === 'aim_moth' ? 4.8
+      : this.state === 'social_crystal' ? 5.2
+      : isLeafPause ? 2.6
+      : this.state === 'corner_watch' ? 1.4
+      : this.state === 'corner_ambush' ? 0.25 : 0.4;
+    const swayRate = this.state === 'aim_moth' ? 6.8 : this.state === 'social_crystal' ? 3.2 : 1.8;
+    this.swayAmount = lerp(this.swayAmount, targetSway, Math.min(1, dt * 4.5));
+    this.swayPhase += dt * swayRate;
+
+    // Генерация магических частиц под текущую морфу
+    const morphId = this.morph.id;
+    const isMagicAction =
+      this.state === 'conduct_gather' ||
+      this.state === 'conduct_dispatch' ||
+      this.state === 'constellation_conduct' ||
+      this.state === 'wing_hop' ||
+      this.state === 'threat_display';
+
+    if (morphId === 'emerald_leaf') {
+      const rate = (isMagicAction || this.state === 'social_crystal' || this.wingStretchActive > 0) ? 5.5 : 0;
+      if (rate > 0 && Math.random() < dt * rate) {
+        const pt = this.localToWorld(randomBetween(-6, 6), randomBetween(-14, 14), this.x, this.y, this.heading);
+        this.spawnMagicParticle(pt.x, pt.y, 'spore');
+      }
+    } else if (morphId === 'orchid_petal') {
+      const rate = this.state === 'strike_moth' ? 28.0 : (isMagicAction ? 9.5 : 0);
+      if (rate > 0 && Math.random() < dt * rate) {
+        const side = Math.random() < 0.5 ? -1 : 1;
+        const pt = this.localToWorld(side * randomBetween(8, 16), randomBetween(18, 32), this.x, this.y, this.heading);
+        this.spawnMagicParticle(pt.x, pt.y, 'slash');
+      }
+    } else if (morphId === 'dusk_bark') {
+      const rate = (isMagicAction || this.state === 'aim_moth') ? 5.0 : 0;
+      if (rate > 0 && Math.random() < dt * rate) {
+        const pt = this.localToWorld(randomBetween(-7, 7), randomBetween(-8, 20), this.x, this.y, this.heading);
+        this.spawnMagicParticle(pt.x, pt.y, 'lunar');
+      }
+    }
+
+    // Обновление магических частиц
+    for (let i = this.magicParticles.length - 1; i >= 0; i -= 1) {
+      const p = this.magicParticles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.kind === 'spore') {
+        p.x += Math.sin(this.time * 3.0 + i) * 7.5 * dt;
+      }
+      p.life -= p.decay * dt;
+      if (p.life <= 0) this.magicParticles.splice(i, 1);
+    }
+
+    // Пыльца при поедании моли
+    for (let i = this.dustParticles.length - 1; i >= 0; i -= 1) {
+      const p = this.dustParticles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= dt * 0.95;
+      if (p.life <= 0) this.dustParticles.splice(i, 1);
+    }
+  }
+
+  update(dt, cursorX, cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
+    if (this.exitComplete) return;
+
+    const w = Math.max(240, boundsWidth || context.boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || context.boundsHeight || 720);
+    const oldX = this.x;
+    const oldY = this.y;
+
+    this.time += dt;
+    this.stateTimer -= dt;
+    if (this.conductCooldown > 0) this.conductCooldown = Math.max(0, this.conductCooldown - dt);
+    if (this.huntCooldown > 0) this.huntCooldown = Math.max(0, this.huntCooldown - dt);
+    if (this.socialCooldown > 0) this.socialCooldown = Math.max(0, this.socialCooldown - dt);
+    if (this.groomCooldown > 0) this.groomCooldown = Math.max(0, this.groomCooldown - dt);
+    if (this.hopCooldown > 0) this.hopCooldown = Math.max(0, this.hopCooldown - dt);
+    if (this.ambushCooldown > 0) this.ambushCooldown = Math.max(0, this.ambushCooldown - dt);
+    if (this.threatCooldown > 0) this.threatCooldown = Math.max(0, this.threatCooldown - dt);
+    if (this.cursorCuriousCooldown > 0) this.cursorCuriousCooldown = Math.max(0, this.cursorCuriousCooldown - dt);
+
+    if (this.isEntering) {
+      const dist = this.moveToward(this.targetX, this.targetY, 52, dt, w, h, 3.6, true);
+      if (dist <= 12) {
+        this.isEntering = false;
+        this.state = 'corner_watch';
+        this.stateTimer = randomBetween(2.5, 4.5);
+      }
+      const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+      this.updateLegs(dt, speedMag, false);
+      this.updateMicroMimicry(dt, cursorX, cursorY, context);
+      return;
+    }
+
+    if (this.isExiting) {
+      const tx = this.exitTargetX ?? (w + 145);
+      const ty = this.exitTargetY ?? 48;
+      const spd = this.exitSpeed ?? 62;
+      this.moveToward(tx, ty, spd, dt, w, h, 3.2, true);
+      const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+      this.updateLegs(dt, speedMag, false);
+      if (this.x >= w + 125) {
+        this.isExiting = false;
+        this.exitComplete = true;
+      }
+      return;
+    }
+
+    let plantedFourLegs = false;
+    let targetLeftSpread = 0;
+    let targetRightSpread = 0;
+    let targetLeftReach = 0;
+    let targetRightReach = 0;
+
+    // Реакция на «Живое созвездие»: разворот к центру и плавное дирижирование
+    const constEv = context.constellationEvent;
+    const isConstellationActive = Boolean(
+      constEv && (constEv.phase === 'orbit' || constEv.phase === 'climax') && typeof constEv.x === 'number'
+    );
+    if (
+      isConstellationActive &&
+      (this.state === 'corner_watch' || this.state === 'patrol' || this.state === 'corner_ambush')
+    ) {
+      this.state = 'constellation_conduct';
+      this.stateTimer = 4.0;
+      this.wingSpreadTarget = 0.55;
+    }
+
+    if (this.state === 'constellation_conduct') {
+      plantedFourLegs = true;
+      this.conductWavePhase += dt * 3.6;
+      if (isConstellationActive) {
+        const ang = Math.atan2(constEv.y - this.y, constEv.x - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 3.2));
+        if (typeof constEv.climaxHue === 'number') {
+          this.absorbedSpotHue = lerpHue(this.absorbedSpotHue, constEv.climaxHue, Math.min(1, dt * 3.0));
+          this.absorbedSpotBlend = lerp(this.absorbedSpotBlend, 0.9, Math.min(1, dt * 2.5));
+        }
+        this.stateTimer = 1.2;
+      }
+      targetLeftSpread = 0.5 + Math.sin(this.conductWavePhase) * 0.35;
+      targetRightSpread = 0.5 + Math.cos(this.conductWavePhase) * 0.35;
+      targetLeftReach = 0.38 + Math.sin(this.conductWavePhase * 1.4) * 0.25;
+      targetRightReach = 0.38 + Math.cos(this.conductWavePhase * 1.4) * 0.25;
+      if (!isConstellationActive || this.stateTimer <= 0) {
+        this.wingSpreadTarget = 0;
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'conduct_ritual') {
+      // Плавная пауза-настройка перед дирижированием: корпус спокоен, лапы мягко приподнимаются
+      plantedFourLegs = true;
+      this.conductWavePhase += dt * 2.1;
+      const breath = Math.sin(this.conductWavePhase);
+
+      targetLeftSpread = 0.16 + breath * 0.06;
+      targetRightSpread = 0.16 - breath * 0.06;
+      targetLeftReach = 0.18 + Math.sin(this.conductWavePhase * 0.85) * 0.08;
+      targetRightReach = 0.18 - Math.sin(this.conductWavePhase * 0.85) * 0.08;
+
+      if (this.stateTimer <= 0) {
+        const freshList = this.findFreeFireflies(context.fireflies, 480);
+        const pool = freshList.length >= 2 ? freshList : this.pendingConductFireflies;
+        this.pendingConductFireflies = [];
+        if (Array.isArray(pool) && pool.length >= 2) {
+          this.startConducting(pool, w, h);
+        } else {
+          this.wingSpreadTarget = 0;
+          this.chooseNextState(w, h, context);
+        }
+      }
+    } else if (this.state === 'conduct_gather') {
+      // Уверенно стоит на 4 лапах, передние лапы делают плавные волнообразные дирижёрские движения
+      plantedFourLegs = true;
+      this.conductWavePhase += dt * 3.1;
+
+      // Впитывание среднего цвета светлячков в кристаллические лезвия и глазки крыльев
+      let sinH = 0;
+      let cosH = 0;
+      let cntH = 0;
+      for (let i = 0; i < this.conductedFireflies.length; i += 1) {
+        const f = this.conductedFireflies[i];
+        if (f && typeof f.hue === 'number') {
+          const rad = (f.hue * Math.PI) / 180;
+          sinH += Math.sin(rad);
+          cosH += Math.cos(rad);
+          cntH += 1;
+        }
+      }
+      if (cntH > 0) {
+        const avgHue = ((Math.atan2(sinH, cosH) * 180) / Math.PI + 360) % 360;
+        this.absorbedSpotHue = lerpHue(this.absorbedSpotHue, avgHue, Math.min(1, dt * 3.2));
+        this.absorbedSpotBlend = lerp(this.absorbedSpotBlend, 1.0, Math.min(1, dt * 2.6));
+      }
+      const t = this.conductWavePhase + this.armRhythmSeed;
+
+      targetLeftSpread = 0.40 + Math.sin(t * 0.95) * 0.34 + Math.cos(t * 1.7) * 0.08;
+      targetRightSpread = 0.40 + Math.cos(t * 0.85) * 0.34 + Math.sin(t * 1.55) * 0.08;
+      targetLeftReach = 0.32 + Math.sin(t * 1.35 + 0.6) * 0.24;
+      targetRightReach = 0.32 + Math.cos(t * 1.2) * 0.24;
+
+      if (this.stateTimer <= 0) {
+        this.state = 'conduct_dispatch';
+        this.stateTimer = 0.65;
+        this.wingSpreadTarget = 0.85;
+      }
+    } else if (this.state === 'conduct_dispatch') {
+      plantedFourLegs = true;
+      targetLeftSpread = 0.95;
+      targetRightSpread = 0.95;
+      targetLeftReach = 0.9;
+      targetRightReach = 0.9;
+
+      if (this.stateTimer <= 0) {
+        this.dispatchFirefliesToTargets(context);
+        this.wingSpreadTarget = 0;
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'stalk_moth') {
+      const m = this.targetMoth;
+      if (!m || m.isHidden || m.isConsumed || m.isCaught || m.state === 'targeted' || m.state === 'cocooned' || m.state === 'eliminated' || (context.acidSpider && context.acidSpider.preyMoth === m)) {
+        this.targetMoth = null;
+        this.chooseNextState(w, h, context);
+      } else {
+        // Уверенный подход быстрее средней скорости моли
+        const dist = this.moveToward(m.x, m.y, 74, dt, w, h, 5.8, false);
+        targetLeftSpread = 0.24;
+        targetRightSpread = 0.24;
+        targetLeftReach = 0.22;
+        targetRightReach = 0.22;
+        if (dist <= 82) {
+          this.state = 'aim_moth';
+          this.stateTimer = randomBetween(0.32, 0.52);
+        } else if (this.stateTimer <= 0) {
+          this.targetMoth = null;
+          this.chooseNextState(w, h, context);
+        }
+      }
+    } else if (this.state === 'aim_moth') {
+      // Короткая раскачка и «натяжение» корпуса назад перед молниеносным выпадом
+      plantedFourLegs = true;
+      const m = this.targetMoth;
+      if (!m || m.isHidden || m.isConsumed || m.isCaught || m.state === 'targeted' || m.state === 'cocooned' || m.state === 'eliminated' || (context.acidSpider && context.acidSpider.preyMoth === m)) {
+        this.targetMoth = null;
+        this.chooseNextState(w, h, context);
+      } else {
+        const ang = Math.atan2(m.y - this.y, m.x - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 8.5));
+        this.armPullSurge = lerp(this.armPullSurge, -2.6, Math.min(1, dt * 9.0));
+        targetLeftSpread = 0.48;
+        targetRightSpread = 0.48;
+        targetLeftReach = -0.26;
+        targetRightReach = -0.26;
+
+        const dist = Math.hypot(m.x - this.x, m.y - this.y);
+        if (dist > 130) {
+          this.state = 'stalk_moth';
+          this.stateTimer = 3.5;
+        } else if (this.stateTimer <= 0) {
+          this.state = 'strike_moth';
+          this.stateTimer = 0.34;
+          this.wingSpreadTarget = 0.35;
+        }
+      }
+    } else if (this.state === 'strike_moth') {
+      // Резкий выпад вперёд: сначала раскрытые клешни на вылете, затем захлопывание на цели
+      plantedFourLegs = false;
+      const snapPhase = this.stateTimer < 0.14;
+      targetLeftReach = snapPhase ? 0.65 : 1.15;
+      targetRightReach = snapPhase ? 0.65 : 1.15;
+      targetLeftSpread = snapPhase ? -0.14 : 0.54;
+      targetRightSpread = snapPhase ? -0.14 : 0.54;
+
+      const m = this.targetMoth;
+      if (m && !m.isHidden && !m.isConsumed && !m.isCaught && m.state !== 'targeted' && m.state !== 'cocooned' && m.state !== 'eliminated' && !(context.acidSpider && context.acidSpider.preyMoth === m)) {
+        const dist = this.moveToward(m.x, m.y, 220, dt, w, h, 10.0, false);
+        this.armPullSurge = 6.2;
+        if (dist <= 78) {
+          this.caughtMoth = m;
+          m.isCaught = true;
+          this.targetMoth = null;
+          this.eatProgress = 0;
+          this.chewPhase = 0;
+          // Мгновенный захват: клешни резко смыкаются вокруг моли
+          this.leftArmSpread = -0.16;
+          this.rightArmSpread = -0.16;
+          this.leftArmReach = 0.42;
+          this.rightArmReach = 0.42;
+          this.wingSpreadTarget = 0;
+          this.state = 'eating_moth';
+          this.stateTimer = randomBetween(3.4, 4.8);
+          this.spawnMothDust(m.x, m.y, 8);
+        }
+      }
+      if (this.state === 'strike_moth' && this.stateTimer <= 0) {
+        this.targetMoth = null;
+        this.wingSpreadTarget = 0;
+        this.huntCooldown = randomBetween(8, 14);
+        this.startGrooming('arm');
+      }
+    } else if (this.state === 'eating_moth') {
+      // Держит тельце моли в передних лапах перед мордочкой и недолго грызёт
+      plantedFourLegs = true;
+      this.chewPhase += dt * 7.5;
+      this.eatProgress = clamp(this.eatProgress + dt * 0.25, 0, 1);
+
+      targetLeftSpread = -0.06 + Math.sin(this.chewPhase) * 0.07;
+      targetRightSpread = -0.06 - Math.sin(this.chewPhase) * 0.07;
+      targetLeftReach = 0.24 + Math.cos(this.chewPhase) * 0.07;
+      targetRightReach = 0.24 + Math.cos(this.chewPhase) * 0.07;
+
+      const chewBob = Math.sin(this.chewPhase) * 1.1;
+      const mouthPos = this.localToWorld(0, 30.5 + chewBob, this.x, this.y, this.heading);
+      if (this.caughtMoth) {
+        this.caughtMoth.x = mouthPos.x;
+        this.caughtMoth.y = mouthPos.y;
+        this.caughtMoth.angle = normalizeAngle(this.heading + Math.PI * 0.5 + Math.sin(this.chewPhase) * 0.14);
+        this.caughtMoth.eatProgress = this.eatProgress;
+        if (Math.random() < dt * 2.5) {
+          this.spawnMothDust(mouthPos.x, mouthPos.y, 2);
+        }
+      }
+
+      if (this.stateTimer <= 0 || this.eatProgress >= 1) {
+        this.releaseCaughtMoth(true);
+        this.huntCooldown = randomBetween(24, 40);
+        this.startGrooming('arm');
+      }
+    } else if (this.state === 'groom') {
+      plantedFourLegs = true;
+      this.gesturePhase += dt * 6.2;
+      const rub = Math.sin(this.gesturePhase) * 0.22;
+      if (this.groomMode === 'walking_leg') {
+        // Передняя лапа со стороны очищаемой опорной слегка помогает удерживать её у рта
+        if (this.groomSide < 0) {
+          targetLeftSpread = -0.20 + rub * 0.35;
+          targetLeftReach = 0.24 + rub * 0.5;
+          targetRightSpread = 0.12;
+          targetRightReach = 0.04;
+        } else {
+          targetRightSpread = -0.20 + rub * 0.35;
+          targetRightReach = 0.24 + rub * 0.5;
+          targetLeftSpread = 0.12;
+          targetLeftReach = 0.04;
+        }
+      } else {
+        // Чистка одной из передних лап-кос у мордочки
+        if (this.groomSide < 0) {
+          targetLeftSpread = -0.28 + rub * 0.3;
+          targetLeftReach = 0.20 + rub;
+          targetRightSpread = 0.08;
+          targetRightReach = 0.02;
+        } else {
+          targetRightSpread = -0.28 + rub * 0.3;
+          targetRightReach = 0.20 + rub;
+          targetLeftSpread = 0.08;
+          targetLeftReach = 0.02;
+        }
+      }
+      if (this.stateTimer <= 0) {
+        this.groomLegIndex = -1;
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'social_spider') {
+      // Общение с пауками жестами передних лап
+      plantedFourLegs = true;
+      this.gesturePhase += dt * 4.2;
+      if (this.socialPartner && typeof this.socialPartner.x === 'number') {
+        const ang = Math.atan2(this.socialPartner.y - this.y, this.socialPartner.x - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 3.5));
+      }
+      targetLeftSpread = 0.55 + Math.sin(this.gesturePhase) * 0.35;
+      targetRightSpread = 0.55 - Math.sin(this.gesturePhase) * 0.35;
+      targetLeftReach = 0.35 + Math.max(0, Math.sin(this.gesturePhase)) * 0.3;
+      targetRightReach = 0.35 + Math.max(0, -Math.sin(this.gesturePhase)) * 0.3;
+
+      if (this.stateTimer <= 0) {
+        this.wingSpreadTarget = 0;
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'social_crystal') {
+      // Танец-покачивание с Кристаллом
+      plantedFourLegs = true;
+      if (this.socialPartner && typeof this.socialPartner.x === 'number') {
+        const ang = Math.atan2(this.socialPartner.y - this.y, this.socialPartner.x - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 2.5));
+      }
+      targetLeftSpread = 0.22 + Math.sin(this.swayPhase) * 0.14;
+      targetRightSpread = 0.22 - Math.sin(this.swayPhase) * 0.14;
+      if (this.stateTimer <= 0) {
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'threat_display') {
+      // Дейматическая стойка угрозы: широко разведённые косы, раскрытые крылья, покачивание
+      plantedFourLegs = true;
+      this.threatPhase += dt * 4.6;
+      if (this.threatTarget && typeof this.threatTarget.x === 'number') {
+        const ang = Math.atan2(this.threatTarget.y - this.y, this.threatTarget.x - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 5.5));
+      }
+      const sway = Math.sin(this.threatPhase);
+      this.armPullSurge = lerp(this.armPullSurge, sway * 2.2, Math.min(1, dt * 8));
+      targetLeftSpread = 0.88 + sway * 0.14;
+      targetRightSpread = 0.88 - sway * 0.14;
+      targetLeftReach = 0.52 + Math.cos(this.threatPhase) * 0.15;
+      targetRightReach = 0.52 - Math.cos(this.threatPhase) * 0.15;
+
+      if (this.stateTimer <= 0) {
+        this.threatTarget = null;
+        this.wingSpreadTarget = 0;
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'corner_ambush') {
+      // Засада в правом верхнем углу («Поза ветки»): замирает, но следит глазами и бьёт близкую моль
+      const distToCorner = Math.hypot(this.homeCornerX - this.x, this.homeCornerY - this.y);
+      if (distToCorner > 22) {
+        this.moveToward(this.homeCornerX, this.homeCornerY, 34, dt, w, h, 3.6, false, this.collectWebZones(context));
+        targetLeftSpread = -0.16;
+        targetRightSpread = -0.16;
+        targetLeftReach = 0.0;
+        targetRightReach = 0.0;
+      } else {
+        plantedFourLegs = true;
+        const cornerHeading = Math.PI * 0.74;
+        this.heading = normalizeAngle(this.heading + normalizeAngle(cornerHeading - this.heading) * Math.min(1, dt * 2.4));
+        targetLeftSpread = -0.22;
+        targetRightSpread = -0.22;
+        targetLeftReach = -0.06;
+        targetRightReach = -0.06;
+
+        // Мгновенный срыв в атаку, если моль подлетела слишком близко
+        const closeMoth = this.findHuntableMoth(context.moths, 105, context.acidSpider);
+        if (closeMoth) {
+          this.targetMoth = closeMoth;
+          this.state = 'aim_moth';
+          this.stateTimer = 0.55;
+        }
+      }
+      if (this.state === 'corner_ambush' && !this.tryTriggerThreat(context, cursorX, cursorY) && this.stateTimer <= 0) {
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'wing_hop') {
+      // Короткий планирующий перелёт-прыжок с полным раскрытием крыльев
+      plantedFourLegs = false;
+      this.hopProgress = clamp(this.hopProgress + dt * 1.05, 0, 1);
+      const p = this.hopProgress;
+      const smooth = p * p * (3 - 2 * p);
+      this.flightHeight = Math.sin(p * Math.PI);
+
+      const dx = this.hopGoalX - this.hopStartX;
+      const dy = this.hopGoalY - this.hopStartY;
+      const desired = Math.atan2(dy, dx);
+      this.heading = normalizeAngle(this.heading + normalizeAngle(desired - this.heading) * Math.min(1, dt * 6.5));
+
+      this.x = lerp(this.hopStartX, this.hopGoalX, smooth);
+      this.y = lerp(this.hopStartY, this.hopGoalY, smooth);
+      this.snapLegs();
+
+      targetLeftSpread = 0.42;
+      targetRightSpread = 0.42;
+      targetLeftReach = 0.48;
+      targetRightReach = 0.48;
+
+      if (p >= 1 || this.stateTimer <= 0) {
+        this.flightHeight = 0;
+        this.wingSpreadTarget = 0;
+        this.state = 'corner_watch';
+        this.stateTimer = randomBetween(1.8, 3.2);
+      }
+    } else if (this.state === 'patrol') {
+      const webZones = this.collectWebZones(context);
+      let dist = 999;
+
+      if (this.walkStyle === 'leaf_sway') {
+        // Походка «Лист на ветру»: короткие рывки с паузами и покачиванием, лапы прижаты
+        if (this.leafPauseTimer > 0) {
+          this.leafPauseTimer -= dt;
+          plantedFourLegs = true;
+          this.armPullSurge = lerp(this.armPullSurge, 0, Math.min(1, dt * 8));
+          dist = Math.hypot(this.targetX - this.x, this.targetY - this.y);
+          targetLeftSpread = -0.18 + Math.sin(this.swayPhase) * 0.05;
+          targetRightSpread = -0.18 - Math.sin(this.swayPhase) * 0.05;
+          targetLeftReach = -0.02;
+          targetRightReach = -0.02;
+          if (this.leafPauseTimer <= 0) {
+            this.leafBurstTimer = randomBetween(0.75, 1.45);
+          }
+        } else {
+          this.leafBurstTimer -= dt;
+          this.walkPhase += dt * 5.2;
+          dist = this.moveToward(this.targetX, this.targetY, 36, dt, w, h, 3.8, false, webZones);
+          targetLeftSpread = -0.12 + Math.sin(this.walkPhase) * 0.09;
+          targetRightSpread = -0.12 - Math.sin(this.walkPhase) * 0.09;
+          targetLeftReach = 0.06;
+          targetRightReach = 0.06;
+          if (this.leafBurstTimer <= 0) {
+            this.leafPauseTimer = randomBetween(0.55, 1.15);
+          }
+        }
+      } else if (this.walkStyle === 'creep') {
+        // Крадущийся шаг: очень медленно, косы чуть разведены и нацелены вперёд
+        this.walkPhase += dt * 2.8;
+        this.armPullSurge = lerp(this.armPullSurge, 0, Math.min(1, dt * 8));
+        dist = this.moveToward(this.targetX, this.targetY, 21, dt, w, h, 3.0, false, webZones);
+        targetLeftSpread = 0.16 + Math.sin(this.walkPhase) * 0.06;
+        targetRightSpread = 0.16 - Math.sin(this.walkPhase) * 0.06;
+        targetLeftReach = 0.28 + Math.cos(this.walkPhase) * 0.06;
+        targetRightReach = 0.28 - Math.cos(this.walkPhase) * 0.06;
+      } else {
+        // Деловой шаг с опорой на передние лапы: вынос -> зацеп -> подтягивание
+        this.walkPhase += dt * 4.6;
+        const leftCycle = (this.walkPhase / (Math.PI * 2)) % 1;
+        const rightCycle = ((this.walkPhase + Math.PI) / (Math.PI * 2)) % 1;
+
+        const calcArmStep = (c) => {
+          if (c < 0.38) {
+            const f = c / 0.38;
+            return { reach: lerp(-0.12, 0.72, f), spread: lerp(-0.08, 0.26, f), pull: 0 };
+          }
+          if (c < 0.82) {
+            const f = (c - 0.38) / 0.44;
+            return { reach: lerp(0.72, -0.12, f), spread: lerp(0.26, -0.08, f), pull: Math.sin(f * Math.PI) };
+          }
+          return { reach: -0.12, spread: -0.08, pull: 0 };
+        };
+
+        const leftStep = calcArmStep(leftCycle);
+        const rightStep = calcArmStep(rightCycle);
+        const stepPullPower = Math.max(leftStep.pull, rightStep.pull);
+
+        this.armPullSurge = lerp(this.armPullSurge, stepPullPower * 2.4, Math.min(1, dt * 10));
+        dist = this.moveToward(this.targetX, this.targetY, 40 + stepPullPower * 18, dt, w, h, 4.2, false, webZones);
+
+        targetLeftSpread = leftStep.spread;
+        targetRightSpread = rightStep.spread;
+        targetLeftReach = leftStep.reach;
+        targetRightReach = rightStep.reach;
+      }
+
+      if (!this.tryTriggerThreat(context, cursorX, cursorY) && (dist <= 16 || this.stateTimer <= 0)) {
+        this.armPullPhase = 0;
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'curious_cursor') {
+      // Любопытство к неподвижному курсору: 1–2 осторожных шага и изучение усиками
+      const hasCursor = typeof cursorX === 'number' && typeof cursorY === 'number';
+      const distC = hasCursor ? Math.hypot(cursorX - this.x, cursorY - this.y) : 999;
+      if (!hasCursor || distC > 220 || this.cursorStillTimer < 0.2) {
+        this.chooseNextState(w, h, context);
+      } else if (distC > 92) {
+        this.moveToward(cursorX, cursorY, 20, dt, w, h, 3.4, false, this.collectWebZones(context));
+        targetLeftSpread = 0.08;
+        targetRightSpread = 0.08;
+        targetLeftReach = 0.22;
+        targetRightReach = 0.22;
+      } else {
+        plantedFourLegs = true;
+        const ang = Math.atan2(cursorY - this.y, cursorX - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 3.8));
+        targetLeftSpread = -0.06 + Math.sin(this.time * 2.6) * 0.08;
+        targetRightSpread = -0.06 - Math.sin(this.time * 2.6) * 0.08;
+        targetLeftReach = 0.14;
+        targetRightReach = 0.14;
+      }
+      if (this.state === 'curious_cursor' && !this.tryTriggerThreat(context, cursorX, cursorY) && this.stateTimer <= 0) {
+        this.chooseNextState(w, h, context);
+      }
+      } else if (this.state === 'inspect_hole') {
+      const hole = this.inspectHoleTarget;
+      const idleSpeedMul = 1 - clamp(context.idleBlend || 0, 0, 1) * 0.25;
+      if (!hole) {
+        this.chooseNextState(w, h, context);
+      } else {
+        const distH = Math.hypot(hole.x - this.x, hole.y - this.y);
+        if (distH > 68) {
+          this.moveToward(hole.x, hole.y, 26 * idleSpeedMul, dt, w, h, 3.4, false, this.collectWebZones(context));
+          targetLeftSpread = 0.06;
+          targetRightSpread = 0.06;
+          targetLeftReach = 0.24;
+          targetRightReach = 0.24;
+        } else {
+          plantedFourLegs = true;
+          const ang = Math.atan2(hole.y - this.y, hole.x - this.x);
+          this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 3.0));
+          targetLeftSpread = -0.04 + Math.sin(this.time * 2.2) * 0.08;
+          targetRightSpread = -0.04 - Math.sin(this.time * 2.2) * 0.08;
+          targetLeftReach = 0.16;
+          targetRightReach = 0.16;
+        }
+        if (this.stateTimer <= 0) {
+          this.inspectHoleTarget = null;
+          this.chooseNextState(w, h, context);
+        }
+      }
+    } else {
+      // 'corner_watch' — активный осмотр территории с плавными доворотами и разминкой крыльев
+      this.armPullSurge = lerp(this.armPullSurge, 0, Math.min(1, dt * 6));
+      this.watchShiftTimer -= dt;
+      if (this.watchShiftTimer <= 0) {
+        this.watchShiftTimer = randomBetween(1.3, 2.5);
+        this.watchTargetHeading = normalizeAngle(this.heading + randomBetween(-0.65, 0.65));
+      }
+      const prevH = this.heading;
+      const hDiff = normalizeAngle(this.watchTargetHeading - this.heading);
+      this.heading = normalizeAngle(this.heading + hDiff * Math.min(1, dt * 2.2));
+      const dH = normalizeAngle(this.heading - prevH);
+      this.turnRateActual = dt > 0 ? Math.abs(dH) / dt : 0;
+      this.turnSignedRate = dt > 0 ? dH / dt : 0;
+
+      // Разминка крыльев в покое: короткое приоткрытие на 28% и складывание
+      if (this.wingStretchActive > 0) {
+        this.wingStretchActive -= dt;
+        this.wingSpreadTarget = this.wingStretchActive > 0.35 ? 0.3 : 0;
+      } else if (this.wingSpreadTarget <= 0.05) {
+        this.wingStretchTimer -= dt;
+        if (this.wingStretchTimer <= 0) {
+          this.wingStretchActive = 1.05;
+          this.wingStretchTimer = randomBetween(10, 20);
+        }
+      }
+
+      targetLeftSpread = -0.14 + Math.sin(this.time * 2.1) * 0.11;
+      targetRightSpread = -0.14 + Math.cos(this.time * 1.85) * 0.11;
+      targetLeftReach = 0.04 + Math.sin(this.time * 1.7 + 0.8) * 0.09;
+      targetRightReach = 0.04 + Math.cos(this.time * 1.55) * 0.09;
+      plantedFourLegs = true;
+
+      if (this.wingSpreadTarget > 0 && this.wingStretchActive <= 0 && this.stateTimer < 0.8) {
+        this.wingSpreadTarget = 0;
+      }
+
+      // Любопытство к неподвижному курсору неподалёку
+      if (
+        this.cursorCuriousCooldown <= 0 &&
+        this.cursorStillTimer >= 2.2 &&
+        typeof cursorX === 'number' &&
+        typeof cursorY === 'number'
+      ) {
+        const distC = Math.hypot(cursorX - this.x, cursorY - this.y);
+        if (distC >= 95 && distC <= 190) {
+          this.state = 'curious_cursor';
+          this.stateTimer = randomBetween(2.8, 4.4);
+          this.cursorCuriousCooldown = randomBetween(22, 38);
+        }
+      }
+
+      // Если моль пролетает близко во время осмотра — сразу переходим к охоте
+      if (this.state === 'corner_watch' && this.huntCooldown <= 0) {
+        const nearMoth = this.findHuntableMoth(context.moths, 155, context.acidSpider);
+        if (nearMoth) {
+          this.targetMoth = nearMoth;
+          this.state = Math.hypot(nearMoth.x - this.x, nearMoth.y - this.y) <= 85 ? 'aim_moth' : 'stalk_moth';
+          this.stateTimer = this.state === 'aim_moth' ? 0.38 : 4.5;
+        }
+      }
+
+      if (this.state === 'corner_watch' && !this.tryTriggerThreat(context, cursorX, cursorY) && this.stateTimer <= 0) {
+        this.chooseNextState(w, h, context);
+      }
+    }
+
+    const armSpreadRate = this.state === 'strike_moth' ? 22.0 : 8.5;
+    const armReachRate = this.state === 'strike_moth' ? 24.0 : 9.5;
+    this.leftArmSpread = lerp(this.leftArmSpread, targetLeftSpread, Math.min(1, dt * armSpreadRate));
+    this.rightArmSpread = lerp(this.rightArmSpread, targetRightSpread, Math.min(1, dt * armSpreadRate));
+    this.leftArmReach = lerp(this.leftArmReach, targetLeftReach, Math.min(1, dt * armReachRate));
+    this.rightArmReach = lerp(this.rightArmReach, targetRightReach, Math.min(1, dt * armReachRate));
+
+    // Отслеживаем неподвижность курсора для любопытства и резких движений
+    if (typeof cursorX === 'number' && typeof cursorY === 'number') {
+      const moved = (this.lastCursorX !== null && this.lastCursorY !== null)
+        ? Math.hypot(cursorX - this.lastCursorX, cursorY - this.lastCursorY)
+        : 99;
+      this.cursorStillTimer = moved < 2.5 ? this.cursorStillTimer + dt : 0;
+      this.lastCursorX = cursorX;
+      this.lastCursorY = cursorY;
+    } else {
+      this.cursorStillTimer = 0;
+    }
+
+    // Плавное возвращение впитанного цвета лезвий к родному spotHue вне дирижирования
+    if (this.state !== 'conduct_gather' && this.state !== 'conduct_dispatch' && this.state !== 'constellation_conduct') {
+      this.absorbedSpotBlend = lerp(this.absorbedSpotBlend, 0, Math.min(1, dt * 0.45));
+    }
+
+    const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+    this.updateLegs(dt, speedMag, plantedFourLegs);
+    this.updateMicroMimicry(dt, cursorX, cursorY, context);
+  }
+
+  drawRaptorialArm(ctx, side, spread, reach) {
+    const m = this.morph;
+    const glow = clamp(this.crystalGlow || 0, 0, 1);
+    const activeSpotHue = lerpHue(
+      m.spotHue,
+      this.absorbedSpotHue ?? m.spotHue,
+      clamp(this.absorbedSpotBlend || 0, 0, 1)
+    );
+
+    // В покое локти максимально прижаты к корпусу, а при ходьбе/жестах раскрываются
+    const openSpread = clamp((spread + 0.18) / 1.18, 0, 1.25);
+    const coxaX = side * (3.2 + openSpread * 12.8);
+    const coxaY = -4.6 + reach * 8.2;
+    const femurAngle = -side * (0.02 + spread * 0.54 - reach * 0.18);
+    const femurLen = 22.8 + reach * 6.4;
+    const tibiaLen = 15.8 + reach * 4.4;
+
+    ctx.save();
+    ctx.translate(side * 3.0, 16.6);
+
+    // 1. Тазик (coxa) — мощное плечо, прижатое к корпусу в покое
+    ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 28), 0.94);
+    ctx.lineWidth = 3.1;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(coxaX, coxaY);
+    ctx.stroke();
+
+    ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 4, 14, 48));
+    ctx.lineWidth = 1.75;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(coxaX, coxaY);
+    ctx.stroke();
+
+    // Сустав «локтя»
+    ctx.fillStyle = hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 4, 16, 52));
+    ctx.beginPath();
+    ctx.arc(coxaX, coxaY, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Бедро-лезвие (femur) — у dusk_bark гранёный кристалл, у остальных органическое лезвие
+    ctx.translate(coxaX, coxaY);
+    ctx.rotate(femurAngle);
+
+    if (m.id === 'dusk_bark') {
+      // В покое — дымчатый тёмный кристалл; мягкий голубой появляется только при использовании (если нет впитанного цвета)
+      const bladeUse = clamp((glow - 0.12) / 0.65, 0, 1);
+      const absorb = clamp(this.absorbedSpotBlend || 0, 0, 1);
+      const activeMix = Math.max(bladeUse, absorb);
+      const bladeSat = lerp(lerp(10, 40, bladeUse), 68, absorb);
+      const edgeSat = lerp(lerp(14, 48, bladeUse), 78, absorb);
+
+      const crystGrad = ctx.createLinearGradient(0, 0, side * 3.2, femurLen);
+      crystGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 10, 36), 0.96));
+      crystGrad.addColorStop(0.4, hslToString(activeSpotHue, bladeSat, lerp(28, 48, activeMix), 0.88));
+      crystGrad.addColorStop(1.0, hslToString(activeSpotHue, clamp(bladeSat + 6, 10, 76), lerp(42, 64, activeMix), 0.94));
+
+      ctx.fillStyle = crystGrad;
+      ctx.strokeStyle = hslToString(activeSpotHue, edgeSat, lerp(48, 72, activeMix), 0.62 + activeMix * 0.32);
+      ctx.lineWidth = 0.75;
+      ctx.beginPath();
+      // Узкий внешний обух и острый вытянутый кончик
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-side * 1.15, femurLen * 0.32);
+      ctx.lineTo(-side * 0.95, femurLen * 0.72);
+      ctx.lineTo(side * 0.75, femurLen * 1.04);
+      // Внутренняя режущая кромка с острыми хищными зазубринами к локтю
+      ctx.lineTo(side * 2.1, femurLen * 0.88);
+      ctx.lineTo(side * 3.6, femurLen * 0.78);
+      ctx.lineTo(side * 1.85, femurLen * 0.76);
+      ctx.lineTo(side * 4.1, femurLen * 0.62);
+      ctx.lineTo(side * 1.9, femurLen * 0.59);
+      ctx.lineTo(side * 3.8, femurLen * 0.44);
+      ctx.lineTo(side * 1.75, femurLen * 0.42);
+      ctx.lineTo(side * 3.1, femurLen * 0.28);
+      ctx.lineTo(side * 1.25, femurLen * 0.25);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Тонкая световая грань вдоль лезвия
+      ctx.fillStyle = hslToString(activeSpotHue, edgeSat, lerp(58, 78, activeMix), 0.22 + activeMix * 0.36);
+      ctx.beginPath();
+      ctx.moveTo(side * 0.15, femurLen * 0.08);
+      ctx.lineTo(side * 1.55, femurLen * 0.46);
+      ctx.lineTo(side * 0.75, femurLen * 1.02);
+      ctx.lineTo(side * 0.1, femurLen * 0.54);
+      ctx.closePath();
+      ctx.fill();
+
+      // Центральное ребро огранки
+      ctx.strokeStyle = hslToString(activeSpotHue, edgeSat, lerp(62, 82, activeMix), 0.38 + activeMix * 0.4);
+      ctx.lineWidth = 0.48;
+      ctx.beginPath();
+      ctx.moveTo(0, 0.5);
+      ctx.lineTo(side * 0.45, femurLen * 0.55);
+      ctx.lineTo(side * 0.75, femurLen * 1.03);
+      ctx.stroke();
+    } else {
+      const bladeGrad = ctx.createLinearGradient(0, 0, side * 5.0, femurLen);
+      bladeGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 12, 44)));
+      bladeGrad.addColorStop(0.55, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 3, 18, 54)));
+      bladeGrad.addColorStop(1.0, hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 4, 22, 62)));
+
+      ctx.fillStyle = bladeGrad;
+      ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 26), 0.94);
+      ctx.lineWidth = 0.95;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(side * 5.6, femurLen * 0.46, side * 1.2, femurLen);
+      ctx.quadraticCurveTo(-side * 3.0, femurLen * 0.5, 0, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Полупрозрачная кристаллическая грань по внутреннему краю лезвия (откликается на crystalGlow)
+      const crystAlpha = 0.24 + glow * 0.44;
+      ctx.fillStyle = hslToString(activeSpotHue, clamp(m.spotSat * (0.45 + glow * 0.55), 24, 88), clamp(m.spotLit + glow * 14, 42, 76), crystAlpha);
+      ctx.beginPath();
+      ctx.moveTo(side * 0.6, femurLen * 0.14);
+      ctx.quadraticCurveTo(side * 4.8, femurLen * 0.48, side * 1.2, femurLen * 0.96);
+      ctx.quadraticCurveTo(side * 1.8, femurLen * 0.52, side * 0.6, femurLen * 0.14);
+      ctx.closePath();
+      ctx.fill();
+
+      // Острые зубцы вдоль режущего края бедра, заострённые в обратную сторону (к локтю)
+      ctx.fillStyle = hslToString(activeSpotHue, clamp(m.spotSat * (0.35 + glow * 0.65), 20, 88), clamp(m.spotLit + 8, 38, 76), 0.8 + glow * 0.18);
+      ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 24), 0.85);
+      ctx.lineWidth = 0.45;
+      for (let s = 1; s <= 5; s += 1) {
+        const sy = femurLen * (0.24 + s * 0.13);
+        const spLen = s === 3 ? 3.6 : 2.8;
+        ctx.beginPath();
+        ctx.moveTo(side * 2.2, sy + 0.9);
+        ctx.lineTo(side * (2.2 + spLen), sy - 1.9);
+        ctx.lineTo(side * 2.1, sy - 0.7);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // 3. Голень-крюк (tibia) — в покое плотно прижата к шипастой части бедра, при выносе раскрывается
+    ctx.translate(side * 1.0, femurLen);
+    const reachOpen = clamp(reach, 0, 1);
+    const tibiaRot = side * lerp(2.86, 1.52, reachOpen);
+    ctx.rotate(tibiaRot);
+
+    ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 28), 0.92);
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(side * 1.6, tibiaLen * 0.52, -side * 1.2, tibiaLen);
+    ctx.stroke();
+
+    ctx.strokeStyle = hslToString(activeSpotHue, clamp(m.spotSat * (0.35 + glow * 0.65), 20, 88), clamp(m.spotLit + 6, 36, 74), 0.62 + glow * 0.34);
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(0, 0.5);
+    ctx.quadraticCurveTo(side * 1.3, tibiaLen * 0.52, -side * 1.2, tibiaLen);
+    ctx.stroke();
+
+    // Мелкие разноразмерные зазубринки вдоль внутренней кромки лезвия + обратный зубец-гарпун у кончика
+    const barbSpecs = [
+      { t: 0.24, len: 1.35, back: 1.1 },
+      { t: 0.39, len: 1.95, back: 1.55 },
+      { t: 0.53, len: 1.45, back: 1.2 },
+      { t: 0.68, len: 2.15, back: 1.75 },
+      { t: 0.84, len: 2.85, back: 2.65 } // выраженный гарпунный зубец у кончика
+    ];
+    ctx.fillStyle = hslToString(activeSpotHue, clamp(m.spotSat * (0.45 + glow * 0.55), 24, 90), clamp(m.spotLit + 10, 42, 80), 0.88 + glow * 0.12);
+    ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 24), 0.85);
+    ctx.lineWidth = 0.4;
+    for (let b = 0; b < barbSpecs.length; b += 1) {
+      const sp = barbSpecs[b];
+      const u = 1 - sp.t;
+      // Точка на квадратичной кривой голени
+      const bx = 2 * u * sp.t * (side * 1.4) + sp.t * sp.t * (-side * 1.2);
+      const by = 2 * u * sp.t * (tibiaLen * 0.52) + sp.t * sp.t * tibiaLen;
+      ctx.beginPath();
+      ctx.moveTo(bx, by + 0.55);
+      ctx.lineTo(bx - side * sp.len, by - sp.back);
+      ctx.lineTo(bx, by - 0.55);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Тонкая лапка-коготок, вытянутая наружу
+    ctx.fillStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 4, 6, 34), 0.94);
+    ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 24), 0.9);
+    ctx.lineWidth = 0.45;
+    ctx.beginPath();
+    ctx.moveTo(-side * 0.4, 0.8);
+    ctx.lineTo(-side * 3.0, -1.8);
+    ctx.lineTo(side * 0.5, -0.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  draw(ctx, _options = {}) {
+    if (this.exitComplete) return;
+
+    const m = this.morph;
+    const swayOffset = Math.sin(this.swayPhase) * this.swayAmount;
+    const bodyX = this.x - Math.sin(this.heading) * swayOffset;
+    const bodyY = this.y + Math.cos(this.heading) * swayOffset;
+    const tOpen = clamp(this.tegminaOpenBlend, 0, 1);
+    const hOpen = clamp(this.hindWingOpenBlend, 0, 1);
+    const activeSpotHue = lerpHue(
+      m.spotHue,
+      this.absorbedSpotHue ?? m.spotHue,
+      clamp(this.absorbedSpotBlend || 0, 0, 1)
+    );
+    const hopScale = 1 + clamp(this.flightHeight || 0, 0, 1) * 0.14;
+
+    const ambushAlpha = m.id === 'dusk_bark' ? 0.48 : 0.72;
+    const manifestAlpha = clamp(this.manifestBlend ?? 1.0, 0.12, 1.0);
+
+    ctx.save();
+    ctx.globalAlpha = lerp(1.0, ambushAlpha, clamp(this.ambushBlend || 0, 0, 1)) * manifestAlpha;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // 1. 4 несущие ходильные лапы: утолщённое бедро, сужающаяся голень, тарзус, суставы, шипы и коготки
+    const sc = this.scale;
+    const darkOutline = hslToString(m.bodyHue, clamp(m.bodySat - 4, 8, 45), clamp(m.bodyLit - 9, 4, 24), 0.78);
+    const reliefColor = hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 12, 22, 62), 0.56);
+
+    for (let i = 0; i < this.legConfigs.length; i += 1) {
+      const cfg = this.legConfigs[i];
+      const leg = this.legs[i];
+      const hip = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading);
+      const fx = leg.footX;
+      const fy = leg.footY - leg.liftHeight;
+
+      // Щиколотка (переход от голени к тонкой лапке-тарзусу)
+      const liftFlex = leg.stepping ? Math.sin(leg.stepProgress * Math.PI) : 0;
+      const ankleX = lerp(fx, hip.x, 0.14 + liftFlex * 0.06);
+      const ankleY = lerp(fy, hip.y, 0.14 + liftFlex * 0.06) - liftFlex * 2.2 * sc;
+
+      const bendSign = cfg.side === 1 ? -1 : 1;
+      const joint = solveJoint(
+        hip.x,
+        hip.y,
+        ankleX,
+        ankleY,
+        cfg.seg1 * sc,
+        cfg.seg2 * 0.88 * sc,
+        bendSign
+      );
+
+      const legGrad = ctx.createLinearGradient(hip.x, hip.y, fx, fy);
+      legGrad.addColorStop(0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 2, 10, 44)));
+      legGrad.addColorStop(0.5, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit - 2, 14, 52)));
+      legGrad.addColorStop(1, hslToString(m.petalHue, m.petalSat, clamp(m.petalLit - 6, 16, 56)));
+
+      // Бедро: выраженное утолщение в средней части и сужение к колену
+      const femDx = joint.jointX - hip.x;
+      const femDy = joint.jointY - hip.y;
+      const femLen = Math.hypot(femDx, femDy) || 1;
+      const femNx = -femDy / femLen;
+      const femNy = femDx / femLen;
+      const femMidX = lerp(hip.x, joint.jointX, 0.42);
+      const femMidY = lerp(hip.y, joint.jointY, 0.42);
+      const isRear = cfg.forwardPull < 0;
+      const femBulge = (isRear ? 2.15 : 1.8) * sc;
+
+      ctx.fillStyle = darkOutline;
+      ctx.beginPath();
+      ctx.moveTo(hip.x + femNx * 1.15 * sc, hip.y + femNy * 1.15 * sc);
+      ctx.quadraticCurveTo(femMidX + femNx * (femBulge + 0.4 * sc), femMidY + femNy * (femBulge + 0.4 * sc), joint.jointX + femNx * 0.9 * sc, joint.jointY + femNy * 0.9 * sc);
+      ctx.lineTo(joint.jointX - femNx * 0.9 * sc, joint.jointY - femNy * 0.9 * sc);
+      ctx.quadraticCurveTo(femMidX - femNx * (femBulge + 0.4 * sc), femMidY - femNy * (femBulge + 0.4 * sc), hip.x - femNx * 1.15 * sc, hip.y - femNy * 1.15 * sc);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = legGrad;
+      ctx.beginPath();
+      ctx.moveTo(hip.x + femNx * 0.85 * sc, hip.y + femNy * 0.85 * sc);
+      ctx.quadraticCurveTo(femMidX + femNx * femBulge, femMidY + femNy * femBulge, joint.jointX + femNx * 0.65 * sc, joint.jointY + femNy * 0.65 * sc);
+      ctx.lineTo(joint.jointX - femNx * 0.65 * sc, joint.jointY - femNy * 0.65 * sc);
+      ctx.quadraticCurveTo(femMidX - femNx * femBulge, femMidY - femNy * femBulge, hip.x - femNx * 0.85 * sc, hip.y - femNy * 0.85 * sc);
+      ctx.closePath();
+      ctx.fill();
+
+      // Голень: плавное сужение от колена к щиколотке
+      const tibDx = ankleX - joint.jointX;
+      const tibDy = ankleY - joint.jointY;
+      const tibLen = Math.hypot(tibDx, tibDy) || 1;
+      const tibNx = -tibDy / tibLen;
+      const tibNy = tibDx / tibLen;
+
+      ctx.fillStyle = darkOutline;
+      ctx.beginPath();
+      ctx.moveTo(joint.jointX + tibNx * 0.95 * sc, joint.jointY + tibNy * 0.95 * sc);
+      ctx.lineTo(ankleX + tibNx * 0.55 * sc, ankleY + tibNy * 0.55 * sc);
+      ctx.lineTo(ankleX - tibNx * 0.55 * sc, ankleY - tibNy * 0.55 * sc);
+      ctx.lineTo(joint.jointX - tibNx * 0.95 * sc, joint.jointY - tibNy * 0.95 * sc);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = legGrad;
+      ctx.beginPath();
+      ctx.moveTo(joint.jointX + tibNx * 0.7 * sc, joint.jointY + tibNy * 0.7 * sc);
+      ctx.lineTo(ankleX + tibNx * 0.36 * sc, ankleY + tibNy * 0.36 * sc);
+      ctx.lineTo(ankleX - tibNx * 0.36 * sc, ankleY - tibNy * 0.36 * sc);
+      ctx.lineTo(joint.jointX - tibNx * 0.7 * sc, joint.jointY - tibNy * 0.7 * sc);
+      ctx.closePath();
+      ctx.fill();
+
+      // Тарзус (тонкая гибкая лапка от щиколотки до опоры)
+      ctx.strokeStyle = darkOutline;
+      ctx.lineWidth = 1.15 * sc;
+      ctx.beginPath();
+      ctx.moveTo(ankleX, ankleY);
+      ctx.lineTo(fx, fy);
+      ctx.stroke();
+
+      ctx.strokeStyle = legGrad;
+      ctx.lineWidth = 0.72 * sc;
+      ctx.beginPath();
+      ctx.moveTo(ankleX, ankleY);
+      ctx.lineTo(fx, fy);
+      ctx.stroke();
+
+      // Хитиновый рельеф по центру бедра и голени
+      ctx.strokeStyle = reliefColor;
+      ctx.lineWidth = 0.52 * sc;
+      ctx.beginPath();
+      ctx.moveTo(hip.x, hip.y);
+      ctx.lineTo(joint.jointX, joint.jointY);
+      ctx.lineTo(ankleX, ankleY);
+      ctx.stroke();
+
+      // Детали на лапах под морфу: лепестковые манжеты (orchid), тройные шипы (emerald) или одиночный шип (dusk)
+      const thornDir = cfg.side;
+      if (m.id === 'orchid_petal') {
+        // Округлый лепестковый вырост-манжета на бедре (как у орхидейного богомола)
+        const lobeStartX = lerp(hip.x, joint.jointX, 0.22);
+        const lobeStartY = lerp(hip.y, joint.jointY, 0.22);
+        const lobeMidX = lerp(hip.x, joint.jointX, 0.52);
+        const lobeMidY = lerp(hip.y, joint.jointY, 0.52);
+        const lobeEndX = lerp(hip.x, joint.jointX, 0.84);
+        const lobeEndY = lerp(hip.y, joint.jointY, 0.84);
+        const lobeW = (isRear ? 4.6 : 3.8) * sc;
+
+        ctx.fillStyle = hslToString(m.petalHue, clamp(m.petalSat + 8, 26, 62), clamp(m.petalLit + 6, 30, 66), 0.84);
+        ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 6, 8, 32), 0.65);
+        ctx.lineWidth = 0.65 * sc;
+        ctx.beginPath();
+        ctx.moveTo(lobeStartX, lobeStartY);
+        ctx.quadraticCurveTo(
+          lobeMidX + femNx * thornDir * lobeW,
+          lobeMidY + femNy * thornDir * lobeW,
+          lobeEndX,
+          lobeEndY
+        );
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (m.id === 'emerald_leaf') {
+        // Три острых древесных шипа на бедре + шип на голени
+        ctx.fillStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 4, 14, 46), 0.92);
+        for (const [frac, hMul, dirSign] of [[0.32, 2.5, 1], [0.56, 3.1, 1], [0.76, 2.2, -1]]) {
+          const tx = lerp(hip.x, joint.jointX, frac);
+          const ty = lerp(hip.y, joint.jointY, frac);
+          const d = thornDir * dirSign;
+          ctx.beginPath();
+          ctx.moveTo(tx - (femDx / femLen) * 1.15 * sc, ty - (femDy / femLen) * 1.15 * sc);
+          ctx.lineTo(tx + femNx * d * hMul * sc + (femDx / femLen) * 1.0 * sc, ty + femNy * d * hMul * sc + (femDy / femLen) * 1.0 * sc);
+          ctx.lineTo(tx + (femDx / femLen) * 1.15 * sc, ty + (femDy / femLen) * 1.15 * sc);
+          ctx.closePath();
+          ctx.fill();
+        }
+        const tibTx = lerp(joint.jointX, ankleX, 0.46);
+        const tibTy = lerp(joint.jointY, ankleY, 0.46);
+        ctx.beginPath();
+        ctx.moveTo(tibTx - (tibDx / tibLen) * 0.9 * sc, tibTy - (tibDy / tibLen) * 0.9 * sc);
+        ctx.lineTo(tibTx + tibNx * thornDir * 2.0 * sc + (tibDx / tibLen) * 0.8 * sc, tibTy + tibNy * thornDir * 2.0 * sc + (tibDy / tibLen) * 0.8 * sc);
+        ctx.lineTo(tibTx + (tibDx / tibLen) * 0.9 * sc, tibTy + (tibDy / tibLen) * 0.9 * sc);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        const thornX = lerp(hip.x, joint.jointX, 0.54);
+        const thornY = lerp(hip.y, joint.jointY, 0.54);
+        ctx.fillStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 4, 14, 46), 0.9);
+        ctx.beginPath();
+        ctx.moveTo(thornX - (femDx / femLen) * 1.1 * sc, thornY - (femDy / femLen) * 1.1 * sc);
+        ctx.lineTo(thornX + femNx * thornDir * 2.4 * sc + (femDx / femLen) * 0.9 * sc, thornY + femNy * thornDir * 2.4 * sc + (femDy / femLen) * 0.9 * sc);
+        ctx.lineTo(thornX + (femDx / femLen) * 1.1 * sc, thornY + (femDy / femLen) * 1.1 * sc);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Суставные узлы (колено и щиколотка)
+      ctx.fillStyle = darkOutline;
+      ctx.beginPath();
+      ctx.arc(joint.jointX, joint.jointY, 1.35 * sc, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 6, 18, 56));
+      ctx.beginPath();
+      ctx.arc(joint.jointX, joint.jointY, 0.95 * sc, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = hslToString(m.petalHue, m.petalSat, clamp(m.petalLit - 4, 16, 52));
+      ctx.beginPath();
+      ctx.arc(ankleX, ankleY, 0.72 * sc, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Пара острых коготков на кончике лапки
+      const footAng = Math.atan2(fy - ankleY, fx - ankleX);
+      const clawLen = 2.2 * sc;
+      ctx.strokeStyle = darkOutline;
+      ctx.lineWidth = 0.75 * sc;
+      ctx.beginPath();
+      ctx.moveTo(fx, fy);
+      ctx.lineTo(fx + Math.cos(footAng - 0.5) * clawLen, fy + Math.sin(footAng - 0.5) * clawLen);
+      ctx.moveTo(fx, fy);
+      ctx.lineTo(fx + Math.cos(footAng + 0.5) * clawLen, fy + Math.sin(footAng + 0.5) * clawLen);
+      ctx.stroke();
+    }
+
+    // 2. Корпус, крылья и голова в локальных координатах (+Y вперёд, -Y назад)
+    ctx.translate(bodyX + Math.cos(this.heading) * this.stepSurge * this.scale, bodyY + Math.sin(this.heading) * this.stepSurge * this.scale);
+    ctx.rotate(this.heading - Math.PI * 0.5 + this.bodyRoll);
+    ctx.scale(this.scale * hopScale, this.scale * hopScale);
+
+    // 2.1. Подвижный стык брюшка и крыльев со спинкой (шарнир в y = -3)
+    ctx.save();
+    ctx.translate(0, -3.0);
+    ctx.rotate(this.bodyBend);
+    ctx.translate(0, 3.0);
+
+    // Более длинное и полное брюшко с градиентом в палитре текущей морфы
+    const abdGrad = ctx.createLinearGradient(0, -53, 0, -2);
+    abdGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 5, 6, 32)));
+    abdGrad.addColorStop(0.42, hslToString(m.bodyHue, clamp(m.bodySat + 4, 14, 52), clamp(m.bodyLit + 4 + tOpen * 5, 12, 46)));
+    abdGrad.addColorStop(0.78, hslToString(m.accentHue, clamp(m.accentSat + 4, 18, 56), clamp(m.accentLit + tOpen * 6, 16, 54)));
+    abdGrad.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 2, 10, 40)));
+
+    ctx.fillStyle = abdGrad;
+    ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 28), 0.9);
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-3.0, -2.5);
+    ctx.bezierCurveTo(-8.2, -13.0, -8.6, -31.5, -4.0, -43.5);
+    ctx.quadraticCurveTo(-1.6, -49.5, 0, -52.5);
+    ctx.quadraticCurveTo(1.6, -49.5, 4.0, -43.5);
+    ctx.bezierCurveTo(8.6, -31.5, 8.2, -13.0, 3.0, -2.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Поперечные сегменты брюшка в тон морфы
+    const segYs = [-10, -17, -24, -31, -38, -44, -48];
+    const segWs = [5.8, 6.7, 6.6, 5.7, 4.3, 2.7, 1.3];
+    const segVis = lerp(0.55, 1.0, tOpen);
+    for (let s = 0; s < segYs.length; s += 1) {
+      const sy = segYs[s];
+      const sw = segWs[s];
+      ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 24), 0.62 * segVis);
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(-sw, sy);
+      ctx.quadraticCurveTo(0, sy - 1.3, sw, sy);
+      ctx.stroke();
+
+      ctx.strokeStyle = hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 6, 22, 62), 0.34 * segVis);
+      ctx.lineWidth = 0.55;
+      ctx.beginPath();
+      ctx.moveTo(-sw * 0.82, sy + 0.75);
+      ctx.quadraticCurveTo(0, sy - 0.35, sw * 0.82, sy + 0.75);
+      ctx.stroke();
+    }
+
+    // Два острых церка на заострённом кончике брюшка
+    ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 8, 6, 32), 0.92);
+    ctx.lineWidth = 0.85;
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(side * 0.9, -51.2);
+      ctx.lineTo(side * 3.0, -56.0);
+      ctx.stroke();
+    }
+
+    // 2.1.5. Гранёный кристалл-гребень на брюшке у dusk_bark (прячется под надкрыльями, открывается при их раскрытии)
+    if (m.id === 'dusk_bark' && tOpen > 0.04) {
+      const glow = clamp(this.crystalGlow || 0, 0, 1);
+      const breathe = 0.75 + 0.25 * Math.sin(this.time * 2.2);
+      const vis = clamp(tOpen * 1.15, 0, 1) * clamp(0.7 + glow * 0.3, 0.7, 1.0) * breathe;
+
+      // Два боковых малых осколка кристалла
+      for (const side of [-1, 1]) {
+        ctx.fillStyle = hslToString(activeSpotHue, clamp(m.spotSat * 0.85, 42, 88), clamp(m.spotLit - 4 + glow * 14, 34, 72), 0.82 * vis);
+        ctx.strokeStyle = hslToString(activeSpotHue, 90, 78, 0.58 * vis);
+        ctx.lineWidth = 0.55;
+        ctx.beginPath();
+        ctx.moveTo(side * 1.2, -26.5);
+        ctx.lineTo(side * 4.4, -33.0);
+        ctx.lineTo(side * 2.6, -40.5);
+        ctx.lineTo(side * 0.9, -35.0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Центральная вытянутая кристаллическая призма
+      const crestGrad = ctx.createLinearGradient(0, -20, 0, -47);
+      crestGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 4, 14, 38), 0.92 * vis));
+      crestGrad.addColorStop(0.42, hslToString(activeSpotHue, clamp(m.spotSat, 48, 92), clamp(m.spotLit + glow * 12, 40, 74), 0.9 * vis));
+      crestGrad.addColorStop(1.0, hslToString(activeSpotHue, 94, clamp(m.spotLit + 20 + glow * 10, 58, 88), 0.96 * vis));
+
+      ctx.fillStyle = crestGrad;
+      ctx.strokeStyle = hslToString(activeSpotHue, 92, 82, 0.76 * vis);
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(0, -20.5);
+      ctx.lineTo(2.7, -29.0);
+      ctx.lineTo(2.1, -39.5);
+      ctx.lineTo(0, -46.5);
+      ctx.lineTo(-2.1, -39.5);
+      ctx.lineTo(-2.7, -29.0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Светлая грань и центральное ребро огранки
+      ctx.fillStyle = hslToString(activeSpotHue, 96, 86, 0.38 * vis);
+      ctx.beginPath();
+      ctx.moveTo(0, -21.5);
+      ctx.lineTo(2.3, -29.2);
+      ctx.lineTo(0, -45.5);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = hslToString(activeSpotHue, 98, 90, 0.56 * vis);
+      ctx.lineWidth = 0.45;
+      ctx.beginPath();
+      ctx.moveTo(0, -20.5);
+      ctx.lineTo(0, -46.5);
+      ctx.moveTo(-2.7, -29.0);
+      ctx.lineTo(0, -33.5);
+      ctx.lineTo(2.7, -29.0);
+      ctx.stroke();
+    }
+
+    // 2.2. Нижние длинные перепончатые веерные крылья (у orchid_petal — цветочный двухлепестковый веер)
+    if (hOpen > 0.03) {
+      const isHopping = this.state === 'wing_hop' || (this.flightHeight || 0) > 0.05;
+      for (const side of [-1, 1]) {
+        const flutter = isHopping
+          ? Math.sin(this.time * 78 + side * 0.8) * 0.14 * hOpen
+          : Math.sin(this.time * 18) * 0.03 * hOpen;
+        const buzzScale = isHopping ? (1 + Math.sin(this.time * 96 + side) * 0.05) : 1;
+
+        ctx.save();
+        ctx.translate(side * 2.5, -4.2);
+        ctx.rotate(side * (0.22 + hOpen * 0.98 + flutter));
+        if (isHopping) ctx.scale(buzzScale, 1);
+
+        const fanLen = 49 * lerp(0.35, 1.0, hOpen);
+        const fanW = 27 * lerp(0.28, 1.0, hOpen);
+
+        if (m.id === 'orchid_petal') {
+          // Два перекрывающихся полупрозрачных цветочных лепестка
+          const petalLayers = [
+            { rot: -side * 0.16, len: fanLen * 0.94, w: fanW * 0.82, alpha: 0.38 },
+            { rot: side * 0.14, len: fanLen * 1.04, w: fanW * 0.96, alpha: 0.46 }
+          ];
+          for (const pl of petalLayers) {
+            ctx.save();
+            ctx.rotate(pl.rot);
+            const pGrad = ctx.createLinearGradient(0, 0, side * pl.w * 0.25, -pl.len);
+            pGrad.addColorStop(0.0, hslToString(m.petalHue, clamp(m.petalSat + 8, 28, 68), clamp(m.petalLit + 4, 34, 68), pl.alpha * hOpen));
+            pGrad.addColorStop(0.55, hslToString(m.wingHue, clamp(m.wingSat + 12, 26, 70), clamp(m.wingLit + 12, 46, 78), (pl.alpha + 0.08) * hOpen));
+            pGrad.addColorStop(1.0, hslToString(activeSpotHue, clamp(m.spotSat, 40, 88), clamp(m.spotLit + 14, 52, 84), 0.34 * hOpen));
+
+            ctx.fillStyle = pGrad;
+            ctx.strokeStyle = hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 18, 44, 82), 0.52 * hOpen);
+            ctx.lineWidth = 0.7;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.bezierCurveTo(side * pl.w * 0.62, -pl.len * 0.26, side * pl.w * 0.68, -pl.len * 0.72, side * pl.w * 0.24, -pl.len * 0.94);
+            ctx.quadraticCurveTo(0, -pl.len * 1.06, -side * pl.w * 0.24, -pl.len * 0.90);
+            ctx.bezierCurveTo(-side * pl.w * 0.56, -pl.len * 0.66, -side * pl.w * 0.50, -pl.len * 0.24, 0, 0);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            // Тонкие изогнутые прожилки лепестка
+            ctx.strokeStyle = hslToString(m.petalHue, clamp(m.petalSat + 10, 30, 72), clamp(m.petalLit + 22, 50, 86), 0.34 * hOpen);
+            ctx.lineWidth = 0.5;
+            for (const offset of [-0.28, 0, 0.28]) {
+              ctx.beginPath();
+              ctx.moveTo(0, 0);
+              ctx.quadraticCurveTo(side * pl.w * offset * 1.4, -pl.len * 0.48, side * pl.w * offset * 0.8, -pl.len * 0.88);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          // Мягкий глазковый блик в сердцевине цветочного веера
+          const spotX = side * fanW * 0.06;
+          const spotY = -fanLen * 0.58;
+          ctx.fillStyle = hslToString(activeSpotHue, m.spotSat, clamp(m.spotLit + 10, 48, 80), 0.44 * hOpen);
+          ctx.beginPath();
+          ctx.ellipse(spotX, spotY, fanW * 0.14, fanLen * 0.09, side * 0.18, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          const hindGrad = ctx.createLinearGradient(0, 0, side * fanW * 0.35, -fanLen);
+          hindGrad.addColorStop(0.0, hslToString(m.wingHue, m.wingSat, clamp(m.wingLit - 12, 16, 48), 0.44 * hOpen));
+          hindGrad.addColorStop(0.55, hslToString(m.wingHue, m.wingSat + 6, clamp(m.wingLit + 4, 24, 62), 0.32 * hOpen));
+          hindGrad.addColorStop(1.0, hslToString(activeSpotHue, m.spotSat, m.spotLit, 0.24 * hOpen));
+
+          ctx.fillStyle = hindGrad;
+          ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 4, 10, 38), 0.56 * hOpen);
+          ctx.lineWidth = 0.72;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.bezierCurveTo(side * fanW * 0.52, -fanLen * 0.28, side * fanW * 0.48, -fanLen * 0.76, side * fanW * 0.14, -fanLen);
+          ctx.bezierCurveTo(-side * fanW * 0.36, -fanLen * 0.96, -side * fanW * 0.62, -fanLen * 0.62, -side * fanW * 0.48, -fanLen * 0.22);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // Кристаллический глазковый акцент внутри веера (перенимает цвет светлячков)
+          const spotX = side * fanW * 0.04;
+          const spotY = -fanLen * 0.62;
+          ctx.fillStyle = hslToString(activeSpotHue, m.spotSat, m.spotLit, 0.42 * hOpen);
+          ctx.beginPath();
+          ctx.ellipse(spotX, spotY, fanW * 0.16, fanLen * 0.11, side * 0.2, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = hslToString(activeSpotHue, clamp(m.spotSat + 12, 40, 96), clamp(m.spotLit + 18, 52, 84), 0.5 * hOpen);
+          ctx.beginPath();
+          ctx.ellipse(spotX, spotY, fanW * 0.07, fanLen * 0.05, side * 0.2, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Радиальные жилки веера
+          ctx.strokeStyle = hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 14, 30, 74), 0.38 * hOpen);
+          ctx.lineWidth = 0.55;
+          for (let r = 0; r < 6; r += 1) {
+            const frac = r / 5;
+            const rx = lerp(side * fanW * 0.14, -side * fanW * 0.44, frac);
+            const ry = lerp(-fanLen * 0.96, -fanLen * 0.34, frac);
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(rx, ry);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+    }
+
+    // 2.3. Верхние надкрылья (tegmina): цветочные лепестки (orchid), листовой край (emerald) или кора (dusk)
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(side * (1.3 + tOpen * 1.1), -3.2);
+      ctx.rotate(side * (tOpen * 1.28));
+
+      if (m.id === 'orchid_petal') {
+        // Широкие фигурные цветочные надкрылья с мягкой волной по краю
+        const petGrad = ctx.createLinearGradient(0, -45, side * 8, 0);
+        petGrad.addColorStop(0.0, hslToString(m.petalHue, clamp(m.petalSat + 6, 28, 66), clamp(m.petalLit + 8, 34, 68), 0.92));
+        petGrad.addColorStop(0.52, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 6, 22, 58), 0.94));
+        petGrad.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 4, 14, 48), 0.96));
+
+        ctx.fillStyle = petGrad;
+        ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 8, 8, 34), 0.82);
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(side * 9.2, -7.5, side * 10.2, -19.0, side * 7.8, -28.0);
+        ctx.quadraticCurveTo(side * 9.4, -36.5, side * 4.4, -43.2);
+        ctx.quadraticCurveTo(side * 1.0, -46.8, -side * 1.2, -41.8);
+        ctx.bezierCurveTo(-side * 3.2, -29.5, -side * 2.2, -9.0, 0, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Нежные веерные прожилки цветочного лепестка
+        ctx.strokeStyle = hslToString(m.petalHue, clamp(m.petalSat + 8, 28, 72), clamp(m.petalLit + 18, 44, 82), 0.44);
+        ctx.lineWidth = 0.55;
+        ctx.beginPath();
+        ctx.moveTo(side * 0.8, -2.5);
+        ctx.quadraticCurveTo(side * 4.2, -21.0, side * 1.6, -42.0);
+        ctx.moveTo(side * 1.8, -6.0);
+        ctx.quadraticCurveTo(side * 6.8, -19.5, side * 6.0, -34.5);
+        ctx.moveTo(side * 2.4, -14.0);
+        ctx.quadraticCurveTo(side * 7.6, -24.0, side * 7.4, -29.5);
+        ctx.stroke();
+      } else if (m.id === 'emerald_leaf') {
+        // Листовое надкрылье со слегка зазубренным краем и жилками листа
+        const leafGrad = ctx.createLinearGradient(0, -44, side * 6, 0);
+        leafGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 2, 10, 40), 0.95));
+        leafGrad.addColorStop(0.5, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 3, 18, 52), 0.96));
+        leafGrad.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 12, 46), 0.97));
+
+        ctx.fillStyle = leafGrad;
+        ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 28), 0.9);
+        ctx.lineWidth = 0.82;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(side * 6.4, -9.5);
+        ctx.lineTo(side * 5.2, -13.0);
+        ctx.lineTo(side * 7.8, -21.5);
+        ctx.lineTo(side * 6.0, -25.5);
+        ctx.lineTo(side * 6.8, -34.0);
+        ctx.lineTo(side * 3.8, -41.2);
+        ctx.quadraticCurveTo(side * 1.2, -45.2, -side * 0.9, -41.6);
+        ctx.bezierCurveTo(-side * 2.8, -30.0, -side * 2.0, -9.0, 0, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Центральная и боковые жилки листа
+        ctx.strokeStyle = hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 10, 26, 68), 0.48);
+        ctx.lineWidth = 0.62;
+        ctx.beginPath();
+        ctx.moveTo(side * 0.8, -2.2);
+        ctx.quadraticCurveTo(side * 3.0, -20.5, side * 1.2, -40.2);
+        for (const vy of [-10, -18, -26, -34]) {
+          ctx.moveTo(side * 2.2, vy);
+          ctx.lineTo(side * 5.4, vy - 3.2);
+        }
+        ctx.stroke();
+      } else {
+        const elyGrad = ctx.createLinearGradient(0, -44, side * 6, 0);
+        elyGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 3, 9, 40), 0.94));
+        elyGrad.addColorStop(0.5, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 2, 16, 52), 0.95));
+        elyGrad.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 12, 46), 0.96));
+
+        ctx.fillStyle = elyGrad;
+        ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 28), 0.88);
+        ctx.lineWidth = 0.82;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(side * 7.4, -8.0, side * 7.8, -29.5, side * 3.8, -40.8);
+        ctx.quadraticCurveTo(side * 1.2, -44.8, -side * 0.9, -41.4);
+        ctx.bezierCurveTo(-side * 2.8, -30.0, -side * 2.0, -9.0, 0, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Продольные бороздки коры на плотном надкрылье
+        ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 26), 0.46);
+        ctx.lineWidth = 0.62;
+        ctx.beginPath();
+        ctx.moveTo(side * 1.8, -3.0);
+        ctx.quadraticCurveTo(side * 4.2, -20.5, side * 2.0, -38.8);
+        ctx.moveTo(side * 3.8, -6.5);
+        ctx.quadraticCurveTo(side * 5.6, -21.5, side * 3.2, -36.5);
+        ctx.stroke();
+
+        // Светлая рельефная жилка вдоль надкрылья
+        ctx.strokeStyle = hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 10, 26, 68), 0.45);
+        ctx.lineWidth = 0.6;
+        ctx.beginPath();
+        ctx.moveTo(side * 0.7, -2.2);
+        ctx.quadraticCurveTo(side * 3.0, -20.5, side * 1.0, -39.6);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // 2.3.9. Передние хватательные лапы-косы (под плоскостью и хребтом переднеспинки)
+    this.drawRaptorialArm(ctx, -1, this.leftArmSpread, this.leftArmReach);
+    this.drawRaptorialArm(ctx, 1, this.rightArmSpread, this.rightArmReach);
+
+    // 2.4. Удлинённая переднеспинка («шея») с сужением посередине и фактурой коры как у Палочника
+    const proGrad = ctx.createLinearGradient(0, -3.5, 0, 21.5);
+    proGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 2, 10, 42)));
+    proGrad.addColorStop(0.42, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 4, 14, 48)));
+    proGrad.addColorStop(0.78, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 2, 16, 54)));
+    proGrad.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 1, 12, 46)));
+
+    ctx.fillStyle = proGrad;
+    ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 28), 0.9);
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(-2.6, -3.4);
+    // Плавное сужение к середине («талия») и расширение к плечам
+    ctx.bezierCurveTo(-2.4, 2.0, -1.35, 6.2, -1.55, 10.6);
+    ctx.bezierCurveTo(-1.85, 13.8, -3.85, 15.8, -3.55, 18.4);
+    ctx.quadraticCurveTo(-2.8, 20.6, 0, 21.4);
+    ctx.quadraticCurveTo(2.8, 20.6, 3.55, 18.4);
+    ctx.bezierCurveTo(3.85, 15.8, 1.85, 13.8, 1.55, 10.6);
+    ctx.bezierCurveTo(1.35, 6.2, 2.4, 2.0, 2.6, -3.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Продольные волокна и трещинки коры на спинке (в стиле Палочника)
+    if (Array.isArray(this.pronotumRidges)) {
+      for (let i = 0; i < this.pronotumRidges.length; i += 1) {
+        const r = this.pronotumRidges[i];
+        ctx.strokeStyle = r.isLight
+          ? hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 8, 24, 66), r.alpha * 0.72)
+          : hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 24), r.alpha * 0.85);
+        ctx.lineWidth = r.isLight ? 0.55 : 0.68;
+        ctx.beginPath();
+        ctx.moveTo(r.x1, r.y1);
+        ctx.quadraticCurveTo(r.cx, r.cy, r.x2, r.y2);
+        ctx.stroke();
+      }
+    }
+
+    // Мелкие боковые хитиновые шипы-зазубрины вдоль кромки переднеспинки
+    if (Array.isArray(this.pronotumSpines)) {
+      ctx.fillStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 10, 40), 0.92);
+      for (let i = 0; i < this.pronotumSpines.length; i += 1) {
+        const sp = this.pronotumSpines[i];
+        const tipX = sp.baseX + sp.side * sp.len;
+        const tipY = sp.baseY + sp.tilt * sp.len;
+        ctx.beginPath();
+        ctx.moveTo(sp.baseX, sp.baseY + sp.width * 0.5);
+        ctx.lineTo(tipX, tipY);
+        ctx.lineTo(sp.baseX, sp.baseY - sp.width * 0.5);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Рельефный центральный киль вдоль всей спинки (тёмная бороздка + светлый гребень)
+    ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 26), 0.65);
+    ctx.lineWidth = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(0, -2.2);
+    ctx.lineTo(0, 20.2);
+    ctx.stroke();
+
+    ctx.strokeStyle = hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 12, 24, 64), 0.52);
+    ctx.lineWidth = 0.5;
+    ctx.beginPath();
+    ctx.moveTo(0.25, -1.6);
+    ctx.lineTo(0.25, 19.8);
+    ctx.stroke();
+
+    // Уникальные магические акценты спинки под каждую морфу
+    const magicPulse = 0.6 + 0.4 * Math.sin(this.time * 2.4);
+    const glowAmt = clamp(this.crystalGlow || 0, 0, 1);
+
+    if (m.id === 'emerald_leaf') {
+      // Янтарные капли-блики вдоль киля
+      const dropAlpha = (0.34 + glowAmt * 0.45) * magicPulse;
+      ctx.fillStyle = hslToString(activeSpotHue, 86, 62, dropAlpha);
+      for (const dy of [1.5, 7.5, 14.0]) {
+        ctx.beginPath();
+        ctx.ellipse(0, dy, 0.65, 1.15, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (m.id === 'dusk_bark' && Array.isArray(this.pronotumRidges)) {
+      // Лунно-бирюзовый отблеск, пробивающийся сквозь трещинки коры
+      const crackAlpha = (0.16 + glowAmt * 0.42 + (this.ambushBlend || 0) * 0.14) * magicPulse;
+      ctx.strokeStyle = hslToString(activeSpotHue, 82, 64, crackAlpha);
+      ctx.lineWidth = 0.52;
+      for (let i = 0; i < Math.min(4, this.pronotumRidges.length); i += 1) {
+        const r = this.pronotumRidges[i];
+        ctx.beginPath();
+        ctx.moveTo(r.x1, r.y1);
+        ctx.quadraticCurveTo(r.cx, r.cy, r.x2, r.y2);
+        ctx.stroke();
+      }
+    }
+
+
+    // 2.6. Органичная треугольная голова с подвижным псевдозрачком и живыми усиками
+    ctx.save();
+    ctx.translate(0, 21.8);
+    ctx.rotate(this.headRelAngle);
+
+    // Анимированные тонкие усики
+    const antWaveL = Math.sin(this.antennaPhase) * 2.2;
+    const antWaveR = Math.cos(this.antennaPhase * 0.92 + 0.7) * 2.2;
+    ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 6, 8, 36), 0.86);
+    ctx.lineWidth = 0.72;
+    for (const side of [-1, 1]) {
+      const wave = side < 0 ? antWaveL : antWaveR;
+      ctx.beginPath();
+      ctx.moveTo(side * 1.1, 2.2);
+      ctx.quadraticCurveTo(side * 6.8 + wave * 0.5, 11.2, side * 15.2 + wave, 17.6);
+      ctx.stroke();
+    }
+
+    // Скруглённый треугольник головы
+    const headGrad = ctx.createLinearGradient(0, -1.8, 0, 3.2);
+    headGrad.addColorStop(0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 12, 44)));
+    headGrad.addColorStop(1, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 5, 18, 56)));
+
+    ctx.fillStyle = headGrad;
+    ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 26), 0.9);
+    ctx.lineWidth = 0.82;
+    ctx.beginPath();
+    ctx.moveTo(0, -1.8);
+    ctx.quadraticCurveTo(-3.2, -0.2, -5.0, 2.2);
+    ctx.quadraticCurveTo(0, 3.4, 5.0, 2.2);
+    ctx.quadraticCurveTo(3.2, -0.2, 0, -1.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Кристаллический венец на темени у Ночной орхидеи (orchid_petal)
+    if (m.id === 'orchid_petal') {
+      const crownA = 0.55 + glowAmt * 0.38;
+      ctx.fillStyle = hslToString(activeSpotHue, 74, 66, crownA);
+      ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 24), 0.75);
+      ctx.lineWidth = 0.45;
+      for (const [cx, cy, tipX, tipY] of [
+        [-1.4, -0.8, -3.2, -3.6],
+        [0, -1.2, 0, -4.6],
+        [1.4, -0.8, 3.2, -3.6]
+      ]) {
+        ctx.beginPath();
+        ctx.moveTo(cx - 0.65, cy);
+        ctx.lineTo(tipX, tipY);
+        ctx.lineTo(cx + 0.65, cy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // Ромбовидный «третий глаз» на лбу (вспыхивает при дирижировании, Созвездии и угрозе)
+    const gemAlpha = clamp(0.18 + glowAmt * 0.78, 0.15, 0.96);
+    ctx.fillStyle = hslToString(activeSpotHue, 84, clamp(54 + glowAmt * 22, 48, 82), gemAlpha);
+    ctx.beginPath();
+    ctx.moveTo(0, 0.2);
+    ctx.lineTo(-0.85, 1.25);
+    ctx.lineTo(0, 2.3);
+    ctx.lineTo(0.85, 1.25);
+    ctx.closePath();
+    ctx.fill();
+
+    // Крупные выпуклые глаза с подвижным псевдозрачком и цветным отблеском при фокусе
+    const gazeShiftX = clamp(this.headRelAngle * 0.75, -0.55, 0.55);
+    const glint = clamp(this.eyeGlintBlend || 0, 0, 1);
+    for (const side of [-1, 1]) {
+      ctx.fillStyle = hslToString(m.accentHue, clamp(m.accentSat + 6, 20, 62), clamp(m.accentLit + 8, 22, 60));
+      ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 26), 0.85);
+      ctx.lineWidth = 0.65;
+      ctx.beginPath();
+      ctx.ellipse(side * 4.5, 1.8, 2.2, 1.65, side * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Псевдозрачок
+      ctx.fillStyle = 'rgba(10, 10, 14, 0.92)';
+      ctx.beginPath();
+      ctx.arc(side * 4.65 + gazeShiftX, 2.15, 0.72, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Цветной магический отблеск в глазу при слежении за целью
+      if (glint > 0.05) {
+        ctx.fillStyle = hslToString(activeSpotHue, 90, 72, 0.55 * glint);
+        ctx.beginPath();
+        ctx.arc(side * 4.5 + gazeShiftX * 0.6, 1.85, 0.55, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Крошечный блик на глазу
+      ctx.fillStyle = 'rgba(235, 245, 240, 0.45)';
+      ctx.beginPath();
+      ctx.arc(side * 4.2, 1.35, 0.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+    ctx.restore();
+
+    // 3. Искры у кончиков передних лап при управлении светлячками (в мировых координатах)
+    const isConductingSparks =
+      this.state === 'conduct_gather' ||
+      this.state === 'conduct_dispatch' ||
+      this.state === 'constellation_conduct';
+    if (isConductingSparks) {
+      ctx.save();
+      const sparkAlpha = this.state === 'conduct_dispatch' ? 0.68 : 0.48;
+      const pulse = 0.5 + 0.5 * Math.sin(this.conductWavePhase * 2.2);
+
+      for (const side of [-1, 1]) {
+        const sp = side < 0 ? this.leftArmSpread : this.rightArmSpread;
+        const rc = side < 0 ? this.leftArmReach : this.rightArmReach;
+        const sparkPos = this.localToWorld(
+          side * (14 + sp * 13),
+          36 + rc * 11 + Math.cos(this.conductWavePhase * 2.1 + side) * 3,
+          bodyX,
+          bodyY,
+          this.heading
+        );
+
+        ctx.fillStyle = hslToString(activeSpotHue, 94, 82, sparkAlpha * (0.65 + 0.35 * pulse));
+        ctx.beginPath();
+        ctx.arc(sparkPos.x, sparkPos.y, (1.2 + 0.35 * pulse) * this.scale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 4. Магические частицы морф: золотистые споры, сиреневый шлейф, лунные искры
+    if (this.magicParticles.length > 0) {
+      ctx.save();
+      for (let i = 0; i < this.magicParticles.length; i += 1) {
+        const p = this.magicParticles[i];
+        const a = clamp(p.life, 0, 1);
+        if (a <= 0.02) continue;
+
+        if (p.kind === 'slash') {
+          ctx.fillStyle = hslToString(p.hue, 84, 72, a * 0.55);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size * (0.4 + 0.6 * a), 0, Math.PI * 2);
+          ctx.fill();
+        } else if (p.kind === 'lunar') {
+          ctx.fillStyle = hslToString(p.hue, 88, 76, a * 0.68);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size * (0.5 + 0.5 * a), 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // 'spore' — мягкое янтарное свечение
+          ctx.fillStyle = hslToString(p.hue, 90, 68, a * 0.62);
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size * (0.55 + 0.45 * a), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    // 5. Осыпающаяся пыльца при поедании моли (в мировых координатах)
+    if (this.dustParticles.length > 0) {
+      ctx.save();
+      for (const p of this.dustParticles) {
+        ctx.fillStyle = hslToString(p.hue, 32, 72, clamp(p.life * 0.7, 0, 0.7));
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+}
+
+module.exports = RegentMantis;
