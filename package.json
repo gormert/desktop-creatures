@@ -4,13 +4,17 @@
   "description": "",
   "main": "src/main.js",
   "scripts": {
-  "start": "electron ."
-},
+    "start": "electron .",
+    "build:win10": "electron-builder --win --x64 --config build/electron-builder.win10.json",
+    "build:win7": "electron-builder --win --x64 --config build/electron-builder.win7.json",
+    "build:all": "npm run build:win10 && npm run build:win7"
+  },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "devDependencies": {
-    "electron": "^45.5.0"
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
   }
 }

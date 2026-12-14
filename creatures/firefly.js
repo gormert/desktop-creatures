@@ -1054,9 +1054,9 @@ startGratitudeOrbit(spider) {
       const dist = Math.hypot(dx, dy);
       if (dist > 1.5) {
         const desired = Math.atan2(dy, dx);
-        const turnRate = dist > 70 ? 4.2 : 6.0;
+        const turnRate = dist > 70 ? 5.2 : 6.4;
         this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * turnRate));
-        const moveSpd = dist > 80 ? Math.max(76, this.speed * 2.0) : Math.max(38, this.speed * 1.2);
+        const moveSpd = dist > 220 ? 132 : (dist > 80 ? Math.max(88, this.speed * 2.2) : Math.max(38, this.speed * 1.2));
         const step = Math.min(dist, moveSpd * dt);
         this.x = clamp(this.x + Math.cos(this.angle) * step, this.margin, safeW);
         this.y = clamp(this.y + Math.sin(this.angle) * step, this.margin, safeH);
@@ -1074,17 +1074,23 @@ startGratitudeOrbit(spider) {
     }
 
     if (mc.phase === 'dispatch') {
-      mc.dispatchTimer = (mc.dispatchTimer ?? 3.5) - dt;
+      mc.dispatchTimer = (mc.dispatchTimer ?? 8.0) - dt;
+      const stick = mc.targetStick;
+      if (stick && !stick.exitComplete && !stick.isExiting) {
+        mc.goalX = stick.x + (mc.offsetX || 0);
+        mc.goalY = stick.y + (mc.offsetY || 0);
+      }
+
       const gx = clamp(mc.goalX ?? this.x, this.margin, safeW);
       const gy = clamp(mc.goalY ?? this.y, this.margin, safeH);
       const dx = gx - this.x;
       const dy = gy - this.y;
       const dist = Math.hypot(dx, dy);
 
-      if (dist > 28 && mc.dispatchTimer > 0) {
+      if (dist > 26 && mc.dispatchTimer > 0) {
         const desired = Math.atan2(dy, dx);
-        this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 4.8));
-        const moveSpd = dist > 90 ? 102 : 64;
+        this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 6.2));
+        const moveSpd = dist > 160 ? 138 : (dist > 80 ? 108 : 68);
         const step = Math.min(dist, moveSpd * dt);
         this.x = clamp(this.x + Math.cos(this.angle) * step, this.margin, safeW);
         this.y = clamp(this.y + Math.sin(this.angle) * step, this.margin, safeH);

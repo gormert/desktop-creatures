@@ -2520,7 +2520,7 @@ function resizeCanvas() {
   const size = getViewportSize();
   viewportWidth = size.width;
   viewportHeight = size.height;
-  currentDpr = Math.max(1, window.devicePixelRatio || 1);
+  currentDpr = 1;
 
   const targetPixelW = Math.max(1, Math.round(viewportWidth * currentDpr));
   const targetPixelH = Math.max(1, Math.round(viewportHeight * currentDpr));

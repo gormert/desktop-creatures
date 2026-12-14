@@ -5,6 +5,9 @@ app.commandLine.appendSwitch('disable-http-cache');
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
 app.commandLine.appendSwitch('force-color-profile', 'srgb');
 
+// Убирает 1-кадровые пропадания прозрачного окна на Windows 7
+app.disableHardwareAcceleration();
+
 let mainWindow = null;
 let topmostTimer = null;
 
@@ -24,6 +27,8 @@ function createWindow() {
     y: 0,
     transparent: true,
     frame: false,
+    hasShadow: false,
+    backgroundColor: '#00000000',
     alwaysOnTop: true,
     skipTaskbar: true,
     focusable: false,
@@ -45,8 +50,6 @@ function createWindow() {
   mainWindow.on('show', ensureAlwaysOnTop);
   mainWindow.on('restore', ensureAlwaysOnTop);
   mainWindow.on('blur', ensureAlwaysOnTop);
-
-  topmostTimer = setInterval(ensureAlwaysOnTop, 3000);
 
   mainWindow.on('closed', () => {
     if (topmostTimer) {

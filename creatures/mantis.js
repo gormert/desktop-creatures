@@ -105,6 +105,24 @@ const MANTIS_MORPHS = [
   }
 ];
 
+const BARB_SPECS = [
+  { t: 0.24, len: 1.35, back: 1.1 },
+  { t: 0.39, len: 1.95, back: 1.55 },
+  { t: 0.53, len: 1.45, back: 1.2 },
+  { t: 0.68, len: 2.15, back: 1.75 },
+  { t: 0.84, len: 2.85, back: 2.65 }
+];
+const ABD_SEG_YS = [-10, -17, -24, -31, -38, -44, -48];
+const ABD_SEG_WS = [5.8, 6.7, 6.6, 5.7, 4.3, 2.7, 1.3];
+const EMERALD_LEG_THORNS = [[0.32, 2.5, 1], [0.56, 3.1, 1], [0.76, 2.2, -1]];
+const EMERALD_LEAF_VEINS = [-10, -18, -26, -34];
+const EMERALD_KEEL_DROPS = [1.5, 7.5, 14.0];
+const ORCHID_CROWN_TIPS = [
+  [-1.4, -0.8, -3.2, -3.6],
+  [0, -1.2, 0, -4.6],
+  [1.4, -0.8, 3.2, -3.6]
+];
+
 class RegentMantis {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
     this.id = 'mantis';
@@ -128,9 +146,6 @@ class RegentMantis {
     this.bodyRoll = 0; // лёгкий боковой наклон корпуса
     this.stepSurge = 0; // микро-толчок корпуса при шаге
     this.walkPhase = randomBetween(0, Math.PI * 2);
-    this.armPullTimer = randomBetween(1.6, 3.4); // пауза до подтягивания передней лапой
-    this.armPullPhase = 0; // 0 = нет, 0..1 = цикл замаха и подтягивания
-    this.armPullSide = 1; // -1 левая, 1 правая, 0 обе
     this.armPullSurge = 0;
 
     // 3 морфы: смена окраса при каждом новом входе
@@ -158,7 +173,6 @@ class RegentMantis {
     this.headScanTimer = randomBetween(0.8, 2.2);
     this.swayPhase = randomBetween(0, Math.PI * 2);
     this.swayAmount = 0;
-    this.wingSpreadBlend = 0;
     this.wingSpreadTarget = 0;
     this.tegminaOpenBlend = 0;   // 0..1 — разведение плотных хитиновых надкрылий
     this.hindWingOpenBlend = 0;  // 0..1 — выход длинных перепончатых крыльев
@@ -192,6 +206,7 @@ class RegentMantis {
     // Общение с пауками и кристаллами + осмотр дыр на экране
     this.socialCooldown = randomBetween(6, 12);
     this.socialPartner = null;
+    this.socialGesture = 'salute';
     this.inspectHoleTarget = null;
 
     // Умывание (чистка передних лап-кос и подтягивание опорных средних лап к мордочке)
@@ -223,10 +238,16 @@ class RegentMantis {
     this.threatPhase = 0;
     this.wingStretchTimer = randomBetween(7, 15);
     this.wingStretchActive = 0;
+    this.wingSoloSide = 0; // -1 только левое, 1 только правое, 0 оба
+    this.warmupPhase = 0;
     this.cursorStillTimer = 0;
     this.lastCursorX = null;
     this.lastCursorY = null;
     this.cursorCuriousCooldown = randomBetween(12, 22);
+    this.soloActionCooldown = randomBetween(9, 18);
+    this.lastSoloAction = null;
+    this.stationaryStreak = 0;
+    this.scanStepTimer = 0;
 
     // Впитывание цвета светлячков, обход паутин и магические эффекты морф
     this.absorbedSpotHue = this.morph.spotHue;
@@ -268,6 +289,50 @@ class RegentMantis {
   rebuildMorphGeometry() {
     this.pronotumRidges = this.buildPronotumRidges();
     this.pronotumSpines = this.buildPronotumSpines();
+    this._gradCacheMorphId = null;
+  }
+
+  ensureStaticGradients(ctx) {
+    const m = this.morph;
+    if (this._gradCacheMorphId === m.id && this._proGrad) return;
+
+    const proGrad = ctx.createLinearGradient(0, -3.5, 0, 21.5);
+    proGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 2, 10, 42)));
+    proGrad.addColorStop(0.42, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 4, 14, 48)));
+    proGrad.addColorStop(0.78, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 2, 16, 54)));
+    proGrad.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 1, 12, 46)));
+    this._proGrad = proGrad;
+
+    const headGrad = ctx.createLinearGradient(0, -1.8, 0, 3.2);
+    headGrad.addColorStop(0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 12, 44)));
+    headGrad.addColorStop(1, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 5, 18, 56)));
+    this._headGrad = headGrad;
+
+    const makeTegminaGrad = (side) => {
+      if (m.id === 'orchid_petal') {
+        const g = ctx.createLinearGradient(0, -45, side * 8, 0);
+        g.addColorStop(0.0, hslToString(m.petalHue, clamp(m.petalSat + 6, 28, 66), clamp(m.petalLit + 8, 34, 68), 0.92));
+        g.addColorStop(0.52, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 6, 22, 58), 0.94));
+        g.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 4, 14, 48), 0.96));
+        return g;
+      }
+      if (m.id === 'emerald_leaf') {
+        const g = ctx.createLinearGradient(0, -44, side * 6, 0);
+        g.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 2, 10, 40), 0.95));
+        g.addColorStop(0.5, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 3, 18, 52), 0.96));
+        g.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 12, 46), 0.97));
+        return g;
+      }
+      const g = ctx.createLinearGradient(0, -44, side * 6, 0);
+      g.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 3, 9, 40), 0.94));
+      g.addColorStop(0.5, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 2, 16, 52), 0.95));
+      g.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 12, 46), 0.96));
+      return g;
+    };
+
+    this._tegminaGradL = makeTegminaGrad(-1);
+    this._tegminaGradR = makeTegminaGrad(1);
+    this._gradCacheMorphId = m.id;
   }
 
   buildPronotumRidges() {
@@ -385,8 +450,8 @@ class RegentMantis {
     this.isEntering = true;
     this.isExiting = false;
     this.exitComplete = false;
-    this.wingSpreadBlend = 0;
     this.wingSpreadTarget = 0;
+    this.wingSoloSide = 0;
     this.tegminaOpenBlend = 0;
     this.hindWingOpenBlend = 0;
     this.manifestBlend = 0.0;
@@ -422,8 +487,14 @@ class RegentMantis {
     this.isExiting = true;
     this.exitComplete = false;
     this.wingSpreadTarget = 0;
+    this.wingSoloSide = 0;
     this.inspectHoleTarget = null;
     this.releaseCaughtMoth(false);
+    for (const f of this.conductedFireflies) {
+      if (f && f.mantisConduct && f.mantisConduct.mantis === this) {
+        f.mantisConduct = null;
+      }
+    }
     this.conductedFireflies.length = 0;
     this.pendingConductFireflies.length = 0;
     const exitSpeedMul = this.morph?.id === 'orchid_petal' ? 1.15 : (this.morph?.id === 'emerald_leaf' ? 0.9 : 1.0);
@@ -475,13 +546,14 @@ class RegentMantis {
     if (this.isEntering || this.isExiting || this.exitComplete) return;
     if (this.state === 'eating_moth') return;
 
-    const freeFireflies = this.findFreeFireflies(context.fireflies, 520);
+    const freeFireflies = this.findFreeFireflies(context.fireflies, 980);
     if (freeFireflies.length > 0) {
       this.startConducting(freeFireflies, boundsWidth, boundsHeight);
       return;
     }
 
     // Жест-приветствие с раскрытием крыльев и передних лап
+    this.wingStretchActive = 0;
     this.wingSpreadTarget = 0.9;
     this.state = 'corner_watch';
     this.stateTimer = 2.4;
@@ -520,7 +592,13 @@ class RegentMantis {
 
   findNearbySpider(context = {}, maxDist = 200) {
     const candidates = [context.gentleSpider, context.acidSpider].filter(
-      (s) => s && !s.exitComplete && !s.isEntering && !s.isExiting && typeof s.x === 'number'
+      (s) =>
+        s &&
+        !s.exitComplete &&
+        !s.isEnteringFromEdge &&
+        s.state !== 'exiting' &&
+        s.state !== 'brush_cleanup' &&
+        typeof s.x === 'number'
     );
     for (const s of candidates) {
       if (Math.hypot(s.x - this.x, s.y - this.y) <= maxDist) return s;
@@ -589,20 +667,31 @@ class RegentMantis {
 
       let goalX = this.dispatchPointX + randomBetween(-48, 48);
       let goalY = this.dispatchPointY + randomBetween(-48, 48);
+      let targetStick = null;
+      let offsetX = 0;
+      let offsetY = 0;
 
-      // Если есть Кристаллы (палочники) — отправляем светлячков прямо к ним
+      // Если есть Кристаллы (палочники) — отправляем светлячков прямо к ним с отслеживанием цели
       if (activeSticks.length > 0) {
-        const stick = activeSticks[i % activeSticks.length];
-        goalX = stick.x + randomBetween(-38, 38);
-        goalY = stick.y + randomBetween(-38, 38);
+        targetStick = activeSticks[i % activeSticks.length];
+        offsetX = randomBetween(-34, 34);
+        offsetY = randomBetween(-34, 34);
+        goalX = targetStick.x + offsetX;
+        goalY = targetStick.y + offsetY;
       }
+
+      const distToGoal = Math.hypot(goalX - f.x, goalY - f.y);
+      const travelTime = clamp(distToGoal / 95 + 3.2, 6.5, 16.0);
 
       f.mantisConduct = {
         mantis: this,
         phase: 'dispatch',
+        targetStick,
+        offsetX,
+        offsetY,
         goalX,
         goalY,
-        dispatchTimer: randomBetween(3.6, 5.2)
+        dispatchTimer: travelTime
       };
     }
 
@@ -687,20 +776,37 @@ class RegentMantis {
     }
   }
 
-  pickCornerPatrolTarget(boundsWidth, boundsHeight) {
+  isTooCloseToCrystal(px, py, stickInsects, minDist = 115) {
+    if (!Array.isArray(stickInsects)) return false;
+    for (let i = 0; i < stickInsects.length; i += 1) {
+      const st = stickInsects[i];
+      if (!st || st.exitComplete || st.isEntering || st.isExiting) continue;
+      if (Math.hypot(st.x - px, st.y - py) < minDist) return true;
+    }
+    return false;
+  }
+
+  pickCornerPatrolTarget(boundsWidth, boundsHeight, context = {}) {
     const w = Math.max(240, boundsWidth || 1280);
     const h = Math.max(240, boundsHeight || 720);
     const maxW = Math.max(this.margin + 30, w - this.margin);
     const safeH = heightSafe(h, this.margin);
 
     this.homeCornerX = Math.max(this.margin + 40, w - 115);
-    // 72% времени держимся в правом верхнем углу и окрестностях
-    if (Math.random() < 0.72) {
-      this.targetX = clamp(this.homeCornerX - randomBetween(-45, 220), this.margin, maxW);
-      this.targetY = clamp(this.homeCornerY + randomBetween(-45, 190), this.margin, safeH);
-    } else {
-      this.targetX = clamp(w * randomBetween(0.42, 0.82), this.margin, maxW);
-      this.targetY = clamp(h * randomBetween(0.16, 0.62), this.margin, safeH);
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      let candX;
+      let candY;
+      // 72% времени держимся в правом верхнем углу и окрестностях
+      if (Math.random() < 0.72) {
+        candX = clamp(this.homeCornerX - randomBetween(-45, 220), this.margin, maxW);
+        candY = clamp(this.homeCornerY + randomBetween(-45, 190), this.margin, safeH);
+      } else {
+        candX = clamp(w * randomBetween(0.42, 0.82), this.margin, maxW);
+        candY = clamp(h * randomBetween(0.16, 0.62), this.margin, safeH);
+      }
+      this.targetX = candX;
+      this.targetY = candY;
+      if (!this.isTooCloseToCrystal(candX, candY, context.stickInsects, 115)) break;
     }
   }
 
@@ -714,19 +820,85 @@ class RegentMantis {
     this.groomCooldown = randomBetween(14, 26);
   }
 
+  startSoloAction(boundsWidth, boundsHeight, context = {}) {
+    const id = this.morph ? this.morph.id : 'emerald_leaf';
+    const weights = id === 'emerald_leaf'
+      ? { wing_bask: 1, blade_sharpen: 1, deep_scan: 4, shadow_strike: 1, edge_patrol: 4, warmup_stretch: 2 }
+      : (id === 'orchid_petal'
+        ? { wing_bask: 1, blade_sharpen: 4, deep_scan: 1, shadow_strike: 1.5, edge_patrol: 1, warmup_stretch: 2 }
+        : { wing_bask: 4, blade_sharpen: 1, deep_scan: 1, shadow_strike: 4, edge_patrol: 1, warmup_stretch: 2 });
+
+    const keys = Object.keys(weights).filter((k) => k !== this.lastSoloAction);
+    const total = keys.reduce((sum, k) => sum + weights[k], 0);
+    let roll = Math.random() * total;
+    let picked = keys[0];
+    for (const k of keys) {
+      roll -= weights[k];
+      if (roll <= 0) {
+        picked = k;
+        break;
+      }
+    }
+
+    this.lastSoloAction = picked;
+    this.gesturePhase = 0;
+    this.soloActionCooldown = randomBetween(14, 24);
+
+    if (picked === 'wing_bask') {
+      this.state = 'wing_bask';
+      this.stateTimer = randomBetween(3.6, 5.4);
+      this.wingStretchActive = 0;
+      this.wingSpreadTarget = 0.72;
+    } else if (picked === 'blade_sharpen') {
+      this.state = 'blade_sharpen';
+      this.stateTimer = randomBetween(2.8, 4.4);
+    } else if (picked === 'deep_scan') {
+      this.state = 'deep_scan';
+      this.stateTimer = randomBetween(3.2, 4.8);
+      this.scanStepTimer = 0;
+    } else if (picked === 'shadow_strike') {
+      this.state = 'shadow_strike';
+      this.stateTimer = 1.15;
+    } else if (picked === 'warmup_stretch') {
+      this.state = 'warmup_stretch';
+      this.stateTimer = 5.2;
+      this.warmupPhase = 0;
+      this.wingSoloSide = 0;
+      this.wingStretchActive = 0;
+      this.wingSpreadTarget = 0;
+    } else {
+      const w = Math.max(240, boundsWidth || 1280);
+      const h = Math.max(240, boundsHeight || 720);
+      const alongTop = Math.random() < 0.5;
+      this.targetX = alongTop
+        ? clamp(w * randomBetween(0.45, 0.88), this.margin, w - this.margin)
+        : clamp(w - this.margin - randomBetween(4, 18), this.margin, w - this.margin);
+      this.targetY = alongTop
+        ? clamp(this.margin + randomBetween(4, 18), this.margin, heightSafe(h, this.margin))
+        : clamp(h * randomBetween(0.14, 0.52), this.margin, heightSafe(h, this.margin));
+      this.state = 'edge_patrol';
+      this.stateTimer = randomBetween(4.5, 7.5);
+    }
+  }
+
   tryTriggerThreat(context = {}, cursorX, cursorY) {
     if (this.threatCooldown > 0) return false;
     const allowed =
       this.state === 'corner_watch' ||
       this.state === 'patrol' ||
       this.state === 'groom' ||
-      this.state === 'corner_ambush';
+      this.state === 'corner_ambush' ||
+      this.state === 'warmup_stretch' ||
+      this.state === 'wing_bask' ||
+      this.state === 'blade_sharpen' ||
+      this.state === 'deep_scan' ||
+      this.state === 'edge_patrol';
     if (!allowed) return false;
 
     let threat = null;
     // 1. Близкий Мисливець
     const hunter = context.acidSpider;
-    if (hunter && !hunter.exitComplete && !hunter.isEntering && !hunter.isExiting) {
+    if (hunter && !hunter.exitComplete && !hunter.isEnteringFromEdge && hunter.state !== 'exiting') {
       if (Math.hypot(hunter.x - this.x, hunter.y - this.y) <= 135) {
         threat = hunter;
       }
@@ -735,7 +907,14 @@ class RegentMantis {
     if (!threat && Array.isArray(context.stagBeetles)) {
       for (let i = 0; i < context.stagBeetles.length; i += 1) {
         const b = context.stagBeetles[i];
-        if (b && !b.exitComplete && !b.isEntering && !b.isExiting && b.state !== 'edge_hide') {
+        const isBeetleBusy =
+          b &&
+          (b.state === 'edge_hide' ||
+            b.state === 'entering_hide' ||
+            b.state === 'wing_rush' ||
+            b.state === 'return_bottom' ||
+            b.state === 'cleanup_exit_fly');
+        if (b && !b.exitComplete && !b.isEntering && !b.isExiting && !isBeetleBusy) {
           if (Math.hypot(b.x - this.x, b.y - this.y) <= 130) {
             threat = b;
             break;
@@ -761,20 +940,58 @@ class RegentMantis {
     this.state = 'threat_display';
     this.stateTimer = randomBetween(2.2, 3.3);
     this.wingSpreadTarget = 0.96;
+    this.wingSoloSide = 0;
+    this.wingSpreadTarget = 0.96;
     this.threatCooldown = randomBetween(18, 32);
     this.groomLegIndex = -1;
     return true;
   }
 
+  startPatrolOrHop(boundsWidth, boundsHeight, context = {}) {
+    const temp = this.morph.temperament || {};
+    this.pickCornerPatrolTarget(boundsWidth, boundsHeight, context);
+    const distToTarget = Math.hypot(this.targetX - this.x, this.targetY - this.y);
+    if (
+      this.hopCooldown <= 0 &&
+      distToTarget >= 155 &&
+      !this.isTooCloseToCrystal(this.targetX, this.targetY, context.stickInsects, 115) &&
+      Math.random() < (temp.hopChance ?? 0.38)
+    ) {
+      this.startWingHop(this.targetX, this.targetY, boundsWidth, boundsHeight);
+      return;
+    }
+
+    const weights = Array.isArray(temp.walkWeights) ? temp.walkWeights : [0.45, 0.35, 0.2];
+    const styleRoll = Math.random();
+    this.walkStyle = styleRoll < weights[0]
+      ? 'business'
+      : (styleRoll < weights[0] + weights[1] ? 'leaf_sway' : 'creep');
+    this.leafBurstTimer = randomBetween(0.75, 1.45);
+    this.leafPauseTimer = 0;
+    this.state = 'patrol';
+    this.stateTimer = randomBetween(3.8, 6.8);
+  }
+
   chooseNextState(boundsWidth, boundsHeight, context = {}) {
     this.wingSpreadTarget = 0;
+    this.wingSoloSide = 0;
     this.socialPartner = null;
     this.groomLegIndex = -1;
     const temp = this.morph.temperament || {};
+    const wasStationary =
+      this.state === 'corner_watch' ||
+      this.state === 'groom' ||
+      this.state === 'corner_ambush' ||
+      this.state === 'warmup_stretch' ||
+      this.state === 'wing_bask' ||
+      this.state === 'blade_sharpen' ||
+      this.state === 'deep_scan' ||
+      this.state === 'shadow_strike';
+    this.stationaryStreak = wasStationary ? this.stationaryStreak + 1 : 0;
 
     // 1. Дирижирование светлячками (в авторежиме — с плавным ритуалом-паузой перед сбором)
     if (this.conductCooldown <= 0) {
-      const freeFireflies = this.findFreeFireflies(context.fireflies, 460);
+      const freeFireflies = this.findFreeFireflies(context.fireflies, 920);
       if (freeFireflies.length >= 2 && Math.random() < (temp.conductChance ?? 0.65)) {
         this.beginConductRitual(freeFireflies);
         return;
@@ -798,6 +1015,8 @@ class RegentMantis {
       const crystal = this.findNearbyCrystal(context.stickInsects, 220);
       if (crystal && Math.random() < socialCh) {
         this.socialPartner = crystal;
+        this.socialGesture = Math.random() < 0.35 ? 'bow' : 'sway_dance';
+        this.gesturePhase = 0;
         this.state = 'social_crystal';
         this.stateTimer = randomBetween(3.8, 6.2);
         this.socialCooldown = randomBetween(12, 20);
@@ -807,17 +1026,31 @@ class RegentMantis {
       const spider = this.findNearbySpider(context, 240);
       if (spider && Math.random() < socialCh) {
         this.socialPartner = spider;
+        this.gesturePhase = 0;
+        const isHunter = spider.id === 'realistic_spider';
+        const pool = isHunter
+          ? ['probe', 'half_flare', 'salute']
+          : (this.morph?.id === 'dusk_bark' ? ['probe', 'bow', 'salute'] : ['bow', 'salute', 'probe']);
+        this.socialGesture = pool[Math.floor(Math.random() * pool.length)];
+        this.wingSpreadTarget =
+          this.socialGesture === 'half_flare' ? 0.58 : (this.socialGesture === 'salute' ? 0.32 : 0);
         this.state = 'social_spider';
         this.stateTimer = randomBetween(3.0, 5.0);
-        this.wingSpreadTarget = 0.55;
         this.socialCooldown = randomBetween(12, 20);
         return;
       }
     }
 
-    // 4. Умывание (чистка передних или опорных лап)
-    if (this.groomCooldown <= 0 && Math.random() < (temp.groomChance ?? 0.34)) {
-      this.startGrooming();
+    // Защита от залипания: после 2 стоячих действий подряд обязательно переходим в движение
+    if (this.stationaryStreak >= 2) {
+      this.stationaryStreak = 0;
+      this.startPatrolOrHop(boundsWidth, boundsHeight, context);
+      return;
+    }
+
+    // 4.2. Новые сольные действия (у всех морф, но с приоритетами по характеру)
+    if (this.soloActionCooldown <= 0 && Math.random() < 0.42) {
+      this.startSoloAction(boundsWidth, boundsHeight, context);
       return;
     }
 
@@ -859,22 +1092,7 @@ class RegentMantis {
       this.watchShiftTimer = randomBetween(1.1, 2.2);
       this.watchTargetHeading = normalizeAngle(this.heading + randomBetween(-0.55, 0.55));
     } else {
-      this.pickCornerPatrolTarget(boundsWidth, boundsHeight);
-      const distToTarget = Math.hypot(this.targetX - this.x, this.targetY - this.y);
-      if (this.hopCooldown <= 0 && distToTarget >= 155 && Math.random() < (temp.hopChance ?? 0.38)) {
-        this.startWingHop(this.targetX, this.targetY, boundsWidth, boundsHeight);
-        return;
-      }
-
-      const weights = Array.isArray(temp.walkWeights) ? temp.walkWeights : [0.45, 0.35, 0.2];
-      const styleRoll = Math.random();
-      this.walkStyle = styleRoll < weights[0]
-        ? 'business'
-        : (styleRoll < weights[0] + weights[1] ? 'leaf_sway' : 'creep');
-      this.leafBurstTimer = randomBetween(0.75, 1.45);
-      this.leafPauseTimer = 0;
-      this.state = 'patrol';
-      this.stateTimer = randomBetween(3.8, 6.8);
+      this.startPatrolOrHop(boundsWidth, boundsHeight, context);
     }
   }
 
@@ -891,6 +1109,15 @@ class RegentMantis {
         const w = context.createdWebs[i];
         if (w && typeof w.x === 'number' && typeof w.y === 'number') {
           zones.push({ x: w.x, y: w.y, radius: w.radius ?? 90 });
+        }
+      }
+    }
+    if (Array.isArray(context.stickInsects)) {
+      for (let i = 0; i < context.stickInsects.length; i += 1) {
+        const st = context.stickInsects[i];
+        if (!st || st.exitComplete || st.isEntering || st.isExiting) continue;
+        if (typeof st.x === 'number' && typeof st.y === 'number') {
+          zones.push({ x: st.x, y: st.y, radius: 75 });
         }
       }
     }
@@ -976,7 +1203,10 @@ class RegentMantis {
   }
 
   updateLegs(dt, speedMag, planted = false) {
-    let airborne = this.legs.filter((l) => l.stepping).length;
+    let airborne = 0;
+    for (let i = 0; i < this.legs.length; i += 1) {
+      if (this.legs[i].stepping) airborne += 1;
+    }
     const speedBoost = clamp(1.0 + speedMag / 55, 1.0, 1.85);
     let leanTarget = 0;
     let surgeTarget = 0;
@@ -1054,7 +1284,6 @@ class RegentMantis {
 
   updateMicroMimicry(dt, cursorX, cursorY, context = {}) {
     this.headScanTimer -= dt;
-    this.wingSpreadBlend = lerp(this.wingSpreadBlend, this.wingSpreadTarget, Math.min(1, dt * 4.5));
 
     // Двухступенчатое раскрытие: сначала расходятся плотные надкрылья, затем выходят длинные перепончатые крылья
     const targetOpen = clamp(this.wingSpreadTarget, 0, 1);
@@ -1074,8 +1303,8 @@ class RegentMantis {
     // Мягкий кристаллический отклик лезвий при дирижировании, угрозе, атаке и жестах
     const glowGoal = (this.state === 'threat_display') ? 1.0
       : (this.state === 'conduct_gather' || this.state === 'conduct_dispatch') ? 0.92
-      : (this.state === 'conduct_ritual') ? 0.45
-      : (this.state === 'aim_moth' || this.state === 'strike_moth' || this.state === 'stalk_moth') ? 0.78
+      : (this.state === 'conduct_ritual' || this.state === 'blade_sharpen' || this.state === 'wing_bask') ? 0.55
+      : (this.state === 'aim_moth' || this.state === 'strike_moth' || this.state === 'stalk_moth' || this.state === 'shadow_strike') ? 0.78
       : (this.state === 'social_spider' || this.state === 'social_crystal') ? 0.45
       : (this.state === 'corner_ambush') ? 0.02 : 0.08;
     this.crystalGlow = lerp(this.crystalGlow, glowGoal, Math.min(1, dt * 4.0));
@@ -1098,6 +1327,8 @@ class RegentMantis {
       this.headTargetRel = Math.sin(this.chewPhase * 2.2) * 0.16;
     } else if (this.state === 'groom') {
       this.headTargetRel = this.groomSide * 0.34 + Math.sin(this.gesturePhase * 2.4) * 0.12;
+    } else if (this.state === 'deep_scan') {
+      // Угол головы задаётся рывками в update()
     } else if (typeof cursorX === 'number' && typeof cursorY === 'number' && Math.hypot(cursorX - this.x, cursorY - this.y) < 185) {
       lookTarget = { x: cursorX, y: cursorY };
     } else if (this.headScanTimer <= 0) {
@@ -1140,6 +1371,7 @@ class RegentMantis {
       this.state === 'conduct_dispatch' ||
       this.state === 'constellation_conduct' ||
       this.state === 'wing_hop' ||
+      this.state === 'wing_bask' ||
       this.state === 'threat_display';
 
     if (morphId === 'emerald_leaf') {
@@ -1203,6 +1435,7 @@ class RegentMantis {
     if (this.ambushCooldown > 0) this.ambushCooldown = Math.max(0, this.ambushCooldown - dt);
     if (this.threatCooldown > 0) this.threatCooldown = Math.max(0, this.threatCooldown - dt);
     if (this.cursorCuriousCooldown > 0) this.cursorCuriousCooldown = Math.max(0, this.cursorCuriousCooldown - dt);
+    if (this.soloActionCooldown > 0) this.soloActionCooldown = Math.max(0, this.soloActionCooldown - dt);
 
     if (this.isEntering) {
       const dist = this.moveToward(this.targetX, this.targetY, 52, dt, w, h, 3.6, true);
@@ -1283,7 +1516,7 @@ class RegentMantis {
       targetRightReach = 0.18 - Math.sin(this.conductWavePhase * 0.85) * 0.08;
 
       if (this.stateTimer <= 0) {
-        const freshList = this.findFreeFireflies(context.fireflies, 480);
+        const freshList = this.findFreeFireflies(context.fireflies, 950);
         const pool = freshList.length >= 2 ? freshList : this.pendingConductFireflies;
         this.pendingConductFireflies = [];
         if (Array.isArray(pool) && pool.length >= 2) {
@@ -1347,7 +1580,7 @@ class RegentMantis {
         this.chooseNextState(w, h, context);
       } else {
         // Уверенный подход быстрее средней скорости моли
-        const dist = this.moveToward(m.x, m.y, 74, dt, w, h, 5.8, false);
+        const dist = this.moveToward(m.x, m.y, 74, dt, w, h, 5.8, false, this.collectWebZones(context));
         targetLeftSpread = 0.24;
         targetRightSpread = 0.24;
         targetLeftReach = 0.22;
@@ -1493,12 +1726,42 @@ class RegentMantis {
         const ang = Math.atan2(this.socialPartner.y - this.y, this.socialPartner.x - this.x);
         this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 3.5));
       }
-      targetLeftSpread = 0.55 + Math.sin(this.gesturePhase) * 0.35;
-      targetRightSpread = 0.55 - Math.sin(this.gesturePhase) * 0.35;
-      targetLeftReach = 0.35 + Math.max(0, Math.sin(this.gesturePhase)) * 0.3;
-      targetRightReach = 0.35 + Math.max(0, -Math.sin(this.gesturePhase)) * 0.3;
+      if (this.socialGesture === 'bow') {
+        // Спокойный поклон: косы мягко сведены к груди, плавное дыхание
+        const wave = Math.sin(this.gesturePhase * 0.65);
+        targetLeftSpread = -0.14 + wave * 0.08;
+        targetRightSpread = -0.14 + wave * 0.08;
+        targetLeftReach = 0.08 + wave * 0.12;
+        targetRightReach = 0.08 + wave * 0.12;
+      } else if (this.socialGesture === 'probe') {
+        // Настороженное прощупывание: косы вытянуты вперёд и поочерёдно смещаются
+        const wave = Math.sin(this.gesturePhase * 0.85);
+        targetLeftSpread = 0.14 + wave * 0.12;
+        targetRightSpread = 0.14 - wave * 0.12;
+        targetLeftReach = 0.36 + wave * 0.16;
+        targetRightReach = 0.36 - wave * 0.16;
+      } else if (this.socialGesture === 'half_flare') {
+        // Предупреждающий полу-раскрыв: широкие косы и короткое напряжение
+        const pulse = Math.sin(this.gesturePhase * 1.1);
+        targetLeftSpread = 0.72 + pulse * 0.14;
+        targetRightSpread = 0.72 - pulse * 0.14;
+        targetLeftReach = 0.42 + Math.cos(this.gesturePhase) * 0.12;
+        targetRightReach = 0.42 - Math.cos(this.gesturePhase) * 0.12;
+      } else {
+        // 'salute' — дирижёрский салют
+        targetLeftSpread = 0.55 + Math.sin(this.gesturePhase) * 0.35;
+        targetRightSpread = 0.55 - Math.sin(this.gesturePhase) * 0.35;
+        targetLeftReach = 0.35 + Math.max(0, Math.sin(this.gesturePhase)) * 0.3;
+        targetRightReach = 0.35 + Math.max(0, -Math.sin(this.gesturePhase)) * 0.3;
+      }
 
-      if (this.stateTimer <= 0) {
+      const partnerOk = Boolean(
+        this.socialPartner &&
+        !this.socialPartner.exitComplete &&
+        this.socialPartner.state !== 'exiting' &&
+        Math.hypot(this.socialPartner.x - this.x, this.socialPartner.y - this.y) <= 300
+      );
+      if (!partnerOk || this.stateTimer <= 0) {
         this.wingSpreadTarget = 0;
         this.chooseNextState(w, h, context);
       }
@@ -1509,9 +1772,24 @@ class RegentMantis {
         const ang = Math.atan2(this.socialPartner.y - this.y, this.socialPartner.x - this.x);
         this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 2.5));
       }
-      targetLeftSpread = 0.22 + Math.sin(this.swayPhase) * 0.14;
-      targetRightSpread = 0.22 - Math.sin(this.swayPhase) * 0.14;
-      if (this.stateTimer <= 0) {
+      this.gesturePhase += dt * 3.0;
+      if (this.socialGesture === 'bow') {
+        const wave = Math.sin(this.gesturePhase * 0.7);
+        targetLeftSpread = -0.12 + wave * 0.08;
+        targetRightSpread = -0.12 + wave * 0.08;
+        targetLeftReach = 0.12 + wave * 0.1;
+        targetRightReach = 0.12 + wave * 0.1;
+      } else {
+        targetLeftSpread = 0.22 + Math.sin(this.swayPhase) * 0.14;
+        targetRightSpread = 0.22 - Math.sin(this.swayPhase) * 0.14;
+      }
+      const partnerOk = Boolean(
+        this.socialPartner &&
+        !this.socialPartner.exitComplete &&
+        !this.socialPartner.isExiting &&
+        Math.hypot(this.socialPartner.x - this.x, this.socialPartner.y - this.y) <= 280
+      );
+      if (!partnerOk || this.stateTimer <= 0) {
         this.chooseNextState(w, h, context);
       }
     } else if (this.state === 'threat_display') {
@@ -1529,7 +1807,12 @@ class RegentMantis {
       targetLeftReach = 0.52 + Math.cos(this.threatPhase) * 0.15;
       targetRightReach = 0.52 - Math.cos(this.threatPhase) * 0.15;
 
-      if (this.stateTimer <= 0) {
+      const targetOk = Boolean(
+        this.threatTarget &&
+        !this.threatTarget.exitComplete &&
+        Math.hypot(this.threatTarget.x - this.x, this.threatTarget.y - this.y) <= 230
+      );
+      if (!targetOk || this.stateTimer <= 0) {
         this.threatTarget = null;
         this.wingSpreadTarget = 0;
         this.chooseNextState(w, h, context);
@@ -1662,7 +1945,6 @@ class RegentMantis {
       }
 
       if (!this.tryTriggerThreat(context, cursorX, cursorY) && (dist <= 16 || this.stateTimer <= 0)) {
-        this.armPullPhase = 0;
         this.chooseNextState(w, h, context);
       }
     } else if (this.state === 'curious_cursor') {
@@ -1715,6 +1997,133 @@ class RegentMantis {
           this.inspectHoleTarget = null;
           this.chooseNextState(w, h, context);
         }
+      }
+      } else if (this.state === 'wing_bask') {
+      // 1. Раскрытие веера: плавная поза с приоткрытыми крыльями и мягким покачиванием
+      plantedFourLegs = true;
+      this.gesturePhase += dt * 2.2;
+      targetLeftSpread = 0.24 + Math.sin(this.gesturePhase) * 0.1;
+      targetRightSpread = 0.24 - Math.sin(this.gesturePhase) * 0.1;
+      targetLeftReach = 0.16;
+      targetRightReach = 0.16;
+      if (this.stateTimer < 0.65) this.wingSpreadTarget = 0;
+      if (!this.tryTriggerThreat(context, cursorX, cursorY) && this.stateTimer <= 0) {
+        this.wingSpreadTarget = 0;
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'blade_sharpen') {
+      // 2. Заточка кос: ритмичное потирание передних лезвий друг о друга перед грудью
+      plantedFourLegs = true;
+      this.gesturePhase += dt * 7.2;
+      const rub = Math.sin(this.gesturePhase);
+      targetLeftSpread = -0.22 + rub * 0.08;
+      targetRightSpread = -0.22 - rub * 0.08;
+      targetLeftReach = 0.26 + rub * 0.16;
+      targetRightReach = 0.26 - rub * 0.16;
+      if (!this.tryTriggerThreat(context, cursorX, cursorY) && this.stateTimer <= 0) {
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'deep_scan') {
+      // 3. Сканирование территории: корпус неподвижен, голова делает резкие повороты
+      plantedFourLegs = true;
+      this.scanStepTimer -= dt;
+      if (this.scanStepTimer <= 0) {
+        this.scanStepTimer = randomBetween(0.75, 1.25);
+        this.headTargetRel = randomBetween(-0.66, 0.66);
+      }
+      targetLeftSpread = 0.06;
+      targetRightSpread = 0.06;
+      targetLeftReach = 0.18;
+      targetRightReach = 0.18;
+      if (!this.tryTriggerThreat(context, cursorX, cursorY) && this.stateTimer <= 0) {
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'shadow_strike') {
+      // 4. Тренировка выпада: короткий замах -> быстрый хлёсткий удар в пустоту
+      plantedFourLegs = true;
+      if (this.stateTimer > 0.45) {
+        this.armPullSurge = lerp(this.armPullSurge, -2.0, Math.min(1, dt * 8));
+        targetLeftSpread = 0.42;
+        targetRightSpread = 0.42;
+        targetLeftReach = -0.22;
+        targetRightReach = -0.22;
+      } else if (this.stateTimer > 0.18) {
+        this.armPullSurge = 4.2;
+        targetLeftSpread = 0.5;
+        targetRightSpread = 0.5;
+        targetLeftReach = 1.05;
+        targetRightReach = 1.05;
+      } else {
+        this.armPullSurge = lerp(this.armPullSurge, 0, Math.min(1, dt * 10));
+        targetLeftSpread = -0.1;
+        targetRightSpread = -0.1;
+        targetLeftReach = 0.12;
+        targetRightReach = 0.12;
+      }
+      if (this.stateTimer <= 0) {
+        this.chooseNextState(w, h, context);
+      }
+      } else if (this.state === 'warmup_stretch') {
+      // Разминка: левая лапа -> правая лапа -> левое крыло -> правое крыло -> стряхивание
+      plantedFourLegs = true;
+      this.warmupPhase += dt;
+      const t = this.warmupPhase;
+
+      if (t < 0.95) {
+        // 1. Вытягивание левой передней лапы
+        const p = Math.sin((t / 0.95) * Math.PI);
+        targetLeftReach = lerp(0.05, 0.96, p);
+        targetLeftSpread = lerp(-0.08, 0.34, p);
+        targetRightReach = 0.04;
+        targetRightSpread = -0.12;
+      } else if (t < 1.9) {
+        // 2. Вытягивание правой передней лапы
+        const p = Math.sin(((t - 0.95) / 0.95) * Math.PI);
+        targetRightReach = lerp(0.05, 0.96, p);
+        targetRightSpread = lerp(-0.08, 0.34, p);
+        targetLeftReach = 0.04;
+        targetLeftSpread = -0.12;
+      } else if (t < 3.15) {
+        // 3. Раскрытие только левого крыла (с перепончатым) и плавное складывание
+        this.wingSoloSide = -1;
+        this.wingSpreadTarget = t < 2.65 ? 0.88 : 0;
+        targetLeftSpread = 0.14;
+        targetRightSpread = -0.12;
+        targetLeftReach = 0.14;
+        targetRightReach = 0.06;
+      } else if (t < 4.4) {
+        // 4. Раскрытие только правого крыла (с перепончатым) и плавное складывание
+        this.wingSoloSide = 1;
+        this.wingSpreadTarget = t < 3.9 ? 0.88 : 0;
+        targetLeftSpread = -0.12;
+        targetRightSpread = 0.14;
+        targetLeftReach = 0.06;
+        targetRightReach = 0.14;
+      } else {
+        // 5. Короткое стряхивание обоими крылышками
+        this.wingSoloSide = 0;
+        this.wingSpreadTarget = t < 4.88 ? 0.26 : 0;
+        targetLeftSpread = -0.06;
+        targetRightSpread = -0.06;
+        targetLeftReach = 0.08;
+        targetRightReach = 0.08;
+      }
+
+      if (!this.tryTriggerThreat(context, cursorX, cursorY) && this.stateTimer <= 0) {
+        this.wingSoloSide = 0;
+        this.wingSpreadTarget = 0;
+        this.chooseNextState(w, h, context);
+      }
+    } else if (this.state === 'edge_patrol') {
+      // 5. Обход кромки экрана: спокойный шаг вдоль верхней или правой границы
+      this.walkPhase += dt * 3.6;
+      const dist = this.moveToward(this.targetX, this.targetY, 30, dt, w, h, 3.4, false, this.collectWebZones(context));
+      targetLeftSpread = 0.04 + Math.sin(this.walkPhase) * 0.08;
+      targetRightSpread = 0.04 - Math.sin(this.walkPhase) * 0.08;
+      targetLeftReach = 0.16;
+      targetRightReach = 0.16;
+      if (!this.tryTriggerThreat(context, cursorX, cursorY) && (dist <= 16 || this.stateTimer <= 0)) {
+        this.chooseNextState(w, h, context);
       }
     } else {
       // 'corner_watch' — активный осмотр территории с плавными доворотами и разминкой крыльев
@@ -1778,7 +2187,12 @@ class RegentMantis {
         }
       }
 
-      if (this.state === 'corner_watch' && !this.tryTriggerThreat(context, cursorX, cursorY) && this.stateTimer <= 0) {
+      if (this.state === 'corner_watch' && this.isTooCloseToCrystal(this.x, this.y, context.stickInsects, 92)) {
+        this.pickCornerPatrolTarget(w, h, context);
+        this.walkStyle = 'business';
+        this.state = 'patrol';
+        this.stateTimer = randomBetween(2.2, 3.8);
+      } else if (this.state === 'corner_watch' && !this.tryTriggerThreat(context, cursorX, cursorY) && this.stateTimer <= 0) {
         this.chooseNextState(w, h, context);
       }
     }
@@ -1976,18 +2390,11 @@ class RegentMantis {
     ctx.stroke();
 
     // Мелкие разноразмерные зазубринки вдоль внутренней кромки лезвия + обратный зубец-гарпун у кончика
-    const barbSpecs = [
-      { t: 0.24, len: 1.35, back: 1.1 },
-      { t: 0.39, len: 1.95, back: 1.55 },
-      { t: 0.53, len: 1.45, back: 1.2 },
-      { t: 0.68, len: 2.15, back: 1.75 },
-      { t: 0.84, len: 2.85, back: 2.65 } // выраженный гарпунный зубец у кончика
-    ];
     ctx.fillStyle = hslToString(activeSpotHue, clamp(m.spotSat * (0.45 + glow * 0.55), 24, 90), clamp(m.spotLit + 10, 42, 80), 0.88 + glow * 0.12);
     ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 24), 0.85);
     ctx.lineWidth = 0.4;
-    for (let b = 0; b < barbSpecs.length; b += 1) {
-      const sp = barbSpecs[b];
+    for (let b = 0; b < BARB_SPECS.length; b += 1) {
+      const sp = BARB_SPECS[b];
       const u = 1 - sp.t;
       // Точка на квадратичной кривой голени
       const bx = 2 * u * sp.t * (side * 1.4) + sp.t * sp.t * (-side * 1.2);
@@ -2018,6 +2425,7 @@ class RegentMantis {
 
   draw(ctx, _options = {}) {
     if (this.exitComplete) return;
+    this.ensureStaticGradients(ctx);
 
     const m = this.morph;
     const swayOffset = Math.sin(this.swayPhase) * this.swayAmount;
@@ -2180,7 +2588,7 @@ class RegentMantis {
       } else if (m.id === 'emerald_leaf') {
         // Три острых древесных шипа на бедре + шип на голени
         ctx.fillStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 4, 14, 46), 0.92);
-        for (const [frac, hMul, dirSign] of [[0.32, 2.5, 1], [0.56, 3.1, 1], [0.76, 2.2, -1]]) {
+        for (const [frac, hMul, dirSign] of EMERALD_LEG_THORNS) {
           const tx = lerp(hip.x, joint.jointX, frac);
           const ty = lerp(hip.y, joint.jointY, frac);
           const d = thornDir * dirSign;
@@ -2275,9 +2683,9 @@ class RegentMantis {
     const segYs = [-10, -17, -24, -31, -38, -44, -48];
     const segWs = [5.8, 6.7, 6.6, 5.7, 4.3, 2.7, 1.3];
     const segVis = lerp(0.55, 1.0, tOpen);
-    for (let s = 0; s < segYs.length; s += 1) {
-      const sy = segYs[s];
-      const sw = segWs[s];
+    for (let s = 0; s < ABD_SEG_YS.length; s += 1) {
+    const sy = ABD_SEG_YS[s];
+    const sw = ABD_SEG_WS[s];
       ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 24), 0.62 * segVis);
       ctx.lineWidth = 0.8;
       ctx.beginPath();
@@ -2367,10 +2775,12 @@ class RegentMantis {
     // 2.2. Нижние длинные перепончатые веерные крылья (у orchid_petal — цветочный двухлепестковый веер)
     if (hOpen > 0.03) {
       const isHopping = this.state === 'wing_hop' || (this.flightHeight || 0) > 0.05;
+      const isWingShake = this.state === 'warmup_stretch' && this.warmupPhase >= 4.4;
       for (const side of [-1, 1]) {
+        if (this.wingSoloSide !== 0 && this.wingSoloSide !== side) continue;
         const flutter = isHopping
           ? Math.sin(this.time * 78 + side * 0.8) * 0.14 * hOpen
-          : Math.sin(this.time * 18) * 0.03 * hOpen;
+          : (isWingShake ? Math.sin(this.time * 68 + side) * 0.12 * hOpen : Math.sin(this.time * 18) * 0.03 * hOpen);
         const buzzScale = isHopping ? (1 + Math.sin(this.time * 96 + side) * 0.05) : 1;
 
         ctx.save();
@@ -2474,19 +2884,18 @@ class RegentMantis {
     }
 
     // 2.3. Верхние надкрылья (tegmina): цветочные лепестки (orchid), листовой край (emerald) или кора (dusk)
+    const isTegminaShake = this.state === 'warmup_stretch' && this.warmupPhase >= 4.4;
     for (const side of [-1, 1]) {
+      const tSide = (this.wingSoloSide === 0 || this.wingSoloSide === side) ? tOpen : 0;
+      const shakeRot = isTegminaShake ? Math.sin(this.time * 64 + side) * 0.09 : 0;
       ctx.save();
-      ctx.translate(side * (1.3 + tOpen * 1.1), -3.2);
-      ctx.rotate(side * (tOpen * 1.28));
+      ctx.translate(side * (1.3 + tSide * 1.1), -3.2);
+      ctx.rotate(side * (tSide * 1.28) + shakeRot);
 
       if (m.id === 'orchid_petal') {
         // Широкие фигурные цветочные надкрылья с мягкой волной по краю
-        const petGrad = ctx.createLinearGradient(0, -45, side * 8, 0);
-        petGrad.addColorStop(0.0, hslToString(m.petalHue, clamp(m.petalSat + 6, 28, 66), clamp(m.petalLit + 8, 34, 68), 0.92));
-        petGrad.addColorStop(0.52, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 6, 22, 58), 0.94));
-        petGrad.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 4, 14, 48), 0.96));
-
-        ctx.fillStyle = petGrad;
+        
+        ctx.fillStyle = side < 0 ? this._tegminaGradL : this._tegminaGradR;
         ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 8, 8, 34), 0.82);
         ctx.lineWidth = 0.8;
         ctx.beginPath();
@@ -2512,12 +2921,8 @@ class RegentMantis {
         ctx.stroke();
       } else if (m.id === 'emerald_leaf') {
         // Листовое надкрылье со слегка зазубренным краем и жилками листа
-        const leafGrad = ctx.createLinearGradient(0, -44, side * 6, 0);
-        leafGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 2, 10, 40), 0.95));
-        leafGrad.addColorStop(0.5, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 3, 18, 52), 0.96));
-        leafGrad.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 12, 46), 0.97));
-
-        ctx.fillStyle = leafGrad;
+        
+        ctx.fillStyle = side < 0 ? this._tegminaGradL : this._tegminaGradR;
         ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 28), 0.9);
         ctx.lineWidth = 0.82;
         ctx.beginPath();
@@ -2540,18 +2945,14 @@ class RegentMantis {
         ctx.beginPath();
         ctx.moveTo(side * 0.8, -2.2);
         ctx.quadraticCurveTo(side * 3.0, -20.5, side * 1.2, -40.2);
-        for (const vy of [-10, -18, -26, -34]) {
+        for (const vy of EMERALD_LEAF_VEINS) {
           ctx.moveTo(side * 2.2, vy);
           ctx.lineTo(side * 5.4, vy - 3.2);
         }
         ctx.stroke();
       } else {
-        const elyGrad = ctx.createLinearGradient(0, -44, side * 6, 0);
-        elyGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 3, 9, 40), 0.94));
-        elyGrad.addColorStop(0.5, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 2, 16, 52), 0.95));
-        elyGrad.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 12, 46), 0.96));
 
-        ctx.fillStyle = elyGrad;
+        ctx.fillStyle = side < 0 ? this._tegminaGradL : this._tegminaGradR;
         ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 28), 0.88);
         ctx.lineWidth = 0.82;
         ctx.beginPath();
@@ -2590,13 +2991,8 @@ class RegentMantis {
     this.drawRaptorialArm(ctx, 1, this.rightArmSpread, this.rightArmReach);
 
     // 2.4. Удлинённая переднеспинка («шея») с сужением посередине и фактурой коры как у Палочника
-    const proGrad = ctx.createLinearGradient(0, -3.5, 0, 21.5);
-    proGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 2, 10, 42)));
-    proGrad.addColorStop(0.42, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 4, 14, 48)));
-    proGrad.addColorStop(0.78, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 2, 16, 54)));
-    proGrad.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 1, 12, 46)));
 
-    ctx.fillStyle = proGrad;
+    ctx.fillStyle = this._proGrad;
     ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 28), 0.9);
     ctx.lineWidth = 0.85;
     ctx.beginPath();
@@ -2666,7 +3062,7 @@ class RegentMantis {
       // Янтарные капли-блики вдоль киля
       const dropAlpha = (0.34 + glowAmt * 0.45) * magicPulse;
       ctx.fillStyle = hslToString(activeSpotHue, 86, 62, dropAlpha);
-      for (const dy of [1.5, 7.5, 14.0]) {
+      for (const dy of EMERALD_KEEL_DROPS) {
         ctx.beginPath();
         ctx.ellipse(0, dy, 0.65, 1.15, 0, 0, Math.PI * 2);
         ctx.fill();
@@ -2705,11 +3101,8 @@ class RegentMantis {
     }
 
     // Скруглённый треугольник головы
-    const headGrad = ctx.createLinearGradient(0, -1.8, 0, 3.2);
-    headGrad.addColorStop(0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 12, 44)));
-    headGrad.addColorStop(1, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 5, 18, 56)));
 
-    ctx.fillStyle = headGrad;
+    ctx.fillStyle = this._headGrad;
     ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 26), 0.9);
     ctx.lineWidth = 0.82;
     ctx.beginPath();
@@ -2727,11 +3120,7 @@ class RegentMantis {
       ctx.fillStyle = hslToString(activeSpotHue, 74, 66, crownA);
       ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 24), 0.75);
       ctx.lineWidth = 0.45;
-      for (const [cx, cy, tipX, tipY] of [
-        [-1.4, -0.8, -3.2, -3.6],
-        [0, -1.2, 0, -4.6],
-        [1.4, -0.8, 3.2, -3.6]
-      ]) {
+      for (const [cx, cy, tipX, tipY] of ORCHID_CROWN_TIPS) {
         ctx.beginPath();
         ctx.moveTo(cx - 0.65, cy);
         ctx.lineTo(tipX, tipY);
