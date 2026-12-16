@@ -5,8 +5,6 @@ const {
   lerp,
   heightSafe,
   normalizeAngle,
-  lerpHexColor,
-  lerpRgbColor,
   solveJoint,
   spawnWebBreakDebris,
   spawnCocoonWebDebris
@@ -62,6 +60,13 @@ const PERSONALITY_ARCHETYPES = {
 };
 
 const ARCHETYPE_KEYS = Object.keys(PERSONALITY_ARCHETYPES);
+const ARCHETYPE_FLASH_RGB = {
+  aggressive: [255, 58, 44],
+  vigilant: [255, 198, 56],
+  impulsive: [255, 118, 34],
+  ambush: [242, 230, 128],
+  explorer: [42, 232, 138]
+};
 const MAX_HUNTER_WEBS = 3;
 const AUTO_HUNT_HOLE_THRESHOLD = 10;
 
@@ -92,8 +97,17 @@ const _marksByMoth = new Map();
 const _cPrim = [0, 0, 0];
 const _cSec = [0, 0, 0];
 const _cTmp = [0, 0, 0];
-const _cBody = [0, 0, 0];
 const _legPts = Array.from({ length: 8 }, () => ({ hx: 0, hy: 0, jx: 0, jy: 0, fx: 0, fy: 0 }));
+const VEIN_ROWS = [-4.3, -1.3, 1.7, 4.4];
+const SIX_RED_EYES = [
+  [-1.4, 9.8, 1.25],
+  [1.4, 9.8, 1.25],
+  [-3.1, 8.8, 1.0],
+  [3.1, 8.8, 1.0],
+  [-4.2, 7.2, 0.85],
+  [4.2, 7.2, 0.85]
+];
+const TIME_WRAP = Math.PI * 2 * 10000;
 
 function mixRgb3(out, r1, g1, b1, r2, g2, b2, t) {
   const k = clamp(t, 0, 1);
@@ -218,11 +232,20 @@ class RealisticSpider {
     this.ambushStillTimer = 0;
     this.impulseCooldown = 0;
     this.impulseBurstTimer = 0;
+    this.runLungeTimer = 0;
+    this.runLungeDuration = 0.28;
+    this.runLungeCooldown = randomBetween(1.4, 2.8);
     this.scoutPauseTimer = 0;
     this.threatDisplayTimer = 0;
 
     this.cursorReaction = 'threat';
     this.cursorReactionTimer = 0;
+    this.cursorReactionCount = 0;
+    this.cursorMaxReactions = 3 + Math.floor(Math.random() * 2);
+    this.cursorIgnoreCooldown = 0;
+    this.lastCursorX = null;
+    this.lastCursorY = null;
+    this.cursorMovedSinceReaction = false;
     this.orbitDirection = Math.random() < 0.5 ? -1 : 1;
     this.provocationSurgeTimer = 0;
     this.provocationCooldown = 0;
@@ -233,9 +256,30 @@ class RealisticSpider {
     this.lockedSpotX = null;
     this.lockedSpotY = null;
     this.weightShift = 0;
+    this.runSurge = 0;
+    this.currentSpeed = 0;
 
     this.isClicked = false;
+    this.holdBehavior = 'watch'; // 'watch' | 'crouch' | 'curious' | 'threat'
+    this.holdBehaviorTimer = 0;
     this.archetypeClickCount = 0;
+    this.archetypeFlashTimer = 0;
+    this.archetypeFlashRgb = ARCHETYPE_FLASH_RGB.aggressive;
+
+    // Новые состояния и бленды окрасов
+    this.groomTimer = 0;
+    this.groomCooldown = randomBetween(14, 24);
+    this.groomPhase = 0;
+    this.groomBlend = 0; // спокойный оливково-серый при чистке лапок
+    this.webTugBlend = 0; // бирюзово-зелёный при подтягивании нитей
+    this.webAmbushTimer = 0;
+    this.webAmbushWeb = null;
+    this.inspectHoleTarget = null;
+    this.inspectHoleTimer = 0;
+    this.inspectHoleCooldown = randomBetween(12, 22);
+    this.inspectHoleOrbitDir = 1;
+    this.webTugRepositioned = false;
+
     this.time = randomBetween(0, 10);
 
     // Ответная угрожающая стойка на жука-оленя
@@ -254,6 +298,23 @@ class RealisticSpider {
       this.preyMoth = null;
     }
     this.huntWindupTimer = 0;
+    this.threatDisplayTimer = 0;
+    this.provocationSurgeTimer = 0;
+  }
+
+  clearProwlSubstates(keepInspectingWeb = false) {
+    this.groomTimer = 0;
+    this.webInspectTimer = 0;
+    this.webAmbushTimer = 0;
+    this.webAmbushWeb = null;
+    this.inspectHoleTarget = null;
+    this.inspectHoleTimer = 0;
+    this.webTugRepositioned = false;
+    this.scoutPauseTimer = 0;
+    this.ambushStillTimer = 0;
+    if (!keepInspectingWeb) {
+      this.inspectingWeb = null;
+    }
   }
 
   clearSpiderEventAnim(dt = 0) {
@@ -284,7 +345,11 @@ class RealisticSpider {
     this.lockedSpotX = null;
     this.lockedSpotY = null;
     this.cursorReactionTimer = 0;
+    this.runLungeTimer = 0;
+    this.runSurge = 0;
+    this.currentSpeed = 0;
     this.clearPreyTarget();
+    this.clearProwlSubstates();
     this.clearSpiderEventAnim(0);
   }
 
@@ -408,6 +473,7 @@ class RealisticSpider {
       this.rememberInterruptedWeb();
       this.state = 'prowl';
     }
+    this.clearProwlSubstates();
 
     const partnerX = gentleSpider ? gentleSpider.x : spiderEvent.centerX;
     const partnerY = gentleSpider ? gentleSpider.y : spiderEvent.centerY;
@@ -837,7 +903,7 @@ class RealisticSpider {
     this.paletteRate = 1.05 + tr.impulsivity * 0.75 + tr.aggression * 0.35;
   }
 
-  chooseCursorReaction() {
+  chooseCursorReaction(avoidPrev = false) {
     const tr = this.temperament;
 
     const rawWeights = {
@@ -847,6 +913,10 @@ class RealisticSpider {
       irritation: (0.20 + tr.impulsivity * 0.65 + tr.aggression * 0.45 + tr.curiosity * 0.35) * randomBetween(0.75, 1.35),
       curiosity: (0.22 + tr.curiosity * 1.05 + tr.vigilance * 0.25) * randomBetween(0.75, 1.35)
     };
+
+    if (avoidPrev && this.cursorReaction && rawWeights[this.cursorReaction] !== undefined) {
+      rawWeights[this.cursorReaction] *= 0.15;
+    }
 
     const entries = Object.entries(rawWeights);
     const total = entries.reduce((sum, [, w]) => sum + Math.max(0.01, w), 0);
@@ -960,10 +1030,16 @@ class RealisticSpider {
           this.x = clamp(this.x + snx * push, this.margin, maxW);
           this.y = clamp(this.y + sny * push, this.margin, safeH);
 
-          // Если в режиме prowl упёрлись в Кристала — сразу меняем цель, чтобы не дрожать на границе
-          if (this.state === 'prowl' && Math.hypot(this.targetX - s.x, this.targetY - s.y) < this.stickClearanceRadius + 20) {
-            this.pickNextTarget(boundsWidth, boundsHeight);
-          }
+          // Если в режиме prowl упёрлись в Кристала — сбрасываем дыру рядом с ним и меняем цель, чтобы не дрожать на границе
+            if (this.state === 'prowl') {
+              if (this.inspectHoleTarget && Math.hypot(this.inspectHoleTarget.x - s.x, this.inspectHoleTarget.y - s.y) < this.stickClearanceRadius + 30) {
+                this.inspectHoleTarget = null;
+                this.inspectHoleTimer = 0;
+              }
+              if (Math.hypot(this.targetX - s.x, this.targetY - s.y) < this.stickClearanceRadius + 20) {
+                this.pickNextTarget(boundsWidth, boundsHeight);
+              }
+            }
         }
       }
     }
@@ -1037,12 +1113,26 @@ class RealisticSpider {
     this.ambushStillTimer = 0;
     this.impulseCooldown = randomBetween(1.2, 3.0);
     this.impulseBurstTimer = 0;
+    this.runLungeTimer = 0;
+    this.runLungeCooldown = randomBetween(1.4, 2.8);
     this.scoutPauseTimer = 0;
     this.threatDisplayTimer = 0;
     this.huntColorBlend = 0;
     this.curiosityGreenBlend = 0;
     this.ambushYellowBlend = 0;
+    this.groomBlend = 0;
+    this.webTugBlend = 0;
+    this.clearProwlSubstates();
+    this.groomCooldown = randomBetween(14, 24);
+    this.inspectHoleCooldown = randomBetween(12, 22);
+    this.archetypeFlashTimer = 0;
     this.cursorReaction = 'threat';
+    this.cursorReactionCount = 0;
+    this.cursorMaxReactions = 3 + Math.floor(Math.random() * 2);
+    this.cursorIgnoreCooldown = 0;
+    this.lastCursorX = null;
+    this.lastCursorY = null;
+    this.cursorMovedSinceReaction = false;
     this.provocationSurgeTimer = 0;
     this.provocationCooldown = 0;
     this.irritationPhase = 0;
@@ -1064,9 +1154,9 @@ class RealisticSpider {
     };
   }
 
-  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0, shiftAmount = 0, individualOffset = 0) {
+  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0, shiftAmount = 0, individualOffset = 0, spreadAdd = 0) {
     const sideShift = cfg.side === 1 ? -shiftAmount * 3.2 : shiftAmount * 3.2;
-    const lx = cfg.hipX + cfg.side * (cfg.spreadOut + sideShift) + individualOffset;
+    const lx = cfg.hipX + cfg.side * (cfg.spreadOut + spreadAdd + sideShift) + individualOffset;
     const ly = cfg.hipY + cfg.forwardPull + stridePush + individualOffset * 0.65;
     return this.localToWorld(lx, ly, cx, cy, heading);
   }
@@ -1081,10 +1171,7 @@ class RealisticSpider {
       this.preyMoth.state = 'flutter';
     }
     this.preyMoth = moth;
-    this.scoutPauseTimer = 0;
-    this.ambushStillTimer = 0;
-    this.inspectingWeb = null;
-    this.webInspectTimer = 0;
+    this.clearProwlSubstates();
     this.cursorReactionTimer = 0;
 
     const tr = this.temperament;
@@ -1128,15 +1215,38 @@ class RealisticSpider {
     if (this.preyMoth && !this.isMothValidTarget(this.preyMoth, moths, context.mantis)) {
       this.clearPreyTarget();
       if (this.state === 'hunt_moth') {
-        this.state = 'prowl';
+        if (this.isClicked) {
+          this.lockedSpotX = this.x;
+          this.lockedSpotY = this.y;
+          this.holdBehavior = 'watch';
+          this.holdBehaviorTimer = randomBetween(1.8, 3.2);
+          this.state = 'grab_stance';
+        } else {
+          this.state = 'prowl';
+        }
       }
     }
 
-    if (!Array.isArray(moths) || moths.length === 0) return;
     if (this.autoHuntCooldown > 0) {
       this.autoHuntCooldown = Math.max(0, this.autoHuntCooldown - dt);
     }
 
+    // В режиме удержания кликом паук срывается на охоту только по клику на моль
+    const isBusyHunting = this.state === 'hunt_moth' || this.state === 'wrap_cocoon';
+    if (this.isClicked || isBusyHunting || !Array.isArray(moths) || moths.length === 0) return;
+
+    // 1. Запутавшаяся в сети моль — приоритет без перебора damageMarks
+    for (const moth of moths) {
+      if (moth && moth.tangledInWeb && this.isMothValidTarget(moth, moths, context.mantis)) {
+        this.autoHuntCooldown = 1.6;
+        this.attackMoth(moth, true, moths);
+        return;
+      }
+    }
+
+    if (this.autoHuntCooldown > 0) return;
+
+    // 2. Перебираем damageMarks только когда авто-охота действительно доступна
     const marksByMoth = _marksByMoth;
     marksByMoth.clear();
     if (Array.isArray(damageMarks)) {
@@ -1149,33 +1259,23 @@ class RealisticSpider {
     }
 
     const tr = this.temperament;
-    const isBusyHunting = this.state === 'hunt_moth' || this.state === 'wrap_cocoon';
-
     for (const moth of moths) {
       if (!this.isMothValidTarget(moth, moths, context.mantis)) continue;
 
-      if (moth.tangledInWeb && !isBusyHunting) {
-        this.autoHuntCooldown = 1.6;
-        this.attackMoth(moth, true, moths);
-        return;
-      }
-
       const holeCount = marksByMoth.get(moth.uid) || 0;
-      if (holeCount > AUTO_HUNT_HOLE_THRESHOLD && !isBusyHunting && this.autoHuntCooldown <= 0) {
+      if (holeCount > AUTO_HUNT_HOLE_THRESHOLD) {
         this.autoHuntCooldown = 2.5;
         this.attackMoth(moth, true, moths);
         return;
       }
 
-      if (!isBusyHunting && this.autoHuntCooldown <= 0) {
-        const distToMoth = Math.hypot(moth.x - this.x, moth.y - this.y);
-        const noticeRadius = 165 + tr.aggression * 90 + tr.vigilance * 45;
-        const huntChancePerSec = (0.045 + tr.aggression * 0.15 + tr.impulsivity * 0.09) * (1 - (this.idleBlend || 0) * 0.65);
-        if (distToMoth <= noticeRadius && Math.random() < dt * huntChancePerSec) {
-          this.autoHuntCooldown = 3.0;
-          this.attackMoth(moth, tr.aggression >= 0.6 || tr.impulsivity >= 0.65, moths);
-          return;
-        }
+      const distToMoth = Math.hypot(moth.x - this.x, moth.y - this.y);
+      const noticeRadius = 165 + tr.aggression * 90 + tr.vigilance * 45;
+      const huntChancePerSec = (0.045 + tr.aggression * 0.15 + tr.impulsivity * 0.09) * (1 - (this.idleBlend || 0) * 0.65);
+      if (distToMoth <= noticeRadius && Math.random() < dt * huntChancePerSec) {
+        this.autoHuntCooldown = 3.0;
+        this.attackMoth(moth, tr.aggression >= 0.6 || tr.impulsivity >= 0.65, moths);
+        return;
       }
     }
   }
@@ -1194,6 +1294,9 @@ class RealisticSpider {
     this.resumingPendingWeb = false;
     this.inspectingWeb = null;
     this.webInspectTimer = 0;
+    this.webAmbushTimer = 0;
+    this.webAmbushWeb = null;
+    this.webTugRepositioned = false;
     this.brushTarget = null;
     this.clearSpiderEventAnim(0);
 
@@ -1300,6 +1403,8 @@ class RealisticSpider {
         ? otherKeys[Math.floor(Math.random() * otherKeys.length)]
         : null;
       this.rollPersonality(nextKey);
+      this.archetypeFlashRgb = ARCHETYPE_FLASH_RGB[this.archetype] || ARCHETYPE_FLASH_RGB.aggressive;
+      this.archetypeFlashTimer = 0.75;
     }
     this.isClicked = !this.isClicked;
     if (this.isClicked) {
@@ -1309,12 +1414,20 @@ class RealisticSpider {
       if (this.state === 'hunt_moth') {
         this.clearPreyTarget();
       }
-      this.threatDisplayTimer = 2.4;
+      this.lockedSpotX = this.x;
+      this.lockedSpotY = this.y;
+      this.holdBehavior = 'threat';
+      this.holdBehaviorTimer = randomBetween(1.4, 2.2);
+      this.threatDisplayTimer = 1.4;
       this.cursorReaction = 'threat';
       this.cursorReactionTimer = 2.0;
       this.enterState('grab_stance', w, h);
-    } else if (this.state === 'grab_stance') {
-      this.enterState(this.previousState || 'prowl', w, h);
+    } else {
+      this.threatDisplayTimer = 0;
+      this.provocationSurgeTimer = 0;
+      if (this.state === 'grab_stance' || this.state === 'approach_cursor') {
+        this.enterState('prowl', w, h);
+      }
     }
   }
 
@@ -1369,6 +1482,28 @@ class RealisticSpider {
     this.targetY = fallback.y;
   }
 
+  pickTargetAwayFromPoint(px, py, boundsWidth, boundsHeight) {
+    const safeH = heightSafe(boundsHeight, this.margin);
+    const maxW = Math.max(this.margin + 20, boundsWidth - this.margin);
+    const awayAng = Math.atan2(this.y - py, this.x - px);
+
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const ang = awayAng + randomBetween(-0.85, 0.85);
+      const dist = randomBetween(180, 320);
+      const tx = clamp(this.x + Math.cos(ang) * dist, this.margin, maxW);
+      const ty = clamp(this.y + Math.sin(ang) * dist, this.margin, safeH);
+      if (Math.hypot(tx - px, ty - py) > this.deaggroRadius + 40 && !this.isNearStickInsect(tx, ty, 130)) {
+        this.targetX = tx;
+        this.targetY = ty;
+        return;
+      }
+    }
+
+    const fallback = this.getFavoriteCornerTarget(boundsWidth, boundsHeight);
+    this.targetX = fallback.x;
+    this.targetY = fallback.y;
+  }
+
   buildPredatorWeb(boundsWidth, boundsHeight, context = {}) {
     const newWeb = createPredatorWeb(
       this.x,
@@ -1388,6 +1523,15 @@ class RealisticSpider {
         this.pendingWeb = null;
         this.pendingWebTimer = 0;
         this.resumingPendingWeb = false;
+      }
+      if (removed === this.inspectingWeb) {
+        this.inspectingWeb = null;
+        this.webInspectTimer = 0;
+        this.webTugRepositioned = false;
+      }
+      if (removed === this.webAmbushWeb) {
+        this.webAmbushWeb = null;
+        this.webAmbushTimer = 0;
       }
     }
     this.webs.push(newWeb);
@@ -1432,10 +1576,11 @@ class RealisticSpider {
       this.lockedSpotX = null;
       this.lockedSpotY = null;
       this.cursorReactionTimer = 0;
+      this.threatDisplayTimer = 0;
+      this.provocationSurgeTimer = 0;
     }
     this.state = nextState;
-    this.scoutPauseTimer = 0;
-    this.webInspectTimer = 0;
+    this.clearProwlSubstates();
 
     const tr = this.temperament;
     if (nextState === 'prowl') {
@@ -1524,17 +1669,34 @@ class RealisticSpider {
 
   updateLegPhysics(dt, speedMag, isGrabStance = false, isAmbushStill = false, isFreezeStill = false, isBurstMove = false, isBrushSweeping = false) {
     if (isFreezeStill) {
-      for (const leg of this.legs) {
+      for (let i = 0; i < this.legConfigs.length; i += 1) {
+        const cfg = this.legConfigs[i];
+        const leg = this.legs[i];
         leg.stepping = false;
+        leg.urgent = false;
         leg.stepProgress = 0;
         leg.liftHeight = 0;
+        const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
+        const hardMaxReach = (cfg.seg1 + cfg.seg2) * 1.06;
+        const fdx = leg.footX - hip.x;
+        const fdy = leg.footY - hip.y;
+        const fDist = Math.hypot(fdx, fdy);
+        if (fDist > hardMaxReach) {
+          const k = hardMaxReach / fDist;
+          leg.footX = hip.x + fdx * k;
+          leg.footY = hip.y + fdy * k;
+        }
       }
       return;
     }
 
-    const burstFactor = isBrushSweeping ? 1.85 : isBurstMove || this.turnRateActual > 2.2 ? 1.55 : 1.0;
-    const speedFactor = (isGrabStance ? 0.9 : clamp(0.75 + speedMag / 140, 0.75, 1.45)) * burstFactor;
+    const isFastMove = isBurstMove || speedMag > 145 || this.turnRateActual > 2.2;
+    const isTurningSharp = this.turnRateActual > 1.2;
+    const burstFactor = isBrushSweeping ? 1.85 : isTurningSharp ? 1.35 : isFastMove ? 1.18 : 1.0;
+    const speedFactor = (isGrabStance ? 0.9 : clamp(0.75 + speedMag / 200, 0.75, 1.42)) * burstFactor;
+    const runBlend = isGrabStance || isAmbushStill ? 0 : clamp((speedMag - 65) / 145, 0, 1);
     let airborneCount = 0;
+    let frontPullSum = 0;
     for (let i = 0; i < this.legs.length; i += 1) {
       if (this.legs[i].stepping) airborneCount += 1;
     }
@@ -1562,12 +1724,22 @@ class RealisticSpider {
         airborneCount += 1;
       }
 
-      const driftAmp = isAmbushStill ? 0.35 : speedMag > 3 ? 3.8 : 2.0;
+      const driftAmp = isAmbushStill ? 0.35 : speedMag > 3 ? lerp(3.4, 2.0, runBlend) : 2.0;
       const individualDrift =
         Math.sin(this.time * cfg.freq + cfg.phase) * driftAmp +
-        Math.cos(this.time * (cfg.freq * 0.63) + cfg.phase * 1.7) * (isAmbushStill ? 0.2 : 1.5);
+        Math.cos(this.time * (cfg.freq * 0.63) + cfg.phase * 1.7) * (isAmbushStill ? 0.2 : 1.2);
 
-      const stridePush = speedMag > 3 ? (cfg.isFront ? 9.0 : -4.5) : 0;
+      // Задние лапы тоже выносятся с положительным упреждением, чтобы делать широкий толчок назад
+      const isRearPair = i >= 6;
+      const stridePush = speedMag > 3
+        ? (cfg.isFront
+          ? lerp(8.0, 13.5, runBlend)
+          : isRearPair
+            ? lerp(6.5, 17.5, runBlend)
+            : lerp(6.0, 14.5, runBlend))
+        : 0;
+      const spreadAdd = runBlend * (cfg.isFront ? 2.5 : isRearPair ? 4.5 : 3.5);
+      const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
       const ideal = this.computeIdealFoot(
         cfg,
         this.x,
@@ -1575,23 +1747,50 @@ class RealisticSpider {
         this.heading,
         stridePush,
         this.weightShift,
-        individualDrift
+        individualDrift,
+        spreadAdd
       );
 
+      const overstretchDist = (cfg.seg1 + cfg.seg2) * 0.96;
+      const hardMaxReach = (cfg.seg1 + cfg.seg2) * 1.08;
+      // Не даём целевой точке выйти за пределы комфортной длины лапы
+      const idealLimit = overstretchDist * 0.96;
+      const idx = ideal.x - hip.x;
+      const idy = ideal.y - hip.y;
+      const iDist = Math.hypot(idx, idy);
+      if (iDist > idealLimit) {
+        const ik = idealLimit / iDist;
+        ideal.x = hip.x + idx * ik;
+        ideal.y = hip.y + idy * ik;
+      }
+
       if (leg.stepping) {
-        leg.stepProgress = Math.min(1, leg.stepProgress + dt * cfg.stepRate * speedFactor);
+        const urgentMul = leg.urgent ? 1.35 : 1.0;
+        leg.stepProgress = Math.min(1, leg.stepProgress + dt * cfg.stepRate * speedFactor * urgentMul);
         const t = leg.stepProgress;
         const smooth = t * t * (3 - 2 * t);
+        if (cfg.isFront && t > 0.45) {
+          frontPullSum += Math.sin(((t - 0.45) / 0.55) * Math.PI);
+        }
+
+        // Подтягиваем цель шага за движущимся корпусом, чтобы лапа не отставала в погоне
+        if (!isBrushSweeping || !cfg.isFront) {
+          const goalFollow = Math.min(1, dt * (isFastMove ? 14 : 8));
+          leg.goalX = lerp(leg.goalX, ideal.x, goalFollow);
+          leg.goalY = lerp(leg.goalY, ideal.y, goalFollow);
+        }
+
         const curveArc = Math.sin(t * Math.PI) * leg.arcSide;
         const perpX = -Math.sin(this.heading) * curveArc;
         const perpY = Math.cos(this.heading) * curveArc;
 
         leg.footX = leg.startX + (leg.goalX - leg.startX) * smooth + perpX;
         leg.footY = leg.startY + (leg.goalY - leg.startY) * smooth + perpY;
-        leg.liftHeight = Math.sin(t * Math.PI) * (isBrushSweeping && cfg.isFront ? 8.5 : isGrabStance && cfg.isFront ? 6.2 : isAmbushStill ? 1.4 : 4.6);
+        leg.liftHeight = Math.sin(t * Math.PI) * (isBrushSweeping && cfg.isFront ? 8.5 : isGrabStance && cfg.isFront ? 6.2 : isAmbushStill ? 1.4 : lerp(4.6, cfg.isFront ? 8.2 : 6.8, runBlend));
 
         if (leg.stepProgress >= 1) {
           leg.stepping = false;
+          leg.urgent = false;
           leg.stepProgress = 0;
           leg.liftHeight = 0;
           leg.footX = leg.goalX;
@@ -1599,13 +1798,11 @@ class RealisticSpider {
           airborneCount = Math.max(0, airborneCount - 1);
         }
       } else {
-        const drift = Math.hypot(ideal.x - leg.footX, ideal.y - leg.footY);
-        const turnAdjustment = this.turnRateActual > 1.2 ? -3.8 : 0;
-        const burstAdjustment = isBurstMove ? -2.5 : 0;
-        const threshold = Math.max(9.5, cfg.stepThreshold + turnAdjustment + burstAdjustment + (isAmbushStill ? 8.0 : 0));
-
-        if (drift > threshold && airborneCount < 4) {
+        const hipToFoot = Math.hypot(leg.footX - hip.x, leg.footY - hip.y);
+        if (hipToFoot > overstretchDist) {
+          // Срочный шаг в обход лимита airborneCount < 4, если лапа сильно отстала
           leg.stepping = true;
+          leg.urgent = true;
           leg.stepProgress = 0;
           leg.startX = leg.footX;
           leg.startY = leg.footY;
@@ -1613,9 +1810,41 @@ class RealisticSpider {
           leg.goalY = ideal.y;
           leg.arcSide = randomBetween(-3.8, 3.8) * (cfg.isFront ? 1.2 : 0.85);
           airborneCount += 1;
+        } else {
+          const drift = Math.hypot(ideal.x - leg.footX, ideal.y - leg.footY);
+          const turnAdjustment = isTurningSharp ? -3.8 : 0;
+          const straightRunBonus = !isTurningSharp ? runBlend * (cfg.isFront ? 6.5 : 10.5) : 0;
+          const threshold = Math.max(9.5, cfg.stepThreshold + turnAdjustment + straightRunBonus + (isAmbushStill ? 8.0 : 0));
+
+          if (drift > threshold && airborneCount < 4) {
+            leg.stepping = true;
+            leg.urgent = false;
+            leg.stepProgress = 0;
+            leg.startX = leg.footX;
+            leg.startY = leg.footY;
+            leg.goalX = ideal.x;
+            leg.goalY = ideal.y;
+            leg.arcSide = randomBetween(-3.8, 3.8) * (cfg.isFront ? 1.2 : 0.85) * (1 + runBlend * 0.45);
+            airborneCount += 1;
+          }
         }
       }
+
+      // Жёсткий предел длины лапы, чтобы она не вытягивалась как резинка
+      const fdx = leg.footX - hip.x;
+      const fdy = leg.footY - hip.y;
+      const fDist = Math.hypot(fdx, fdy);
+      if (fDist > hardMaxReach) {
+        const k = hardMaxReach / fDist;
+        leg.footX = hip.x + fdx * k;
+        leg.footY = hip.y + fdy * k;
+      }
     }
+
+    const targetSurge = runBlend > 0.05 && !isTurningSharp
+      ? clamp((1.4 + frontPullSum * 1.4) * runBlend, 0, 3.8)
+      : 0;
+    this.runSurge = lerp(this.runSurge, targetSurge, Math.min(1, dt * 10));
   }
 
   updateCocoons(dt, boundsWidth, boundsHeight) {
@@ -1636,7 +1865,22 @@ class RealisticSpider {
             this.activeCocoon = null;
           }
           if (this.state === 'wrap_cocoon') {
-            this.enterState('prowl', boundsWidth, boundsHeight);
+            if (this.isClicked) {
+              this.lockedSpotX = this.x;
+              this.lockedSpotY = this.y;
+              this.holdBehavior = 'watch';
+              this.holdBehaviorTimer = randomBetween(2.0, 3.6);
+              this.threatDisplayTimer = 0;
+              this.enterState('grab_stance', boundsWidth, boundsHeight);
+            } else {
+              this.enterState('prowl', boundsWidth, boundsHeight);
+              if (this.groomCooldown <= 0 && Math.random() < 0.55) {
+                this.groomTimer = randomBetween(2.2, 3.6);
+                this.groomPhase = 0;
+                this.groomCooldown = randomBetween(18, 30);
+                this.ambushStillTimer = 0;
+              }
+            }
           }
         }
         continue;
@@ -1711,6 +1955,10 @@ class RealisticSpider {
 
   update(dt, cursorX, cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
+    dt = clamp(dt || 0, 0, 0.1);
+    if (this.time > TIME_WRAP) {
+      this.time %= TIME_WRAP;
+    }
 
     const w = Math.max(200, boundsWidth || context.boundsWidth || 1280);
     const h = Math.max(200, boundsHeight || context.boundsHeight || 720);
@@ -1776,8 +2024,31 @@ class RealisticSpider {
     const hasValidCursor = cursorX > -5000 && cursorY > -5000;
     const distToCursor = hasValidCursor ? Math.hypot(cursorX - this.x, cursorY - this.y) : Infinity;
 
+    if (this.cursorIgnoreCooldown > 0) {
+      this.cursorIgnoreCooldown = Math.max(0, this.cursorIgnoreCooldown - dt);
+    }
+    if (hasValidCursor) {
+      if (this.lastCursorX !== null && this.lastCursorY !== null) {
+        const movedDist = Math.hypot(cursorX - this.lastCursorX, cursorY - this.lastCursorY);
+        if (movedDist > 25) {
+          this.cursorIgnoreCooldown = 0;
+          this.cursorMovedSinceReaction = true;
+        }
+      }
+      this.lastCursorX = cursorX;
+      this.lastCursorY = cursorY;
+    } else {
+      this.lastCursorX = null;
+      this.lastCursorY = null;
+    }
+
     if (this.impulseCooldown > 0) this.impulseCooldown = Math.max(0, this.impulseCooldown - dt);
     if (this.impulseBurstTimer > 0) this.impulseBurstTimer = Math.max(0, this.impulseBurstTimer - dt);
+    if (this.runLungeCooldown > 0) this.runLungeCooldown = Math.max(0, this.runLungeCooldown - dt);
+    if (this.runLungeTimer > 0) this.runLungeTimer = Math.max(0, this.runLungeTimer - dt);
+    if (this.archetypeFlashTimer > 0) this.archetypeFlashTimer = Math.max(0, this.archetypeFlashTimer - dt);
+    if (this.groomCooldown > 0) this.groomCooldown = Math.max(0, this.groomCooldown - dt);
+    if (this.inspectHoleCooldown > 0) this.inspectHoleCooldown = Math.max(0, this.inspectHoleCooldown - dt);
     if (this.threatDisplayTimer > 0) this.threatDisplayTimer = Math.max(0, this.threatDisplayTimer - dt);
     if (this.provocationSurgeTimer > 0) this.provocationSurgeTimer = Math.max(0, this.provocationSurgeTimer - dt);
     if (this.provocationCooldown > 0) this.provocationCooldown = Math.max(0, this.provocationCooldown - dt);
@@ -1798,15 +2069,19 @@ class RealisticSpider {
     if (
       !isMirrorDance &&
       !this.isEnteringFromEdge &&
+      this.cursorIgnoreCooldown <= 0 &&
       (this.state === 'prowl' || this.state === 'weave') &&
       hasValidCursor &&
       distToCursor <= threatRadius
     ) {
-      this.chooseCursorReaction();
+      this.cursorReactionCount = 1;
+      this.cursorMaxReactions = 3 + Math.floor(Math.random() * 2); // 3-4 реакции
+      this.cursorMovedSinceReaction = false;
+      this.chooseCursorReaction(false);
       if (this.cursorReaction === 'freeze') {
         this.enterState('grab_stance', w, h, cursorX, cursorY, context);
       } else if (this.cursorReaction === 'threat' && tr.aggression >= 0.65 && Math.random() < tr.aggression * 0.65) {
-        this.threatDisplayTimer = 1.3 + tr.aggression * 1.1;
+        this.threatDisplayTimer = 1.1 + tr.aggression * 0.8;
         this.enterState('grab_stance', w, h, cursorX, cursorY, context);
       } else {
         this.enterState('approach_cursor', w, h, cursorX, cursorY, context);
@@ -1814,10 +2089,37 @@ class RealisticSpider {
     } else if (
       (this.state === 'approach_cursor' || this.state === 'grab_stance') &&
       !this.isClicked &&
-      this.threatDisplayTimer <= 0 &&
-      (isMirrorDance || !hasValidCursor || distToCursor >= this.deaggroRadius || this.cursorReactionTimer <= 0)
+      (isMirrorDance || !hasValidCursor || distToCursor >= this.deaggroRadius || (this.threatDisplayTimer <= 0 && this.cursorReactionTimer <= 0))
     ) {
-      this.enterState(this.previousState || 'prowl', w, h, null, null, context);
+      const stillNearCursor = !isMirrorDance && hasValidCursor && distToCursor < this.deaggroRadius;
+      if (stillNearCursor && (this.cursorMovedSinceReaction || this.cursorReactionCount < this.cursorMaxReactions)) {
+        if (this.cursorMovedSinceReaction) {
+          this.cursorReactionCount = 1;
+          this.cursorMovedSinceReaction = false;
+        } else {
+          this.cursorReactionCount += 1;
+        }
+        this.chooseCursorReaction(true);
+        if (this.cursorReaction === 'freeze') {
+          this.enterState('grab_stance', w, h, cursorX, cursorY, context);
+        } else if (this.cursorReaction === 'threat' && tr.aggression >= 0.65 && Math.random() < tr.aggression * 0.65) {
+          this.threatDisplayTimer = 1.0 + tr.aggression * 0.7;
+          this.enterState('grab_stance', w, h, cursorX, cursorY, context);
+        } else {
+          this.enterState('approach_cursor', w, h, cursorX, cursorY, context);
+        }
+      } else {
+        if (stillNearCursor) {
+          this.cursorIgnoreCooldown = randomBetween(8, 14);
+        }
+        this.cursorReactionCount = 0;
+        this.threatDisplayTimer = 0;
+        this.provocationSurgeTimer = 0;
+        this.enterState('prowl', w, h, null, null, context);
+        if (stillNearCursor) {
+          this.pickTargetAwayFromPoint(cursorX, cursorY, w, h);
+        }
+      }
     }
 
     if (!inCursorZone && this.updateSpiderEventBehavior(dt, w, h, spiderEvent, context.gentleSpider || null)) {
@@ -1853,6 +2155,7 @@ class RealisticSpider {
         this.rememberInterruptedWeb();
         this.state = 'prowl';
       }
+      this.clearProwlSubstates();
       const angToMantis = Math.atan2(mantis.y - this.y, mantis.x - this.x);
       if (mantisThreat) {
         this.threatDisplayTimer = Math.max(this.threatDisplayTimer, 0.35);
@@ -1927,6 +2230,7 @@ class RealisticSpider {
             this.rememberInterruptedWeb();
             this.state = 'prowl';
           }
+          this.clearProwlSubstates();
           this.stagThreatSource = threateningBeetle;
           this.stagStanceTimer = randomBetween(1.6, 2.5);
           this.threatDisplayTimer = Math.max(this.threatDisplayTimer, this.stagStanceTimer);
@@ -1955,11 +2259,9 @@ class RealisticSpider {
      this.state = 'prowl';
      this.targetX = clamp(myPulse.x, this.margin, maxW);
      this.targetY = clamp(myPulse.y, this.margin, safeH);
-     this.inspectingWeb = myPulse.webRef || null;
-     this.ambushStillTimer = 0;
-     this.scoutPauseTimer = 0;
-     this.webInspectTimer = 0;
-     this.stateTimer = 4.2;
+     this.clearProwlSubstates();
+        this.inspectingWeb = myPulse.webRef || null;
+        this.stateTimer = 4.2;
    }
  }
 
@@ -1973,6 +2275,7 @@ class RealisticSpider {
     const isHuntingMoth = this.state === 'hunt_moth' || this.state === 'wrap_cocoon';
     const curiosityWeight = clamp(
       (isStudyingCursor ? 0.95 : 0) +
+      (this.inspectHoleTimer > 0 ? 0.95 : this.inspectHoleTarget ? 0.55 : 0) +
       (tr.curiosity - 0.45) * 0.85 +
       (this.scoutPauseTimer > 0 ? 0.25 : 0),
       0,
@@ -1981,13 +2284,19 @@ class RealisticSpider {
     this.curiosityGreenBlend += (curiosityWeight - this.curiosityGreenBlend) * Math.min(1, dt * 6.5);
 
     const ambushWeight = clamp(
-      (this.ambushStillTimer > 0 ? 0.85 : 0) +
+      (this.ambushStillTimer > 0 || this.webAmbushTimer > 0 ? 0.88 : 0) +
       (this.huntWindupTimer > 0 ? 0.75 : 0) +
       (tr.ambush - 0.42) * 0.9,
       0,
       1
     );
     this.ambushYellowBlend += (ambushWeight - this.ambushYellowBlend) * Math.min(1, dt * 6.5);
+
+    const targetGroomBlend = this.groomTimer > 0 ? 0.85 : 0;
+    this.groomBlend += (targetGroomBlend - this.groomBlend) * Math.min(1, dt * 6.0);
+
+    const targetWebTugBlend = this.webInspectTimer > 0 ? 0.85 : 0;
+    this.webTugBlend += (targetWebTugBlend - this.webTugBlend) * Math.min(1, dt * 6.0);
 
     const activeSurge = this.provocationSurgeTimer > 0 ? 1 : 0;
     const activeThreat = this.threatDisplayTimer > 0 || isHuntingMoth ? 0.88 : 0;
@@ -2015,22 +2324,47 @@ class RealisticSpider {
     let isGrabStance = false;
     let isAmbushStill = false;
     let isFreezeStill = false;
-    const isBurstMove = this.impulseBurstTimer > 0 || this.provocationSurgeTimer > 0;
+    const isBurstMove = this.impulseBurstTimer > 0 || this.provocationSurgeTimer > 0 || this.runLungeTimer > 0;
+    const lungeCurve = this.runLungeTimer > 0
+      ? Math.sin(clamp(this.runLungeTimer / Math.max(0.05, this.runLungeDuration), 0, 1) * Math.PI)
+      : 0;
+    const lungeSpeedMul = 1 + lungeCurve * 0.75;
     this.abdomenSway *= Math.pow(0.15, dt);
 
     if (this.state === 'hunt_moth') {
       if (!this.isMothValidTarget(this.preyMoth, context.moths, context.mantis)) {
         this.clearPreyTarget();
-        this.enterState('prowl', w, h, null, null, context);
+        if (this.isClicked) {
+          this.lockedSpotX = this.x;
+          this.lockedSpotY = this.y;
+          this.holdBehavior = 'watch';
+          this.holdBehaviorTimer = randomBetween(1.8, 3.2);
+          this.enterState('grab_stance', w, h, null, null, context);
+        } else {
+          this.enterState('prowl', w, h, null, null, context);
+        }
       } else if (this.huntWindupTimer > 0) {
         isAmbushStill = true;
         this.turnTowardAngle(Math.atan2(this.preyMoth.y - this.y, this.preyMoth.x - this.x), 11, dt);
         this.weightShift = Math.sin(this.time * 4.0) * 0.08;
       } else {
+        const distBeforeMove = Math.hypot(this.preyMoth.x - this.x, this.preyMoth.y - this.y);
+        if (
+          distBeforeMove > 70 &&
+          this.runLungeCooldown <= 0 &&
+          this.runLungeTimer <= 0 &&
+          Math.random() < dt * (0.9 + tr.impulsivity * 0.8)
+        ) {
+          this.runLungeDuration = randomBetween(0.24, 0.34);
+          this.runLungeTimer = this.runLungeDuration;
+          this.runLungeCooldown = randomBetween(1.1, 2.2);
+        }
+
         const huntSpeed =
           195 *
           (0.92 + tr.aggression * 0.24 + tr.impulsivity * 0.18 + tr.curiosity * 0.08) *
-          (this.impulseBurstTimer > 0 ? 1.25 : 1.0);
+          (this.impulseBurstTimer > 0 ? 1.25 : 1.0) *
+          lungeSpeedMul;
         const turnRate = 10 + tr.vigilance * 3.5 + tr.curiosity * 2.5;
         const distToMoth = this.moveToward(
           this.preyMoth.x,
@@ -2044,6 +2378,7 @@ class RealisticSpider {
         );
         this.weightShift = Math.sin(this.time * (5.5 + tr.impulsivity * 2.5)) * 0.26;
         if (distToMoth <= 26) {
+          this.runLungeTimer = 0;
           const frontSpot = this.localToWorld(0, 18, this.x, this.y, this.heading);
           if (typeof this.preyMoth.clearEntanglement === 'function') {
             this.preyMoth.clearEntanglement();
@@ -2085,11 +2420,56 @@ class RealisticSpider {
           9,
           dt
         );
+      } else if (this.isClicked) {
+        this.lockedSpotX = this.x;
+        this.lockedSpotY = this.y;
+        this.holdBehavior = 'watch';
+        this.holdBehaviorTimer = randomBetween(2.0, 3.6);
+        this.enterState('grab_stance', w, h, null, null, context);
       } else {
         this.enterState('prowl', w, h, null, null, context);
       }
     } else if (this.state === 'approach_cursor' || this.state === 'grab_stance') {
-      if (this.cursorReaction === 'freeze') {
+      if (this.isClicked) {
+        if (this.lockedSpotX !== null && this.lockedSpotY !== null) {
+          this.x = this.lockedSpotX;
+          this.y = this.lockedSpotY;
+          this.constrainPosition(w, h, context);
+        }
+
+        this.holdBehaviorTimer = Math.max(0, this.holdBehaviorTimer - dt);
+        if (hasValidCursor && distToCursor < 82 && this.holdBehavior !== 'threat') {
+          this.holdBehavior = 'threat';
+          this.holdBehaviorTimer = randomBetween(1.1, 1.8);
+        } else if (this.holdBehaviorTimer <= 0) {
+          const modes = ['watch', 'crouch', 'curious', 'threat'];
+          const nextPool = modes.filter((m) => m !== this.holdBehavior);
+          this.holdBehavior = nextPool[Math.floor(Math.random() * nextPool.length)];
+          this.holdBehaviorTimer = this.holdBehavior === 'threat'
+            ? randomBetween(1.1, 1.9)
+            : randomBetween(2.0, 3.8);
+        }
+
+        if (this.holdBehavior === 'threat') {
+          isGrabStance = true;
+          this.weightShift = Math.sin(this.time * 4.2) * 0.72;
+        } else if (this.holdBehavior === 'crouch') {
+          isAmbushStill = true;
+          this.abdomenSway = Math.sin(this.time * 2.6) * 0.14;
+          this.weightShift = this.abdomenSway * 0.3;
+          this.ambushYellowBlend = lerp(this.ambushYellowBlend, 0.85, Math.min(1, dt * 4.5));
+        } else if (this.holdBehavior === 'curious') {
+          this.weightShift = Math.sin(this.time * 2.4) * 0.32;
+          this.curiosityGreenBlend = lerp(this.curiosityGreenBlend, 0.88, Math.min(1, dt * 4.5));
+        } else {
+          this.weightShift = Math.sin(this.time * 1.8) * 0.18;
+        }
+
+        if (hasValidCursor) {
+          const angleToCursor = Math.atan2(cursorY - this.y, cursorX - this.x);
+          this.turnTowardAngle(angleToCursor + this.weightShift * 0.1, 8.5, dt);
+        }
+      } else if (this.cursorReaction === 'freeze') {
         isFreezeStill = true;
         this.abdomenSway = Math.sin(this.time * 4.2) * 0.16;
         this.weightShift = this.abdomenSway * 0.35;
@@ -2180,17 +2560,138 @@ class RealisticSpider {
           this.pickNextTarget(w, h);
         }
       } else {
-        this.stateTimer -= dt;
-
         if (this.webInspectTimer > 0) {
           this.webInspectTimer = Math.max(0, this.webInspectTimer - dt);
-          this.weightShift = Math.sin(this.time * 3.4) * 0.22;
+          // Короткий ритм: выпад -> рывок-натяжение нити с оттяжкой брюшка
+          const tugCycle = (this.time * 2.4) % 1;
+          const isPulling = tugCycle > 0.45 && tugCycle < 0.78;
+          this.weightShift = isPulling
+            ? Math.sin(this.time * 14) * 0.36
+            : Math.sin(this.time * 3.8) * 0.16;
+          this.abdomenSway = isPulling ? Math.sin(this.time * 12) * 0.14 : this.abdomenSway;
+
           if (this.inspectingWeb) {
-            this.turnTowardAngle(
-              Math.atan2(this.inspectingWeb.centerY - this.y, this.inspectingWeb.centerX - this.x),
-              6.5,
-              dt
+            const webAng = Math.atan2(this.inspectingWeb.centerY - this.y, this.inspectingWeb.centerX - this.x);
+            this.turnTowardAngle(webAng + Math.sin(this.time * 3.1) * 0.18, 7.5, dt);
+          }
+
+          // В середине осмотра один раз перебегает к другой точке той же паутины
+          if (
+            !this.webTugRepositioned &&
+            this.webInspectTimer > 0.6 &&
+            this.webInspectTimer < 1.1 &&
+            this.inspectingWeb &&
+            Array.isArray(this.inspectingWeb.waypoints) &&
+            this.inspectingWeb.waypoints.length > 1
+          ) {
+            this.webTugRepositioned = true;
+            const wp = this.inspectingWeb.waypoints[Math.floor(Math.random() * this.inspectingWeb.waypoints.length)];
+            if (wp) {
+              const safeH = heightSafe(h, this.margin);
+              const maxW = Math.max(this.margin + 20, w - this.margin);
+              this.targetX = clamp(wp.x + randomBetween(-10, 10), this.margin, maxW);
+              this.targetY = clamp(wp.y + randomBetween(-10, 10), this.margin, safeH);
+              this.webInspectTimer = 0;
+              this.stateTimer = 2.4;
+            }
+          } else if (this.webInspectTimer <= 0 && this.inspectingWeb && this.webs.includes(this.inspectingWeb)) {
+            // После подтягивания нитей иногда остаётся в засаде прямо на этой сети
+            this.webTugRepositioned = false;
+            const ambushChance = clamp(0.28 + tr.ambush * 0.35, 0.2, 0.72);
+            if (Math.random() < ambushChance) {
+              this.webAmbushWeb = this.inspectingWeb;
+              this.webAmbushTimer = randomBetween(3.2, 6.2) * (0.85 + tr.ambush * 0.45);
+            }
+            this.inspectingWeb = null;
+          }
+        } else if (this.webAmbushTimer > 0) {
+          isAmbushStill = true;
+          this.webAmbushTimer = Math.max(0, this.webAmbushTimer - dt);
+          this.weightShift = Math.sin(this.time * 1.2) * 0.06;
+
+          if (!this.webAmbushWeb || !this.webs.includes(this.webAmbushWeb)) {
+            this.webAmbushTimer = 0;
+            this.webAmbushWeb = null;
+          } else {
+            // Если рядом пролетает моль — мгновенный срыв из засады в атаку
+            let ambushPrey = null;
+            if (Array.isArray(context.moths)) {
+              let bestD = 225;
+              for (const m of context.moths) {
+                if (!this.isMothValidTarget(m, context.moths, context.mantis)) continue;
+                const d = Math.hypot(m.x - this.x, m.y - this.y);
+                if (d < bestD) {
+                  bestD = d;
+                  ambushPrey = m;
+                }
+              }
+            }
+            if (ambushPrey) {
+              this.attackMoth(ambushPrey, true, context.moths);
+            } else if (hasValidCursor && distToCursor < 165) {
+              this.turnTowardAngle(Math.atan2(cursorY - this.y, cursorX - this.x), 4.6, dt);
+            }
+          }
+        } else if (this.groomTimer > 0) {
+          this.groomTimer = Math.max(0, this.groomTimer - dt);
+          this.groomPhase += dt * 4.8;
+          this.weightShift = Math.sin(this.groomPhase * 0.85) * 0.14;
+        } else if (this.inspectHoleTimer > 0) {
+          this.inspectHoleTimer = Math.max(0, this.inspectHoleTimer - dt);
+          const holeValid = Boolean(
+            this.inspectHoleTarget &&
+            Array.isArray(context.damageMarks) &&
+            context.damageMarks.includes(this.inspectHoleTarget) &&
+            !this.inspectHoleTarget.healing
+          );
+          if (!holeValid) {
+            this.inspectHoleTimer = 0;
+            this.inspectHoleTarget = null;
+          } else {
+            const hx = this.inspectHoleTarget.x;
+            const hy = this.inspectHoleTarget.y;
+            const angFromHole = Math.atan2(this.y - hy, this.x - hx);
+            // Медленно переступает по дуге вокруг края дыры, то приближаясь, то чуть отступая
+            const desiredR = 34 + Math.sin(this.time * 2.2) * 6.5;
+            const nextAng = angFromHole + this.inspectHoleOrbitDir * 0.42;
+            const orbitX = hx + Math.cos(nextAng) * desiredR;
+            const orbitY = hy + Math.sin(nextAng) * desiredR;
+            this.moveToward(orbitX, orbitY, 24, dt, w, h, 5.5, context);
+            this.turnTowardAngle(Math.atan2(hy - this.y, hx - this.x), 8.5, dt);
+            this.weightShift = Math.sin(this.time * 3.1) * 0.24;
+            this.abdomenSway = Math.sin(this.time * 1.9) * 0.1;
+          }
+          if (this.inspectHoleTimer <= 0) {
+            this.inspectHoleTarget = null;
+            this.pickNextTarget(w, h);
+            this.stateTimer = randomBetween(2.0, 4.0);
+          }
+        } else if (this.inspectHoleTarget) {
+          this.stateTimer -= dt;
+          const holeValid = Boolean(
+            Array.isArray(context.damageMarks) &&
+            context.damageMarks.includes(this.inspectHoleTarget) &&
+            !this.inspectHoleTarget.healing
+          );
+          if (!holeValid || this.stateTimer <= 0) {
+            this.inspectHoleTarget = null;
+            this.pickNextTarget(w, h);
+          } else {
+            this.weightShift = Math.sin(this.time * 2.4) * 0.18;
+            const distHole = this.moveToward(
+              this.inspectHoleTarget.x,
+              this.inspectHoleTarget.y,
+              68,
+              dt,
+              w,
+              h,
+              8.0,
+              context
             );
+            if (distHole <= 38) {
+              this.inspectHoleOrbitDir = Math.random() < 0.5 ? -1 : 1;
+              this.inspectHoleTimer = randomBetween(2.4, 3.8);
+            }
           }
         } else if (this.scoutPauseTimer > 0) {
           this.scoutPauseTimer = Math.max(0, this.scoutPauseTimer - dt);
@@ -2207,6 +2708,8 @@ class RealisticSpider {
             this.turnTowardAngle(Math.atan2(cursorY - this.y, cursorX - this.x), 4.2, dt);
           }
         } else {
+          this.stateTimer -= dt;
+
           if (
             !this.resumingPendingWeb &&
             tr.impulsivity >= 0.6 &&
@@ -2226,25 +2729,67 @@ class RealisticSpider {
             }
           }
 
+          if (!this.resumingPendingWeb && !this.inspectingWeb && this.groomCooldown <= 0 && Math.random() < dt * 0.08) {
+            this.groomTimer = randomBetween(2.2, 3.8);
+            this.groomPhase = 0;
+            this.groomCooldown = randomBetween(20, 36);
+          } else if (
+            !this.resumingPendingWeb &&
+            !this.inspectingWeb &&
+            this.inspectHoleCooldown <= 0 &&
+            Array.isArray(context.damageMarks) &&
+            context.damageMarks.length > 0 &&
+            Math.random() < dt * 0.16
+          ) {
+            let nearMark = null;
+            let bestD = 260;
+            for (const mk of context.damageMarks) {
+              if (!mk || mk.isWatcherHole || mk.healing || typeof mk.x !== 'number' || typeof mk.y !== 'number') continue;
+              const d = Math.hypot(mk.x - this.x, mk.y - this.y);
+              if (d < bestD) {
+                bestD = d;
+                nearMark = mk;
+              }
+            }
+            if (nearMark) {
+              this.inspectHoleTarget = nearMark;
+              this.inspectHoleCooldown = randomBetween(18, 32);
+              this.stateTimer = 5.0;
+            }
+          }
+
           if (tr.vigilance >= 0.6 && hasValidCursor && distToCursor < 155) {
             this.turnTowardAngle(Math.atan2(cursorY - this.y, cursorX - this.x), 5.5, dt);
           }
 
+          const distToTarget = Math.hypot(this.targetX - this.x, this.targetY - this.y);
+          if (
+            distToTarget > 120 &&
+            this.runLungeCooldown <= 0 &&
+            this.runLungeTimer <= 0 &&
+            Math.random() < dt * (0.18 + tr.impulsivity * 0.35)
+          ) {
+            this.runLungeDuration = randomBetween(0.24, 0.32);
+            this.runLungeTimer = this.runLungeDuration;
+            this.runLungeCooldown = randomBetween(2.2, 4.2);
+          }
+
           this.weightShift = Math.sin(this.time * 2.5) * 0.2;
-          const baseProwlSpeed = 96 * (0.85 + tr.impulsivity * 0.35 - tr.ambush * 0.25) * impulseBoost;
+          const baseProwlSpeed = 96 * (0.85 + tr.impulsivity * 0.35 - tr.ambush * 0.25) * impulseBoost * lungeSpeedMul;
           const dist = this.moveToward(this.targetX, this.targetY, baseProwlSpeed, dt, w, h, 9.0, context);
 
           if (dist <= 9) {
             if (this.resumingPendingWeb && this.hasValidPendingWeb()) {
               this.enterState('weave', w, h, null, null, context);
-            } else if (this.inspectingWeb) {
-              this.inspectingWeb = null;
+            } else if (this.inspectingWeb && this.webs.includes(this.inspectingWeb)) {
               this.webInspectTimer = clamp(
-                randomBetween(0.65, 1.35) * (0.85 + tr.vigilance * 0.35 + tr.ambush * 0.25 - tr.impulsivity * 0.25),
-                0.35,
-                2.2
+                randomBetween(1.1, 2.0) * (0.85 + tr.vigilance * 0.35 + tr.ambush * 0.25 - tr.impulsivity * 0.25),
+                0.75,
+                2.6
               );
             } else {
+              this.inspectingWeb = null;
+              this.webTugRepositioned = false;
               const webCount = this.webs.length;
               const weaveChance =
                 webCount >= MAX_HUNTER_WEBS
@@ -2289,12 +2834,18 @@ class RealisticSpider {
         }
 
         if (web.progress >= 1) {
-          if (this.pendingWeb === web) {
-            this.pendingWeb = null;
-            this.pendingWebTimer = 0;
+            if (this.pendingWeb === web) {
+              this.pendingWeb = null;
+              this.pendingWebTimer = 0;
+            }
+            this.enterState('prowl', w, h, null, null, context);
+            const postWeaveAmbushChance = clamp(0.4 + tr.ambush * 0.35, 0.25, 0.8);
+            if (Math.random() < postWeaveAmbushChance) {
+              this.webAmbushWeb = web;
+              this.webAmbushTimer = randomBetween(3.6, 6.8) * (0.85 + tr.ambush * 0.45);
+              this.ambushStillTimer = 0;
+            }
           }
-          this.enterState('prowl', w, h, null, null, context);
-        }
       } else {
         this.enterState('prowl', w, h, null, null, context);
       }
@@ -2304,6 +2855,7 @@ class RealisticSpider {
     this.updateCocoons(dt, w, h);
 
     const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+    this.currentSpeed = speedMag;
     this.updateLegPhysics(dt, speedMag, isGrabStance, isAmbushStill, isFreezeStill, isBurstMove, false);
   }
 
@@ -2318,8 +2870,24 @@ class RealisticSpider {
     drawHunterWebs(ctx, this.webs, this.state, this.activeWeb, spinnerPos, this.time, webEnv);
   }
 
+  ensureBodyShadeGradients(ctx) {
+    if (this._abdShadeGrad && this._cepShadeGrad) return;
+    const abd = ctx.createRadialGradient(-2.0, -1.8, 1.5, 0, 0, 13);
+    abd.addColorStop(0, 'rgba(255, 255, 255, 0.14)');
+    abd.addColorStop(0.62, 'rgba(0, 0, 0, 0.24)');
+    abd.addColorStop(1, 'rgba(17, 20, 18, 0.88)');
+    this._abdShadeGrad = abd;
+
+    const cep = ctx.createRadialGradient(-1.5, 3, 1, 0, 4.2, 8);
+    cep.addColorStop(0, 'rgba(255, 255, 255, 0.12)');
+    cep.addColorStop(0.7, 'rgba(0, 0, 0, 0.22)');
+    cep.addColorStop(1, 'rgba(17, 20, 18, 0.88)');
+    this._cepShadeGrad = cep;
+  }
+
   draw(ctx, options = {}) {
     if (this.exitComplete) return;
+    this.ensureBodyShadeGradients(ctx);
     if (!options.skipWebs) {
       this.drawWeb(ctx);
     }
@@ -2328,13 +2896,21 @@ class RealisticSpider {
     }
 
     const tr = this.temperament;
-    const isLunge = this.provocationSurgeTimer > 0;
+    const isProvocationLunge = this.provocationSurgeTimer > 0;
+    const isRunLunge = this.runLungeTimer > 0;
+    const runLungeProgress = isRunLunge
+      ? 1 - clamp(this.runLungeTimer / Math.max(0.05, this.runLungeDuration), 0, 1)
+      : 0;
+    const runLungeCurve = isRunLunge ? Math.sin(runLungeProgress * Math.PI) : 0;
+    const isLunge = isProvocationLunge || isRunLunge;
+    const isRunningActive = (this.state === 'hunt_moth' && this.huntWindupTimer <= 0) || this.currentSpeed > 65;
+    const isClickedThreat = this.isClicked && this.state === 'grab_stance' && this.holdBehavior === 'threat';
     const isGrab =
-      this.state === 'grab_stance' ||
+      (!this.isClicked && this.state === 'grab_stance' && this.cursorReaction !== 'freeze') ||
+      isClickedThreat ||
       this.state === 'wrap_cocoon' ||
-      this.isClicked ||
-      this.threatDisplayTimer > 0 ||
-      isLunge;
+      (!isRunningActive && this.threatDisplayTimer > 0) ||
+      isProvocationLunge;
     const colorBlend = 0.5 + 0.5 * Math.sin(this.time * this.paletteRate);
 
     // Быстрый числовой расчёт палитры без регулярных выражений
@@ -2359,6 +2935,18 @@ class RealisticSpider {
       mixRgb3(_cTmp, 204, 24, 18, 217, 78, 8, colorBlend);
       mixRgbInPlace(_cSec, _cTmp, this.huntColorBlend);
     }
+    if (this.webTugBlend > 0.001) {
+      mixRgb3(_cTmp, 42, 214, 178, 22, 168, 152, colorBlend);
+      mixRgbInPlace(_cPrim, _cTmp, this.webTugBlend);
+      mixRgb3(_cTmp, 18, 156, 134, 10, 122, 114, colorBlend);
+      mixRgbInPlace(_cSec, _cTmp, this.webTugBlend);
+    }
+    if (this.groomBlend > 0.001) {
+      mixRgb3(_cTmp, 148, 168, 132, 118, 136, 110, colorBlend);
+      mixRgbInPlace(_cPrim, _cTmp, this.groomBlend);
+      mixRgb3(_cTmp, 108, 124, 96, 86, 100, 82, colorBlend);
+      mixRgbInPlace(_cSec, _cTmp, this.groomBlend);
+    }
     if (this.irritationPulse > 0.001) {
       const irr = this.irritationPulse * 0.78;
       _cTmp[0] = 235; _cTmp[1] = 132; _cTmp[2] = 142;
@@ -2366,12 +2954,18 @@ class RealisticSpider {
       _cTmp[0] = 196; _cTmp[1] = 92; _cTmp[2] = 106;
       mixRgbInPlace(_cSec, _cTmp, irr);
     }
+    if (this.archetypeFlashTimer > 0.001) {
+      const flashK = Math.sin(clamp(this.archetypeFlashTimer / 0.75, 0, 1) * Math.PI);
+      const rgb = this.archetypeFlashRgb || ARCHETYPE_FLASH_RGB.aggressive;
+      _cTmp[0] = rgb[0]; _cTmp[1] = rgb[1]; _cTmp[2] = rgb[2];
+      mixRgbInPlace(_cPrim, _cTmp, flashK * 0.92);
+      _cTmp[0] = rgb[0] * 0.76; _cTmp[1] = rgb[1] * 0.76; _cTmp[2] = rgb[2] * 0.76;
+      mixRgbInPlace(_cSec, _cTmp, flashK * 0.85);
+    }
 
     const acidPrimary = rgbToStr(_cPrim);
     const acidSecondary = rgbToStr(_cSec);
     const veinBlack = '#08090a';
-    mixRgb3(_cBody, 17, 20, 18, 38, 20, 24, this.irritationPulse * 0.65);
-    const bodyBase = rgbToStr(_cBody);
 
     const bodyX = this.x + this.eventBodyOffsetX;
     const bodyY = this.y + this.eventBodyOffsetY;
@@ -2410,6 +3004,82 @@ class RealisticSpider {
         const grabLift = Math.max(0, Math.cos(this.time * 7.5 + cfg.phase)) * (isLunge ? 7.5 : 5.5) * threatScale;
         targetFootX = grabForward.x;
         targetFootY = grabForward.y - grabLift;
+      } else if (isRunLunge && i < 2) {
+        // Плавный рывок передней пары: бросок вперёд и гребок на себя
+        const reachOffset = runLungeProgress < 0.55
+          ? lerp(0, 14.5, runLungeProgress / 0.55)
+          : lerp(14.5, -5.0, (runLungeProgress - 0.55) / 0.45);
+        const spreadOffset = runLungeProgress < 0.55 ? 4.5 : -2.0;
+        const lungePt = this.localToWorld(
+          cfg.hipX + cfg.side * (cfg.spreadOut + spreadOffset),
+          cfg.hipY + cfg.forwardPull + reachOffset,
+          bodyX,
+          bodyY,
+          this.heading
+        );
+        const blend = clamp(runLungeCurve * 1.15, 0, 1);
+        targetFootX = lerp(targetFootX, lungePt.x, blend);
+        targetFootY = lerp(targetFootY, lungePt.y - runLungeCurve * 6.5, blend);
+      } else if (this.groomTimer > 0 && i < 2) {
+        // Чистка передних лапок по очереди у жвал
+        const activeIdx = Math.floor(this.groomPhase / Math.PI) % 2;
+        if (i === activeIdx) {
+          const rub = Math.sin(this.groomPhase * 2.4);
+          const mouthPt = this.localToWorld(
+            cfg.side * (3.2 + rub * 1.8),
+            12.8 + Math.cos(this.groomPhase * 2.4) * 2.4,
+            bodyX,
+            bodyY,
+            this.heading
+          );
+          targetFootX = mouthPt.x;
+          targetFootY = mouthPt.y - 3.0;
+        }
+      } else if (this.webInspectTimer > 0 && i < 2) {
+        // Живой щипок и натяжение нити: лапы вытягиваются вперёд, затем резко подтягивают нить на себя
+        const tugCycle = (this.time * 2.4 + i * 0.18) % 1;
+        let reach = 0;
+        let lift = 0;
+        let spreadAdd = 0;
+        if (tugCycle < 0.45) {
+          const f = tugCycle / 0.45;
+          reach = lerp(-2, 11.5, f);
+          lift = Math.sin(f * Math.PI) * 6.5;
+          spreadAdd = f * 3.5;
+        } else if (tugCycle < 0.78) {
+          const f = (tugCycle - 0.45) / 0.33;
+          reach = lerp(11.5, -3.5, f);
+          lift = 1.2;
+          spreadAdd = lerp(3.5, -2.5, f);
+        } else {
+          reach = -2.0;
+        }
+        const tugPt = this.localToWorld(
+          cfg.hipX + cfg.side * (cfg.spreadOut * 0.82 + spreadAdd),
+          cfg.hipY + cfg.forwardPull + 3.0 + reach,
+          bodyX,
+          bodyY,
+          this.heading
+        );
+        targetFootX = tugPt.x;
+        targetFootY = tugPt.y - lift;
+      } else if (this.inspectHoleTimer > 0 && i < 2) {
+        // Поочерёдное осторожное ощупывание края дыры с микро-дрожанием кончика лапки
+        const activeProbeIdx = Math.floor(this.time * 1.1) % 2;
+        if (i === activeProbeIdx) {
+          const subT = (this.time * 1.1) % 1;
+          const extend = Math.sin(subT * Math.PI);
+          const tapJitter = Math.sin(this.time * 16) * 1.6 * extend;
+          const probePt = this.localToWorld(
+            cfg.hipX + cfg.side * (cfg.spreadOut * 0.65 - extend * 4.0) + tapJitter,
+            cfg.hipY + cfg.forwardPull + 2.0 + extend * 11.5,
+            bodyX,
+            bodyY,
+            this.heading
+          );
+          targetFootX = probePt.x;
+          targetFootY = probePt.y - extend * 5.2;
+        }
       } else if (waveAmt > 0.02 && i < 2) {
         const gType = this.eventGestureType;
         const allowLeg =
@@ -2513,10 +3183,13 @@ class RealisticSpider {
     ctx.restore();
 
     ctx.save();
-    const lungeForwardShift = isLunge ? 3.2 : 0;
+    const lungeForwardShift = (isProvocationLunge ? 3.5 : runLungeCurve * 6.5) + (this.runSurge || 0);
     const swayBody = this.localToWorld(this.weightShift * 3.0, lungeForwardShift, bodyX, bodyY, this.heading);
     ctx.translate(swayBody.x, swayBody.y);
-    ctx.rotate(this.heading - Math.PI * 0.5 + this.weightShift * 0.12);
+    const flashRoll = this.archetypeFlashTimer > 0.001
+      ? Math.sin((this.archetypeFlashTimer / 0.75) * Math.PI * 3) * 0.14
+      : 0;
+    ctx.rotate(this.heading - Math.PI * 0.5 + this.weightShift * 0.12 + flashRoll);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
@@ -2536,38 +3209,31 @@ class RealisticSpider {
     ctx.translate(abdOffsetX, -11.2);
     ctx.rotate(abdRot);
 
-    const abdGrad = ctx.createRadialGradient(-2.0, -1.8, 1.5, 0, 0, 13);
-    abdGrad.addColorStop(0, acidPrimary);
-    abdGrad.addColorStop(0.62, acidSecondary);
-    abdGrad.addColorStop(1, bodyBase);
-
-    ctx.fillStyle = abdGrad;
     ctx.beginPath();
     ctx.ellipse(0, 0, 6.8, 11.4, 0, 0, Math.PI * 2);
+    ctx.fillStyle = acidPrimary;
+    ctx.fill();
+    ctx.fillStyle = this._abdShadeGrad;
     ctx.fill();
 
     ctx.strokeStyle = veinBlack;
     ctx.lineWidth = 1.3;
-    const veinRows = [-4.3, -1.3, 1.7, 4.4];
-    for (let r = 0; r < veinRows.length; r += 1) {
-      const vy = veinRows[r];
+    ctx.beginPath();
+    for (let r = 0; r < VEIN_ROWS.length; r += 1) {
+      const vy = VEIN_ROWS[r];
       const hw = 4.2 - Math.abs(r - 1.5) * 0.8;
-      ctx.beginPath();
       ctx.moveTo(-hw, vy - 1.2);
       ctx.quadraticCurveTo(-1.5, vy + 1.5, 0, vy - 0.4);
       ctx.quadraticCurveTo(1.8, vy + 1.6, hw, vy - 1.1);
-      ctx.stroke();
     }
+    ctx.stroke();
     ctx.restore();
 
-    const cepGrad = ctx.createRadialGradient(-1.5, 3, 1, 0, 4.2, 8);
-    cepGrad.addColorStop(0, acidPrimary);
-    cepGrad.addColorStop(0.7, acidSecondary);
-    cepGrad.addColorStop(1, bodyBase);
-
-    ctx.fillStyle = cepGrad;
     ctx.beginPath();
     ctx.ellipse(0, 4.2, 5.2, 6.6, 0, 0, Math.PI * 2);
+    ctx.fillStyle = acidPrimary;
+    ctx.fill();
+    ctx.fillStyle = this._cepShadeGrad;
     ctx.fill();
 
     ctx.strokeStyle = veinBlack;
@@ -2578,19 +3244,13 @@ class RealisticSpider {
     ctx.stroke();
 
     ctx.fillStyle = isGrab ? '#ff384c' : '#e11d38';
-    const sixRedEyes = [
-      [-1.4, 9.8, 1.25],
-      [1.4, 9.8, 1.25],
-      [-3.1, 8.8, 1.0],
-      [3.1, 8.8, 1.0],
-      [-4.2, 7.2, 0.85],
-      [4.2, 7.2, 0.85]
-    ];
-    for (const [ex, ey, er] of sixRedEyes) {
-      ctx.beginPath();
-      ctx.arc(ex, ey, er, 0, Math.PI * 2);
-      ctx.fill();
+    ctx.beginPath();
+    for (let i = 0; i < SIX_RED_EYES.length; i += 1) {
+      const eye = SIX_RED_EYES[i];
+      ctx.moveTo(eye[0] + eye[2], eye[1]);
+      ctx.arc(eye[0], eye[1], eye[2], 0, Math.PI * 2);
     }
+    ctx.fill();
 
     ctx.restore();
   }

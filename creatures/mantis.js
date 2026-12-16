@@ -122,6 +122,9 @@ const ORCHID_CROWN_TIPS = [
   [0, -1.2, 0, -4.6],
   [1.4, -0.8, 3.2, -3.6]
 ];
+const TWO_PI = Math.PI * 2;
+const TIME_WRAP = TWO_PI * 10000;
+const MAX_DUST_PARTICLES = 28;
 
 class RegentMantis {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
@@ -177,8 +180,9 @@ class RegentMantis {
     this.tegminaOpenBlend = 0;   // 0..1 — разведение плотных хитиновых надкрылий
     this.hindWingOpenBlend = 0;  // 0..1 — выход длинных перепончатых крыльев
     this.antennaPhase = randomBetween(0, Math.PI * 2);
-    this.crystalGlow = 0;        // 0..1 — мягкий кристаллический отклик лезвий
+    this.crystalGlow = 0; // 0..1 — мягкий кристаллический отклик лезвий
     this.gesturePhase = 0;
+    this.lastClickMs = 0;
 
     // Положение передних хватательных лап (-1..1 по раскрытию, вылету и ритму)
     this.leftArmSpread = 0;
@@ -223,6 +227,8 @@ class RegentMantis {
     this.leafBurstTimer = randomBetween(0.8, 1.5);
     this.leafPauseTimer = 0;
     this.hopCooldown = randomBetween(28, 52);
+    this.huntHopCooldown = 0;
+    this.isHuntHop = false;
     this.hopProgress = 0;
     this.hopStartX = this.x;
     this.hopStartY = this.y;
@@ -253,6 +259,7 @@ class RegentMantis {
     this.absorbedSpotHue = this.morph.spotHue;
     this.absorbedSpotBlend = 0;
     this.avoidWebDir = 0;
+    this._webZones = [];
     this.magicParticles = []; // золотистые споры, сиреневый шлейф, лунные искры
     this.manifestBlend = 1.0; // 0..1 плавное проявление корпуса при входе на экран
     this.eyeGlintBlend = 0;   // 0..1 цветной отблеск в глазах при слежении за целью
@@ -332,6 +339,26 @@ class RegentMantis {
 
     this._tegminaGradL = makeTegminaGrad(-1);
     this._tegminaGradR = makeTegminaGrad(1);
+
+    this._legFill = hslToString(m.accentHue, m.accentSat, clamp(m.accentLit - 2, 14, 52));
+
+    const abdGrad = ctx.createLinearGradient(0, -53, 0, -2);
+    abdGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 5, 6, 32)));
+    abdGrad.addColorStop(0.42, hslToString(m.bodyHue, clamp(m.bodySat + 4, 14, 52), clamp(m.bodyLit + 4, 12, 46)));
+    abdGrad.addColorStop(0.78, hslToString(m.accentHue, clamp(m.accentSat + 4, 18, 56), clamp(m.accentLit + 2, 16, 54)));
+    abdGrad.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 2, 10, 40)));
+    this._abdGrad = abdGrad;
+
+    const makeBladeGrad = (side) => {
+      const g = ctx.createLinearGradient(0, 0, side * 5.0, 24);
+      g.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 12, 44)));
+      g.addColorStop(0.55, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 3, 18, 54)));
+      g.addColorStop(1.0, hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 4, 22, 62)));
+      return g;
+    };
+    this._bladeGradL = makeBladeGrad(-1);
+    this._bladeGradR = makeBladeGrad(1);
+
     this._gradCacheMorphId = m.id;
   }
 
@@ -468,6 +495,8 @@ class RegentMantis {
     this.absorbedSpotBlend = 0;
     this.caughtMoth = null;
     this.targetMoth = null;
+    this.isHuntHop = false;
+    this.huntHopCooldown = 0;
     this.conductedFireflies.length = 0;
     this.pendingConductFireflies.length = 0;
 
@@ -489,6 +518,8 @@ class RegentMantis {
     this.wingSpreadTarget = 0;
     this.wingSoloSide = 0;
     this.inspectHoleTarget = null;
+    this.targetMoth = null;
+    this.isHuntHop = false;
     this.releaseCaughtMoth(false);
     for (const f of this.conductedFireflies) {
       if (f && f.mantisConduct && f.mantisConduct.mantis === this) {
@@ -541,10 +572,120 @@ class RegentMantis {
     return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
   }
 
-  // Клик по Регенту: если есть светлячки — сразу запускает дирижирование, иначе делает жест крыльями и лапами
+  releaseConductedFireflies() {
+    for (const f of this.conductedFireflies) {
+      if (f && f.mantisConduct && f.mantisConduct.mantis === this) {
+        f.mantisConduct = null;
+      }
+    }
+    this.conductedFireflies.length = 0;
+    this.pendingConductFireflies.length = 0;
+  }
+
+  isHunting() {
+    return (
+      this.state === 'stalk_moth' ||
+      this.state === 'aim_moth' ||
+      this.state === 'strike_moth' ||
+      this.state === 'eating_moth' ||
+      (this.state === 'wing_hop' && this.isHuntHop)
+    );
+  }
+
+  moveAwayFromCurrentSpot(boundsWidth = 1280, boundsHeight = 720, context = {}) {
+    const w = Math.max(240, boundsWidth || 1280);
+    const h = Math.max(240, boundsHeight || 720);
+    const maxW = Math.max(this.margin + 20, w - this.margin);
+    const safeH = heightSafe(h, this.margin);
+
+    this.releaseConductedFireflies();
+    this.targetMoth = null;
+    this.isHuntHop = false;
+    this.socialPartner = null;
+    this.inspectHoleTarget = null;
+    this.threatTarget = null;
+    this.groomLegIndex = -1;
+    this.wingStretchActive = 0;
+    this.wingSoloSide = 0;
+    this.wingSpreadTarget = 0;
+    this.flightHeight = 0;
+
+    let bestX = this.x;
+    let bestY = this.y;
+    let bestDist = -1;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const ang = randomBetween(0, TWO_PI);
+      const dist = randomBetween(190, 320);
+      const cx = clamp(this.x + Math.cos(ang) * dist, this.margin, maxW);
+      const cy = clamp(this.y + Math.sin(ang) * dist, this.margin, safeH);
+      const actualDist = Math.hypot(cx - this.x, cy - this.y);
+      if (actualDist >= 130 && !this.isTooCloseToCrystal(cx, cy, context.stickInsects, 115)) {
+        bestX = cx;
+        bestY = cy;
+        break;
+      }
+      if (actualDist > bestDist) {
+        bestDist = actualDist;
+        bestX = cx;
+        bestY = cy;
+      }
+    }
+
+    this.targetX = bestX;
+    this.targetY = bestY;
+    this.walkStyle = 'business';
+    this.state = 'patrol';
+    this.stateTimer = randomBetween(4.0, 6.5);
+  }
+
+  attackMoth(moth) {
+    if (this.isEntering || this.isExiting || this.exitComplete) return false;
+    if (this.state === 'eating_moth' || this.state === 'strike_moth') return false;
+    if (this.targetMoth === moth && this.isHunting()) return true;
+    if (!moth || moth.isHidden || moth.isConsumed || moth.isCaught || moth.isEntering || moth.isExiting || moth.exitComplete) {
+      return false;
+    }
+    if (moth.state === 'targeted' || moth.state === 'cocooned' || moth.state === 'eliminated' || moth.tangledInWeb) {
+      return false;
+    }
+
+    this.releaseConductedFireflies();
+    this.socialPartner = null;
+    this.inspectHoleTarget = null;
+    this.threatTarget = null;
+    this.groomLegIndex = -1;
+    this.wingStretchActive = 0;
+    this.wingSoloSide = 0;
+    this.wingSpreadTarget = 0;
+    this.isHuntHop = false;
+    this.flightHeight = 0;
+    this.targetMoth = moth;
+
+    const dist = Math.hypot(moth.x - this.x, moth.y - this.y);
+    if (dist <= 85) {
+      this.state = 'aim_moth';
+      this.stateTimer = 0.28;
+    } else {
+      this.state = 'stalk_moth';
+      this.stateTimer = 7.5;
+    }
+    return true;
+  }
+
+  // Клик по Регенту: 1 клик — дирижирование/жест; 2 клика подряд — отойти с текущего места
   toggleClicked(boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.isEntering || this.isExiting || this.exitComplete) return;
     if (this.state === 'eating_moth') return;
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - (this.lastClickMs || 0) <= 400) {
+      this.lastClickMs = 0;
+      this.moveAwayFromCurrentSpot(boundsWidth, boundsHeight, context);
+      return;
+    }
+    this.lastClickMs = nowMs;
+
+    if (this.isHunting()) return;
 
     const freeFireflies = this.findFreeFireflies(context.fireflies, 980);
     if (freeFireflies.length > 0) {
@@ -577,7 +718,7 @@ class RegentMantis {
     let best = null;
     let bestD = maxDist;
     for (const m of moths) {
-      if (!m || m.isHidden || m.isConsumed || m.isCaught || m.isEntering || m.isExiting) continue;
+      if (!m || m.isHidden || m.isConsumed || m.isCaught || m.isEntering || m.isExiting || m.exitComplete) continue;
       if (m.state === 'targeted' || m.state === 'cocooned' || m.state === 'eliminated' || m.tangledInWeb) continue;
       if (acidSpider && !acidSpider.exitComplete && acidSpider.preyMoth === m) continue;
       if (typeof m.x !== 'number' || typeof m.y !== 'number') continue;
@@ -715,6 +856,9 @@ class RegentMantis {
 
   spawnMothDust(x, y, count = 4) {
     for (let i = 0; i < count; i += 1) {
+      if (this.dustParticles.length >= MAX_DUST_PARTICLES) {
+        this.dustParticles.shift();
+      }
       this.dustParticles.push({
         x: x + randomBetween(-5, 5),
         y: y + randomBetween(-5, 5),
@@ -939,7 +1083,6 @@ class RegentMantis {
     this.threatPhase = 0;
     this.state = 'threat_display';
     this.stateTimer = randomBetween(2.2, 3.3);
-    this.wingSpreadTarget = 0.96;
     this.wingSoloSide = 0;
     this.wingSpreadTarget = 0.96;
     this.threatCooldown = randomBetween(18, 32);
@@ -989,22 +1132,22 @@ class RegentMantis {
       this.state === 'shadow_strike';
     this.stationaryStreak = wasStationary ? this.stationaryStreak + 1 : 0;
 
-    // 1. Дирижирование светлячками (в авторежиме — с плавным ритуалом-паузой перед сбором)
-    if (this.conductCooldown <= 0) {
-      const freeFireflies = this.findFreeFireflies(context.fireflies, 920);
-      if (freeFireflies.length >= 2 && Math.random() < (temp.conductChance ?? 0.65)) {
-        this.beginConductRitual(freeFireflies);
-        return;
-      }
-    }
-
-    // 2. Охота на близкую моль
+    // 1. Охота на близкую моль (высший приоритет)
     if (this.huntCooldown <= 0) {
       const moth = this.findHuntableMoth(context.moths, temp.huntRadius ?? 340, context.acidSpider);
       if (moth && Math.random() < (temp.huntChance ?? 0.72)) {
         this.targetMoth = moth;
         this.state = 'stalk_moth';
-        this.stateTimer = 6.0;
+        this.stateTimer = 6.5;
+        return;
+      }
+    }
+
+    // 2. Дирижирование светлячками (в авторежиме — с плавным ритуалом-паузой перед сбором)
+    if (this.conductCooldown <= 0) {
+      const freeFireflies = this.findFreeFireflies(context.fireflies, 920);
+      if (freeFireflies.length >= 2 && Math.random() < (temp.conductChance ?? 0.65)) {
+        this.beginConductRitual(freeFireflies);
         return;
       }
     }
@@ -1061,11 +1204,11 @@ class RegentMantis {
       let bestD = 320;
       for (let i = 0; i < context.damageMarks.length; i += 1) {
         const mk = context.damageMarks[i];
-        if (!mk || mk.isWatcherHole || typeof mk.x !== 'number' || typeof mk.y !== 'number') continue;
+        if (!mk || mk.isWatcherHole || mk.healing || typeof mk.x !== 'number' || typeof mk.y !== 'number') continue;
         const d = Math.hypot(mk.x - this.x, mk.y - this.y);
         if (d < bestD) {
           bestD = d;
-          nearMark = { x: mk.x, y: mk.y };
+          nearMark = mk;
         }
       }
       if (nearMark) {
@@ -1097,7 +1240,8 @@ class RegentMantis {
   }
 
   collectWebZones(context = {}) {
-    const zones = [];
+    const zones = this._webZones;
+    zones.length = 0;
     const gs = context.gentleSpider;
     if (gs && !gs.exitComplete && gs.cornerWeb && (gs.cornerWeb.progress ?? 0) > 0.15) {
       const cw = gs.cornerWeb;
@@ -1124,23 +1268,30 @@ class RegentMantis {
     return zones;
   }
 
-  startWingHop(destX, destY, boundsWidth, boundsHeight) {
+  startWingHop(destX, destY, boundsWidth, boundsHeight, options = {}) {
     const w = Math.max(240, boundsWidth || 1280);
     const h = Math.max(240, boundsHeight || 720);
+    const isHunt = Boolean(options.isHunt);
     const dx = destX - this.x;
     const dy = destY - this.y;
     const dist = Math.hypot(dx, dy) || 1;
-    const hopDist = clamp(dist, 140, 260);
+    const desiredDist = isHunt ? Math.max(140, dist - 60) : dist;
+    const hopDist = clamp(desiredDist, 140, isHunt ? 340 : 260);
 
     this.hopStartX = this.x;
     this.hopStartY = this.y;
     this.hopGoalX = clamp(this.x + (dx / dist) * hopDist, this.margin, w - this.margin);
     this.hopGoalY = clamp(this.y + (dy / dist) * hopDist, this.margin, heightSafe(h, this.margin));
     this.hopProgress = 0;
+    this.isHuntHop = isHunt;
     this.state = 'wing_hop';
     this.stateTimer = 1.45;
     this.wingSpreadTarget = 0.95;
-    this.hopCooldown = randomBetween(48, 85);
+    if (isHunt) {
+      this.huntHopCooldown = randomBetween(2.2, 3.6);
+    } else {
+      this.hopCooldown = randomBetween(48, 85);
+    }
   }
 
   moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 3.6, allowEdge = false, webZones = null) {
@@ -1425,13 +1576,17 @@ class RegentMantis {
     const oldX = this.x;
     const oldY = this.y;
 
-    this.time += dt;
+    this.time = (this.time + dt) % TIME_WRAP;
+    if (this.walkPhase > TWO_PI * 100) this.walkPhase %= TWO_PI;
+    if (this.swayPhase > TWO_PI * 100) this.swayPhase %= TWO_PI;
+    if (this.antennaPhase > TWO_PI * 100) this.antennaPhase %= TWO_PI;
     this.stateTimer -= dt;
     if (this.conductCooldown > 0) this.conductCooldown = Math.max(0, this.conductCooldown - dt);
     if (this.huntCooldown > 0) this.huntCooldown = Math.max(0, this.huntCooldown - dt);
     if (this.socialCooldown > 0) this.socialCooldown = Math.max(0, this.socialCooldown - dt);
     if (this.groomCooldown > 0) this.groomCooldown = Math.max(0, this.groomCooldown - dt);
     if (this.hopCooldown > 0) this.hopCooldown = Math.max(0, this.hopCooldown - dt);
+    if (this.huntHopCooldown > 0) this.huntHopCooldown = Math.max(0, this.huntHopCooldown - dt);
     if (this.ambushCooldown > 0) this.ambushCooldown = Math.max(0, this.ambushCooldown - dt);
     if (this.threatCooldown > 0) this.threatCooldown = Math.max(0, this.threatCooldown - dt);
     if (this.cursorCuriousCooldown > 0) this.cursorCuriousCooldown = Math.max(0, this.cursorCuriousCooldown - dt);
@@ -1473,7 +1628,7 @@ class RegentMantis {
     // Реакция на «Живое созвездие»: разворот к центру и плавное дирижирование
     const constEv = context.constellationEvent;
     const isConstellationActive = Boolean(
-      constEv && (constEv.phase === 'orbit' || constEv.phase === 'climax') && typeof constEv.x === 'number'
+      constEv && (constEv.phase === 'orbiting' || constEv.phase === 'climax') && typeof constEv.x === 'number'
     );
     if (
       isConstellationActive &&
@@ -1575,7 +1730,7 @@ class RegentMantis {
       }
     } else if (this.state === 'stalk_moth') {
       const m = this.targetMoth;
-      if (!m || m.isHidden || m.isConsumed || m.isCaught || m.state === 'targeted' || m.state === 'cocooned' || m.state === 'eliminated' || (context.acidSpider && context.acidSpider.preyMoth === m)) {
+      if (!m || m.isHidden || m.isConsumed || m.isCaught || m.isExiting || m.exitComplete || m.state === 'targeted' || m.state === 'cocooned' || m.state === 'eliminated' || (context.acidSpider && context.acidSpider.preyMoth === m)) {
         this.targetMoth = null;
         this.chooseNextState(w, h, context);
       } else {
@@ -1588,6 +1743,8 @@ class RegentMantis {
         if (dist <= 82) {
           this.state = 'aim_moth';
           this.stateTimer = randomBetween(0.32, 0.52);
+        } else if (dist >= 210 && this.huntHopCooldown <= 0) {
+          this.startWingHop(m.x, m.y, w, h, { isHunt: true });
         } else if (this.stateTimer <= 0) {
           this.targetMoth = null;
           this.chooseNextState(w, h, context);
@@ -1597,7 +1754,7 @@ class RegentMantis {
       // Короткая раскачка и «натяжение» корпуса назад перед молниеносным выпадом
       plantedFourLegs = true;
       const m = this.targetMoth;
-      if (!m || m.isHidden || m.isConsumed || m.isCaught || m.state === 'targeted' || m.state === 'cocooned' || m.state === 'eliminated' || (context.acidSpider && context.acidSpider.preyMoth === m)) {
+      if (!m || m.isHidden || m.isConsumed || m.isCaught || m.isExiting || m.exitComplete || m.state === 'targeted' || m.state === 'cocooned' || m.state === 'eliminated' || (context.acidSpider && context.acidSpider.preyMoth === m)) {
         this.targetMoth = null;
         this.chooseNextState(w, h, context);
       } else {
@@ -1629,7 +1786,7 @@ class RegentMantis {
       targetRightSpread = snapPhase ? -0.14 : 0.54;
 
       const m = this.targetMoth;
-      if (m && !m.isHidden && !m.isConsumed && !m.isCaught && m.state !== 'targeted' && m.state !== 'cocooned' && m.state !== 'eliminated' && !(context.acidSpider && context.acidSpider.preyMoth === m)) {
+      if (m && !m.isHidden && !m.isConsumed && !m.isCaught && !m.isExiting && !m.exitComplete && m.state !== 'targeted' && m.state !== 'cocooned' && m.state !== 'eliminated' && !(context.acidSpider && context.acidSpider.preyMoth === m)) {
         const dist = this.moveToward(m.x, m.y, 220, dt, w, h, 10.0, false);
         this.armPullSurge = 6.2;
         if (dist <= 78) {
@@ -1849,7 +2006,7 @@ class RegentMantis {
     } else if (this.state === 'wing_hop') {
       // Короткий планирующий перелёт-прыжок с полным раскрытием крыльев
       plantedFourLegs = false;
-      this.hopProgress = clamp(this.hopProgress + dt * 1.05, 0, 1);
+      this.hopProgress = clamp(this.hopProgress + dt * (this.isHuntHop ? 1.3 : 1.05), 0, 1);
       const p = this.hopProgress;
       const smooth = p * p * (3 - 2 * p);
       this.flightHeight = Math.sin(p * Math.PI);
@@ -1871,8 +2028,36 @@ class RegentMantis {
       if (p >= 1 || this.stateTimer <= 0) {
         this.flightHeight = 0;
         this.wingSpreadTarget = 0;
-        this.state = 'corner_watch';
-        this.stateTimer = randomBetween(1.8, 3.2);
+        const wasHuntHop = this.isHuntHop;
+        this.isHuntHop = false;
+        const m = this.targetMoth;
+        const mothStillValid = Boolean(
+          wasHuntHop &&
+          m &&
+          !m.isHidden &&
+          !m.isConsumed &&
+          !m.isCaught &&
+          !m.isExiting &&
+          !m.exitComplete &&
+          m.state !== 'targeted' &&
+          m.state !== 'cocooned' &&
+          m.state !== 'eliminated' &&
+          !(context.acidSpider && context.acidSpider.preyMoth === m)
+        );
+        if (mothStillValid) {
+          const distToMoth = Math.hypot(m.x - this.x, m.y - this.y);
+          if (distToMoth <= 95) {
+            this.state = 'aim_moth';
+            this.stateTimer = 0.28;
+          } else {
+            this.state = 'stalk_moth';
+            this.stateTimer = 6.5;
+          }
+        } else {
+          if (wasHuntHop) this.targetMoth = null;
+          this.state = 'corner_watch';
+          this.stateTimer = randomBetween(1.8, 3.2);
+        }
       }
     } else if (this.state === 'patrol') {
       const webZones = this.collectWebZones(context);
@@ -1974,7 +2159,14 @@ class RegentMantis {
       } else if (this.state === 'inspect_hole') {
       const hole = this.inspectHoleTarget;
       const idleSpeedMul = 1 - clamp(context.idleBlend || 0, 0, 1) * 0.25;
-      if (!hole) {
+      const holeValid = Boolean(
+        hole &&
+        !hole.healing &&
+        Array.isArray(context.damageMarks) &&
+        context.damageMarks.includes(hole)
+      );
+      if (!holeValid) {
+        this.inspectHoleTarget = null;
         this.chooseNextState(w, h, context);
       } else {
         const distH = Math.hypot(hole.x - this.x, hole.y - this.y);
@@ -2326,12 +2518,7 @@ class RegentMantis {
       ctx.lineTo(side * 0.75, femurLen * 1.03);
       ctx.stroke();
     } else {
-      const bladeGrad = ctx.createLinearGradient(0, 0, side * 5.0, femurLen);
-      bladeGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 12, 44)));
-      bladeGrad.addColorStop(0.55, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit + 3, 18, 54)));
-      bladeGrad.addColorStop(1.0, hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 4, 22, 62)));
-
-      ctx.fillStyle = bladeGrad;
+      ctx.fillStyle = side < 0 ? this._bladeGradL : this._bladeGradR;
       ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 26), 0.94);
       ctx.lineWidth = 0.95;
       ctx.beginPath();
@@ -2476,10 +2663,7 @@ class RegentMantis {
         bendSign
       );
 
-      const legGrad = ctx.createLinearGradient(hip.x, hip.y, fx, fy);
-      legGrad.addColorStop(0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 2, 10, 44)));
-      legGrad.addColorStop(0.5, hslToString(m.accentHue, m.accentSat, clamp(m.accentLit - 2, 14, 52)));
-      legGrad.addColorStop(1, hslToString(m.petalHue, m.petalSat, clamp(m.petalLit - 6, 16, 56)));
+      const legGrad = this._legFill;
 
       // Бедро: выраженное утолщение в средней части и сужение к колену
       const femDx = joint.jointX - hip.x;
@@ -2659,14 +2843,8 @@ class RegentMantis {
     ctx.rotate(this.bodyBend);
     ctx.translate(0, 3.0);
 
-    // Более длинное и полное брюшко с градиентом в палитре текущей морфы
-    const abdGrad = ctx.createLinearGradient(0, -53, 0, -2);
-    abdGrad.addColorStop(0.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 5, 6, 32)));
-    abdGrad.addColorStop(0.42, hslToString(m.bodyHue, clamp(m.bodySat + 4, 14, 52), clamp(m.bodyLit + 4 + tOpen * 5, 12, 46)));
-    abdGrad.addColorStop(0.78, hslToString(m.accentHue, clamp(m.accentSat + 4, 18, 56), clamp(m.accentLit + tOpen * 6, 16, 54)));
-    abdGrad.addColorStop(1.0, hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 2, 10, 40)));
-
-    ctx.fillStyle = abdGrad;
+    // Более длинное и полное брюшко с кэшированным градиентом текущей морфы
+    ctx.fillStyle = this._abdGrad;
     ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 12, 4, 28), 0.9);
     ctx.lineWidth = 0.85;
     ctx.beginPath();
@@ -2680,8 +2858,6 @@ class RegentMantis {
     ctx.stroke();
 
     // Поперечные сегменты брюшка в тон морфы
-    const segYs = [-10, -17, -24, -31, -38, -44, -48];
-    const segWs = [5.8, 6.7, 6.6, 5.7, 4.3, 2.7, 1.3];
     const segVis = lerp(0.55, 1.0, tOpen);
     for (let s = 0; s < ABD_SEG_YS.length; s += 1) {
     const sy = ABD_SEG_YS[s];

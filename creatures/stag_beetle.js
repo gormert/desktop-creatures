@@ -11,12 +11,20 @@ const {
   spawnWebBreakDebris
 } = require('./utils.js');
 
-// Палитра мягкого свечения кристаллических рогов: зелёноватый, коричневый, серый, оранжевый
 const HORN_PALETTES = [
   { hue: 122, sat: 30, lit: 36 }, // мягкий зелёноватый мох/нефрит
   { hue: 22, sat: 36, lit: 32 }, // глубокий коричневый
   { hue: 210, sat: 10, lit: 46 }, // дымчатый серый
   { hue: 28, sat: 50, lit: 44 } // тёплый оранжево-янтарный
+];
+
+// Шанс появления белого жука-альбиноса (0.14 = ~14%) и его красно-бордовая палитра рогов
+const ALBINO_CHANCE = 0.14;
+const ALBINO_HORN_PALETTES = [
+  { hue: 350, sat: 64, lit: 30 }, // глубокий бордовый
+  { hue: 2, sat: 72, lit: 38 }, // тёмно-красный
+  { hue: 338, sat: 56, lit: 26 }, // винно-гранатовый
+  { hue: 8, sat: 76, lit: 44 } // ало-рубиновый
 ];
 
 const ELYTRA_SPIKES = [
@@ -28,6 +36,12 @@ const ELYTRA_SPIKES = [
 const _stagLegPts = Array.from({ length: 6 }, () => ({
   hx: 0, hy: 0, jx: 0, jy: 0, ax: 0, ay: 0, fx: 0, fy: 0, ang: 0
 }));
+const TWO_PI = Math.PI * 2;
+const TIME_WRAP = TWO_PI * 10000;
+const BACK_SEG_YS = [-2.0, -5.8, -9.6, -13.4, -16.8];
+const BACK_SEG_WS = [8.2, 7.6, 6.3, 4.6, 2.8];
+const BACK_SEG_HUES = [42, 148, 194, 245, 292];
+const ALBINO_BACK_SEG_HUES = [345, 355, 10, 22, 34];
 
 class StagBeetle {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
@@ -118,6 +132,7 @@ class StagBeetle {
         speedFactor: randomBetween(0.92, 1.08)
       }
     ];
+    this.rollMorph(options.isAlbino);
 
     // Небольшая индивидуальная разбежность рогов в группе жуков
     this.hornVariant = {
@@ -132,6 +147,8 @@ class StagBeetle {
     this.bodyPullOffset = 0;
     this.bodySwayOffset = 0;
     this.stepStaggerTimer = 0;
+    this._legCandidates = [];
+    this._tmpWebs = [];
 
     // 6 лап с отдельной физикой:
     // bendDir: -1 = сустав смотрит назад (передняя пара), 1 = сустав смотрит вперёд (средняя и задняя пары)
@@ -159,6 +176,28 @@ class StagBeetle {
         liftHeight: 0
       };
     });
+  }
+
+  rollMorph(forcedAlbino = undefined) {
+    this.isAlbino = typeof forcedAlbino === 'boolean'
+      ? forcedAlbino
+      : Math.random() < ALBINO_CHANCE;
+    this._brGradKey = null;
+    this._wingGradL = null;
+    this._wingGradR = null;
+
+    if (Array.isArray(this.hornColorFlows)) {
+      const palLen = (this.isAlbino ? ALBINO_HORN_PALETTES : HORN_PALETTES).length;
+      const baseIdx = Math.floor(Math.random() * palLen);
+      const nextIdx = (baseIdx + 1 + Math.floor(Math.random() * (palLen - 1))) % palLen;
+      for (let i = 0; i < this.hornColorFlows.length; i += 1) {
+        const flow = this.hornColorFlows[i];
+        flow.fromIdx = baseIdx;
+        flow.toIdx = nextIdx;
+        flow.blend = i === 0 ? randomBetween(0, 0.35) : randomBetween(0.15, 0.5);
+        flow._hornKey = null;
+      }
+    }
   }
 
   localToWorld(lx, ly, cx, cy, heading) {
@@ -201,6 +240,20 @@ class StagBeetle {
     this.startZoneMaxX = Math.min(300, Math.max(150, w * 0.28));
     this.bottomBandY = Math.max(80, h - randomBetween(24, 44));
 
+    // Если жук уже летит на временной зачистке — оставляем его на экране вместо исчезновения
+    if (this.cleanupSweepMode && !this.exitComplete) {
+      this.cleanupSweepMode = false;
+      this.exitAfterCleanup = false;
+      this.isExiting = false;
+      this.isEntering = false;
+      if (this.state === 'cleanup_exit_fly') {
+        this.pickBottomTarget(w, h);
+        this.state = 'return_bottom';
+        this.stateTimer = 8.0;
+      }
+      return;
+    }
+
     // Если жук сейчас уходит за край — плавно разворачиваем обратно без телепорта
     if (this.isExiting && !this.exitComplete) {
       this.isExiting = false;
@@ -219,9 +272,17 @@ class StagBeetle {
     this.isEntering = true;
     this.isExiting = false;
     this.exitComplete = false;
+    this.cleanupSweepMode = false;
+    this.exitAfterCleanup = false;
+    this.elytraOpenBlend = 0;
     this.wingsOpenBlend = 0;
+    this.flightHeight = 0;
+    this.flightSpeed = 0;
+    this.flightWebQueue = [];
     this.brightenTarget = 0;
     this.flightTargetWeb = null;
+    this.state = 'idle';
+    this.rollMorph();
 
     // Разносим точку входа по X и Y, чтобы группа жуков не шла «в куче»
     this.x = -56 - randomBetween(0, 95);
@@ -244,7 +305,7 @@ class StagBeetle {
   }
 
   resize(width, height) {
-    if (this.isEntering || this.isExiting) return;
+    if (this.isEntering || this.isExiting || this.state === 'cleanup_exit_fly') return;
     const w = Math.max(240, width || 1280);
     const h = Math.max(240, height || 720);
     this.startZoneMaxX = Math.min(300, Math.max(150, w * 0.28));
@@ -285,16 +346,25 @@ class StagBeetle {
 
   isPointNear(px, py) {
     if (this.isEntering || this.isExiting || this.exitComplete) return false;
+    const sc = this.scale || 1;
     const distBody = Math.hypot(px - this.x, py - this.y);
     if (distBody <= this.hitRadius) return true;
-    // В маскировке тело скрыто за гранью — проверяем клик прямо по торчащим рогам
+    // В маскировке тело скрыто за гранью — проверяем центр и кончики рогов с учётом scale
     const hornPos = this.getHornWorldPos();
-    return Math.hypot(px - hornPos.x, py - hornPos.y) <= this.hitRadius * 0.85;
+    if (Math.hypot(px - hornPos.x, py - hornPos.y) <= Math.max(this.hitRadius * 0.85, 34 * sc)) {
+      return true;
+    }
+    if (this.state === 'edge_hide' || this.state === 'entering_hide' || this.state === 'exiting_hide') {
+      const tipPos = this.localToWorld(0, 38, this.x, this.y, this.heading);
+      return Math.hypot(px - tipPos.x, py - tipPos.y) <= Math.max(42, 28 * sc);
+    }
+    return false;
   }
 
 // Сбор всех активных паутин в экосистеме (кроме домашней угловой паутины Домовика и паутин внутри неё)
   collectActiveWebs(context = {}, options = {}) {
-    const webs = [];
+    const webs = this._tmpWebs;
+    webs.length = 0;
     const gs = context.gentleSpider;
     const includeHomeZone = Boolean(options.includeHomeCornerZone || this.cleanupSweepMode);
     const cornerSafeR = this.getCornerWebSafeRadius(gs);
@@ -347,14 +417,15 @@ class StagBeetle {
         if (!w || w.isHomeCornerWeb || typeof w.x !== 'number' || typeof w.y !== 'number') continue;
         if ((w.progress ?? 1) <= 0.12) continue;
         if (isInHomeCorner(w.x, w.y)) continue;
-        const alreadyAdded = webs.some((item) => item.ref === w);
+        const rawRef = w.ref || w;
+        const alreadyAdded = webs.some((item) => item.ref === rawRef);
         if (!alreadyAdded) {
           webs.push({
             x: w.x,
             y: w.y,
             radius: w.radius ?? 85,
             type: 'generic',
-            ref: w,
+            ref: rawRef,
             owner: null
           });
         }
@@ -402,7 +473,7 @@ class StagBeetle {
     }
 
     if (Array.isArray(context.createdWebs)) {
-      const idx = context.createdWebs.indexOf(web.ref);
+      const idx = context.createdWebs.findIndex((item) => item === web.ref || (item && item.ref === web.ref));
       if (idx !== -1) context.createdWebs.splice(idx, 1);
     }
 
@@ -498,13 +569,18 @@ class StagBeetle {
       this.passThroughY = clamp(h * randomBetween(0.35, 0.62), this.margin + 40, h - 110);
     }
 
+    if (this.state === 'exiting_hide') {
+      this.pendingFlightAfterHide = true;
+      return;
+    }
+
     // Если жук спрятан за гранью — сначала тяжело вылезает на экран, потом взлетает
     if (this.state === 'edge_hide' || this.state === 'entering_hide') {
       this.pendingFlightAfterHide = true;
       this.state = 'exiting_hide';
       this.targetX = clamp(this.x, this.margin, w - this.margin);
       this.targetY = Math.max(80, h - randomBetween(36, 52));
-      this.stateTimer = 3.5;
+      this.stateTimer = 5.0;
       return;
     }
 
@@ -539,10 +615,14 @@ class StagBeetle {
     this.webClearedInFlight = false;
     this.flightWebQueue = [];
 
+    this.isEntering = false;
+    this.isExiting = false;
+    this.exitComplete = false;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
+
     if (spawnFromEdge) {
-      this.isEntering = false;
-      this.isExiting = false;
-      this.exitComplete = false;
+      this.rollMorph();
       this.x = -56 - randomBetween(0, 36);
       this.y = Math.max(80, h - randomBetween(26, 56));
       this.elytraOpenBlend = 1.0;
@@ -592,12 +672,31 @@ class StagBeetle {
       return;
     }
 
+    const isAlreadyAirborne =
+      this.state === 'wing_rush' ||
+      this.state === 'return_bottom' ||
+      this.state === 'cleanup_exit_fly' ||
+      this.flightHeight > 0.35;
+
+    if (isAlreadyAirborne) {
+      this.pendingFlightAfterHide = false;
+      this.flightSpeed = Math.max(this.flightSpeed || 0, 220);
+      this.state = 'wing_rush';
+      this.stateTimer = 10.0;
+      return;
+    }
+
+    if (this.state === 'exiting_hide') {
+      this.pendingFlightAfterHide = true;
+      return;
+    }
+
     if (this.state === 'edge_hide' || this.state === 'entering_hide') {
       this.pendingFlightAfterHide = true;
       this.state = 'exiting_hide';
       this.targetX = clamp(this.x, this.margin, w - this.margin);
       this.targetY = Math.max(80, h - randomBetween(36, 52));
-      this.stateTimer = 3.0;
+      this.stateTimer = 5.0;
       return;
     }
 
@@ -755,10 +854,10 @@ class StagBeetle {
     const turnSlowdown = 1 - Math.min(0.32, Math.abs(diff) * 0.16);
     this.flightSpeed = lerp(this.flightSpeed, targetSpeed * turnSlowdown, Math.min(1, dt * 3.8));
 
-    const minX = allowEdge ? -120 : this.margin;
-    const maxX = allowEdge ? w + 120 : w - this.margin;
-    const minY = allowEdge ? -80 : this.margin;
-    const maxY = allowEdge ? h + 80 : heightSafe(h, 18);
+    const minX = allowEdge ? -180 : this.margin;
+    const maxX = allowEdge ? w + 180 : w - this.margin;
+    const minY = allowEdge ? -140 : this.margin;
+    const maxY = allowEdge ? h + 140 : heightSafe(h, 18);
     this.x = clamp(this.x + Math.cos(this.heading) * this.flightSpeed * dt, minX, maxX);
     this.y = clamp(this.y + Math.sin(this.heading) * this.flightSpeed * dt, minY, maxY);
     this.turnRateActual = dt > 0 ? Math.abs(turnDelta) / dt : 0;
@@ -771,12 +870,13 @@ class StagBeetle {
     }
 
     // Ускоренная походка (вход/выход или быстрый шаг) — синхронный трипод; обычная — асинхронно по одной лапе
-    const isAccelerated = speedMag >= 28;
+    const isAccelerated = speedMag >= 28 || this.isExiting || this.isEntering;
     const maxAirborne = isAccelerated ? 3 : 1;
 
     let airborneCount = 0;
     let airborneGroup = null;
-    const candidates = [];
+    const candidates = this._legCandidates;
+    candidates.length = 0;
 
     for (let i = 0; i < this.legConfigs.length; i += 1) {
       const cfg = this.legConfigs[i];
@@ -811,20 +911,30 @@ class StagBeetle {
 
       // При ходьбе все лапы поджимаются вперёд по ходу движения, не отставая далеко назад
       const stridePush = speedMag > 1.2 ? (cfg.forwardPull >= 0 ? 5.2 : 4.2) : 0;
+      const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
       const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush);
       const scaledThreshold = cfg.stepThreshold * this.scale;
+      const overstretchDist = (cfg.seg1 + cfg.seg2) * 0.92 * this.scale;
+      const hardMaxReach = (cfg.seg1 + cfg.seg2) * 1.05 * this.scale;
 
       if (leg.stepping) {
-        const speedBoost = isAccelerated ? 1.45 : (this.turnRateActual > 0.35 ? 1.2 : 1.0);
+        const speedBoost = leg.urgent ? 2.2 : (isAccelerated ? 1.45 : (this.turnRateActual > 0.35 ? 1.2 : 1.0));
         leg.stepProgress = Math.min(1, leg.stepProgress + dt * cfg.stepRate * speedBoost);
         const p = leg.stepProgress;
         const smooth = p * p * (3 - 2 * p);
+
+        // Подтягиваем цель шага к актуальному положению корпуса при быстром движении/развороте
+        const goalFollow = Math.min(1, dt * (isAccelerated ? 10 : 6));
+        leg.goalX = lerp(leg.goalX, ideal.x, goalFollow);
+        leg.goalY = lerp(leg.goalY, ideal.y, goalFollow);
+
         leg.footX = lerp(leg.startX, leg.goalX, smooth);
         leg.footY = lerp(leg.startY, leg.goalY, smooth);
         leg.liftHeight = Math.sin(p * Math.PI) * 4.2 * this.scale;
 
         if (leg.stepProgress >= 1) {
           leg.stepping = false;
+          leg.urgent = false;
           leg.stepProgress = 0;
           leg.liftHeight = 0;
           leg.footX = leg.goalX;
@@ -834,10 +944,33 @@ class StagBeetle {
           airborneGroup = cfg.tripodGroup;
         }
       } else {
-        const drift = Math.hypot(ideal.x - leg.footX, ideal.y - leg.footY);
-        if (drift > scaledThreshold) {
-          candidates.push({ index: i, cfg, leg, ideal, ratio: drift / scaledThreshold });
+        const hipToFoot = Math.hypot(leg.footX - hip.x, leg.footY - hip.y);
+        if (hipToFoot > overstretchDist) {
+          // Срочный шаг в обход очереди трипода, если лапа сильно отстала
+          leg.stepping = true;
+          leg.urgent = true;
+          leg.stepProgress = 0;
+          leg.startX = leg.footX;
+          leg.startY = leg.footY;
+          leg.goalX = ideal.x;
+          leg.goalY = ideal.y;
+          airborneCount += 1;
+        } else {
+          const drift = Math.hypot(ideal.x - leg.footX, ideal.y - leg.footY);
+          if (drift > scaledThreshold) {
+            candidates.push({ index: i, cfg, leg, ideal, ratio: drift / scaledThreshold });
+          }
         }
+      }
+
+      // Жёсткий предел длины лапы, чтобы она не вытягивалась как резинка
+      const fdx = leg.footX - hip.x;
+      const fdy = leg.footY - hip.y;
+      const fDist = Math.hypot(fdx, fdy);
+      if (fDist > hardMaxReach) {
+        const k = hardMaxReach / fDist;
+        leg.footX = hip.x + fdx * k;
+        leg.footY = hip.y + fdy * k;
       }
     }
 
@@ -1010,6 +1143,12 @@ class StagBeetle {
 
   update(dt, _cursorX, _cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
+    if (this.time > TIME_WRAP) this.time %= TIME_WRAP;
+    if (this.hornPulsePhase > TWO_PI * 100) this.hornPulsePhase %= TWO_PI;
+    if (this.hidePulsePhase > TWO_PI * 100) this.hidePulsePhase %= TWO_PI;
+    if (this.hornSwayPhase > TWO_PI * 100) this.hornSwayPhase %= TWO_PI;
+    if (this.wingFlutterPhase > TWO_PI * 100) this.wingFlutterPhase %= TWO_PI;
+    if (this.threatPhase > TWO_PI * 100) this.threatPhase %= TWO_PI;
 
     const w = Math.max(240, boundsWidth || context.boundsWidth || 1280);
     const h = Math.max(240, boundsHeight || context.boundsHeight || 720);
@@ -1107,9 +1246,10 @@ class StagBeetle {
       if (flow.blend >= 1) {
         flow.blend -= 1;
         flow.fromIdx = flow.toIdx;
-        let pick = Math.floor(Math.random() * HORN_PALETTES.length);
+        const palLen = (this.isAlbino ? ALBINO_HORN_PALETTES : HORN_PALETTES).length;
+        let pick = Math.floor(Math.random() * palLen);
         if (pick === flow.fromIdx) {
-          pick = (pick + 1) % HORN_PALETTES.length;
+          pick = (pick + 1) % palLen;
         }
         flow.toIdx = pick;
       }
@@ -1164,19 +1304,54 @@ class StagBeetle {
         this.stateTimer = 9.0;
       }
     } else if (this.state === 'wing_rush') {
+      // Если целевую паутину уже снёс другой жук или паук — не кружим вокруг пустого места
+      if (this.flightTargetWeb && !this.webClearedInFlight) {
+        const ref = this.flightTargetWeb.ref;
+        if (!ref || ref.active === false || (typeof ref.progress === 'number' && ref.progress <= 0.05)) {
+          this.webClearedInFlight = true;
+        }
+      }
+
       const aimX = this.flightTargetWeb && !this.webClearedInFlight ? this.flightTargetWeb.x : this.passThroughX;
       const aimY = this.flightTargetWeb && !this.webClearedInFlight ? this.flightTargetWeb.y : this.passThroughY;
       const rushSpeed = this.exitAfterCleanup ? 335 : 205;
-      const rushTurn = this.exitAfterCleanup ? 3.5 : 2.15;
-      const dist = this.flySteer(aimX, aimY, rushSpeed, dt, w, h, rushTurn);
+      const rushTurn = this.exitAfterCleanup ? 5.2 : 2.15;
+      const outsideBounds = this.x < this.margin || this.x > w - this.margin || this.y < this.margin || this.y > h - 18;
+      const dist = this.flySteer(aimX, aimY, rushSpeed, dt, w, h, rushTurn, outsideBounds);
 
       // Сносим все паутины, попадающие на путь жука
       this.clearWebsOnPath(context, 0.85);
 
       // Если текущая паутина снесена (или точка пролёта достигнута) — плавно переходим на следующую в очереди
+      const passDist = this.exitAfterCleanup ? 76 : 56;
+      const hitDist = this.exitAfterCleanup ? 52 : 26;
       const finishedCurrent = this.flightTargetWeb
-        ? (this.webClearedInFlight && dist <= 56) || dist <= 26
-        : dist <= 34;
+        ? (this.webClearedInFlight && dist <= passDist) || dist <= hitDist
+        : dist <= (this.exitAfterCleanup ? 56 : 34);
+
+      const startExitFlight = () => {
+        this.flightTargetWeb = null;
+        const dLeft = this.x;
+        const dRight = w - this.x;
+        const dTop = this.y;
+        const dBottom = h - this.y;
+        const minEdge = Math.min(dLeft, dRight, dTop, dBottom);
+        if (minEdge === dLeft) {
+          this.exitTargetX = -120;
+          this.exitTargetY = clamp(this.y, 40, h - 40);
+        } else if (minEdge === dRight) {
+          this.exitTargetX = w + 120;
+          this.exitTargetY = clamp(this.y, 40, h - 40);
+        } else if (minEdge === dTop) {
+          this.exitTargetX = clamp(this.x, 40, w - 40);
+          this.exitTargetY = -100;
+        } else {
+          this.exitTargetX = clamp(this.x, 40, w - 40);
+          this.exitTargetY = h + 100;
+        }
+        this.state = 'cleanup_exit_fly';
+        this.stateTimer = 12.0;
+      };
 
       if (finishedCurrent) {
         if (this.flightWebQueue.length > 0) {
@@ -1184,11 +1359,7 @@ class StagBeetle {
           this.setFlightTargetWeb(nextWeb, w, h);
           this.stateTimer = Math.max(this.stateTimer, 5.5);
         } else if (this.exitAfterCleanup) {
-          this.flightTargetWeb = null;
-          this.exitTargetX = -90;
-          this.exitTargetY = h + 45;
-          this.state = 'cleanup_exit_fly';
-          this.stateTimer = 8.0;
+          startExitFlight();
         } else {
           this.flightTargetWeb = null;
           this.pickBottomTarget(w, h);
@@ -1197,22 +1368,20 @@ class StagBeetle {
         }
       } else if (this.stateTimer <= 0) {
         this.flightWebQueue = [];
-        this.flightTargetWeb = null;
         if (this.exitAfterCleanup) {
-          this.exitTargetX = -90;
-          this.exitTargetY = h + 45;
-          this.state = 'cleanup_exit_fly';
-          this.stateTimer = 8.0;
+          startExitFlight();
         } else {
+          this.flightTargetWeb = null;
           this.pickBottomTarget(w, h);
           this.state = 'return_bottom';
           this.stateTimer = 8.0;
         }
       }
     } else if (this.state === 'cleanup_exit_fly') {
-      const dist = this.flySteer(this.exitTargetX ?? -90, this.exitTargetY ?? (h + 45), 365, dt, w, h, 6.5, true);
+      this.flySteer(this.exitTargetX ?? -120, this.exitTargetY ?? (h + 100), 365, dt, w, h, 8.5, true);
       this.clearWebsOnPath(context, 0.8);
-      if (this.x < -54 || this.y > h + 54 || dist <= 16 || this.stateTimer <= 0) {
+      const isOffscreen = this.x < -75 || this.x > w + 75 || this.y < -75 || this.y > h + 75;
+      if (isOffscreen || this.stateTimer <= 0) {
         this.cleanupSweepMode = false;
         this.exitAfterCleanup = false;
         this.isExiting = false;
@@ -1350,7 +1519,7 @@ class StagBeetle {
       }
     }
 
-    if (!isAirborne && this.state !== 'edge_hide' && this.state !== 'entering_hide') {
+    if (!isAirborne && this.state !== 'edge_hide' && this.state !== 'entering_hide' && this.state !== 'exiting_hide') {
       this.applyPeerAvoidance(dt, w, h, context, false);
     }
     if (this.state === 'crawl_bottom' || this.state === 'passive_web_crawl') {
@@ -1366,6 +1535,7 @@ class StagBeetle {
     if (this.exitComplete) return;
 
     const br = clamp(this.brightenBlend, 0, 1);
+    const isAlbino = Boolean(this.isAlbino);
     const eOpen = clamp(this.elytraOpenBlend, 0, 1);
     const wOpen = clamp(this.wingsOpenBlend, 0, 1);
     // Плавная пульсация яркости рогов: в полёте — бодрее, в маскировке — медленная, глубокая и насыщенная
@@ -1416,7 +1586,9 @@ class StagBeetle {
     }
 
     // Бедро (все 6 лап)
-    ctx.strokeStyle = hslToString(215, 8, lerp(5, 12, br));
+    ctx.strokeStyle = isAlbino
+      ? hslToString(24, 14, lerp(78, 88, br))
+      : hslToString(215, 8, lerp(5, 12, br));
     ctx.lineWidth = 2.3 * this.scale;
     ctx.beginPath();
     for (let i = 0; i < legCount; i += 1) {
@@ -1438,7 +1610,9 @@ class StagBeetle {
 
     // Суставные узлы (все 6 лап)
     const jointR = 1.35 * this.scale;
-    ctx.fillStyle = hslToString(215, 10, lerp(9, 17, br));
+    ctx.fillStyle = isAlbino
+      ? hslToString(350, 12, lerp(64, 74, br))
+      : hslToString(215, 10, lerp(9, 17, br));
     ctx.beginPath();
     for (let i = 0; i < legCount; i += 1) {
       const p = _stagLegPts[i];
@@ -1448,7 +1622,9 @@ class StagBeetle {
     ctx.fill();
 
     // Тарзус (все 6 лап)
-    ctx.strokeStyle = hslToString(215, 8, lerp(6, 13, br));
+    ctx.strokeStyle = isAlbino
+      ? hslToString(24, 14, lerp(80, 90, br))
+      : hslToString(215, 8, lerp(6, 13, br));
     ctx.lineWidth = 1.05 * this.scale;
     ctx.beginPath();
     for (let i = 0; i < legCount; i += 1) {
@@ -1459,7 +1635,9 @@ class StagBeetle {
     ctx.stroke();
 
     // Рельеф по бедру и голени (все 6 лап)
-    ctx.strokeStyle = hslToString(215, 9, lerp(13, 21, br));
+    ctx.strokeStyle = isAlbino
+      ? hslToString(30, 18, lerp(93, 99, br))
+      : hslToString(215, 9, lerp(13, 21, br));
     ctx.lineWidth = 0.72 * this.scale;
     ctx.beginPath();
     for (let i = 0; i < legCount; i += 1) {
@@ -1472,7 +1650,9 @@ class StagBeetle {
 
     // Коготки (все 6 лап)
     const clawLen = 2.1 * this.scale;
-    ctx.strokeStyle = hslToString(215, 8, lerp(4, 10, br));
+    ctx.strokeStyle = isAlbino
+      ? hslToString(350, 14, lerp(52, 62, br))
+      : hslToString(215, 8, lerp(4, 10, br));
     ctx.lineWidth = 0.75 * this.scale;
     ctx.beginPath();
     for (let i = 0; i < legCount; i += 1) {
@@ -1491,31 +1671,56 @@ class StagBeetle {
     ctx.scale(this.scale * bankSquash, this.scale);
     ctx.translate(this.bodySwayOffset, this.bodyPullOffset);
 
-    const brKey = Math.round(br * 25);
+    const brKey = `${isAlbino ? 'a' : 'n'}_${Math.round(br * 25)}`;
     if (this._brGradKey !== brKey || !this._bodyGrad) {
       const bodyGrad = ctx.createLinearGradient(0, -21, 0, 3);
-      bodyGrad.addColorStop(0.0, hslToString(278, 56, lerp(26, 38, br)));
-      bodyGrad.addColorStop(0.32, hslToString(196, 68, lerp(30, 44, br)));
-      bodyGrad.addColorStop(0.65, hslToString(142, 58, lerp(28, 42, br)));
-      bodyGrad.addColorStop(1.0, hslToString(36, 72, lerp(34, 48, br)));
+      if (isAlbino) {
+        bodyGrad.addColorStop(0.0, hslToString(345, 58, lerp(38, 50, br)));
+        bodyGrad.addColorStop(0.38, hslToString(355, 62, lerp(54, 66, br)));
+        bodyGrad.addColorStop(0.72, hslToString(18, 44, lerp(72, 82, br)));
+        bodyGrad.addColorStop(1.0, hslToString(36, 36, lerp(82, 90, br)));
+      } else {
+        bodyGrad.addColorStop(0.0, hslToString(278, 56, lerp(26, 38, br)));
+        bodyGrad.addColorStop(0.32, hslToString(196, 68, lerp(30, 44, br)));
+        bodyGrad.addColorStop(0.65, hslToString(142, 58, lerp(28, 42, br)));
+        bodyGrad.addColorStop(1.0, hslToString(36, 72, lerp(34, 48, br)));
+      }
 
       const makeElytraGrad = (side) => {
         const g = ctx.createLinearGradient(0, -22, side * 10, 1);
-        g.addColorStop(0.0, hslToString(215, 8, lerp(3, 8, br)));
-        g.addColorStop(0.45, hslToString(215, 9, lerp(7, 14, br)));
-        g.addColorStop(0.85, hslToString(210, 10, lerp(10, 18, br)));
-        g.addColorStop(1.0, hslToString(215, 8, lerp(4, 9, br)));
+        if (isAlbino) {
+          g.addColorStop(0.0, hslToString(24, 12, lerp(80, 88, br)));
+          g.addColorStop(0.45, hslToString(30, 16, lerp(92, 97, br)));
+          g.addColorStop(0.85, hslToString(34, 18, lerp(95, 99, br)));
+          g.addColorStop(1.0, hslToString(20, 12, lerp(82, 89, br)));
+        } else {
+          g.addColorStop(0.0, hslToString(215, 8, lerp(3, 8, br)));
+          g.addColorStop(0.45, hslToString(215, 9, lerp(7, 14, br)));
+          g.addColorStop(0.85, hslToString(210, 10, lerp(10, 18, br)));
+          g.addColorStop(1.0, hslToString(215, 8, lerp(4, 9, br)));
+        }
         return g;
       };
 
       const pronotumGrad = ctx.createLinearGradient(0, 1.5, 0, 10.5);
-      pronotumGrad.addColorStop(0.0, hslToString(215, 8, lerp(3, 8, br)));
-      pronotumGrad.addColorStop(0.55, hslToString(212, 10, lerp(9, 17, br)));
-      pronotumGrad.addColorStop(1.0, hslToString(215, 8, lerp(4, 9, br)));
+      if (isAlbino) {
+        pronotumGrad.addColorStop(0.0, hslToString(22, 12, lerp(80, 88, br)));
+        pronotumGrad.addColorStop(0.55, hslToString(32, 16, lerp(94, 98, br)));
+        pronotumGrad.addColorStop(1.0, hslToString(20, 12, lerp(82, 90, br)));
+      } else {
+        pronotumGrad.addColorStop(0.0, hslToString(215, 8, lerp(3, 8, br)));
+        pronotumGrad.addColorStop(0.55, hslToString(212, 10, lerp(9, 17, br)));
+        pronotumGrad.addColorStop(1.0, hslToString(215, 8, lerp(4, 9, br)));
+      }
 
       const headGrad = ctx.createLinearGradient(0, 9, 0, 17);
-      headGrad.addColorStop(0.0, hslToString(215, 8, lerp(4, 10, br)));
-      headGrad.addColorStop(1.0, hslToString(212, 10, lerp(8, 16, br)));
+      if (isAlbino) {
+        headGrad.addColorStop(0.0, hslToString(22, 12, lerp(82, 90, br)));
+        headGrad.addColorStop(1.0, hslToString(30, 14, lerp(93, 97, br)));
+      } else {
+        headGrad.addColorStop(0.0, hslToString(215, 8, lerp(4, 10, br)));
+        headGrad.addColorStop(1.0, hslToString(212, 10, lerp(8, 16, br)));
+      }
 
       this._bodyGrad = bodyGrad;
       this._elytraGradL = makeElytraGrad(-1);
@@ -1524,6 +1729,19 @@ class StagBeetle {
       this._headGrad = headGrad;
       this._brGradKey = brKey;
     }
+
+    const shellOutline = isAlbino
+      ? hslToString(350, 10, lerp(48, 58, br), 0.92)
+      : hslToString(215, 8, lerp(2, 7, br), 0.92);
+    const shellGroove = isAlbino
+      ? hslToString(350, 8, lerp(68, 76, br), 0.65)
+      : hslToString(215, 8, lerp(2, 5, br), 0.65);
+    const shellRidge = isAlbino
+      ? hslToString(30, 20, 100, 0.55)
+      : hslToString(210, 8, lerp(16, 26, br), 0.3);
+    const shellSpike = isAlbino
+      ? hslToString(24, 12, lerp(76, 85, br))
+      : hslToString(215, 8, lerp(4, 9, br));
 
     // 2.1. Разноцветная переливчатая спинка под крыльями (семечкообразная)
     ctx.fillStyle = this._bodyGrad;
@@ -1538,43 +1756,59 @@ class StagBeetle {
 
     // Полосы сегментов разноцветной спинки (видны при раскрытии надкрылий)
     if (eOpen > 0.05) {
-      const segYs = [-2.0, -5.8, -9.6, -13.4, -16.8];
-      const segWs = [8.2, 7.6, 6.3, 4.6, 2.8];
-      const segHues = [42, 148, 194, 245, 292];
-      for (let s = 0; s < segYs.length; s += 1) {
-        ctx.strokeStyle = `rgba(10, 12, 16, ${(0.55 * eOpen).toFixed(3)})`;
+      const segHues = isAlbino ? ALBINO_BACK_SEG_HUES : BACK_SEG_HUES;
+      const segDark = isAlbino
+        ? `rgba(92, 32, 46, ${(0.42 * eOpen).toFixed(3)})`
+        : `rgba(10, 12, 16, ${(0.55 * eOpen).toFixed(3)})`;
+      for (let s = 0; s < BACK_SEG_YS.length; s += 1) {
+        const sy = BACK_SEG_YS[s];
+        const sw = BACK_SEG_WS[s];
+        ctx.strokeStyle = segDark;
         ctx.lineWidth = 0.9;
         ctx.beginPath();
-        ctx.moveTo(-segWs[s], segYs[s]);
-        ctx.quadraticCurveTo(0, segYs[s] - 1.4, segWs[s], segYs[s]);
+        ctx.moveTo(-sw, sy);
+        ctx.quadraticCurveTo(0, sy - 1.4, sw, sy);
         ctx.stroke();
 
-        ctx.strokeStyle = hslToString(segHues[s], 72, 62, 0.42 * eOpen);
+        ctx.strokeStyle = hslToString(segHues[s], isAlbino ? 66 : 72, isAlbino ? 72 : 62, 0.42 * eOpen);
         ctx.lineWidth = 0.65;
         ctx.beginPath();
-        ctx.moveTo(-segWs[s] * 0.82, segYs[s] + 0.8);
-        ctx.quadraticCurveTo(0, segYs[s] - 0.5, segWs[s] * 0.82, segYs[s] + 0.8);
+        ctx.moveTo(-sw * 0.82, sy + 0.8);
+        ctx.quadraticCurveTo(0, sy - 0.5, sw * 0.82, sy + 0.8);
         ctx.stroke();
       }
     }
 
     // 2.15. Внутренние перепончатые крылья: НАД спинкой и ПОД хитиновыми надкрыльями, в дымчато-графитовой палитре
     if (wOpen > 0.03) {
+      if (!this._wingGradL || !this._wingGradR) {
+        const makeWingGrad = (side) => {
+          const g = ctx.createLinearGradient(0, 0, side * 34, -8);
+          if (isAlbino) {
+            g.addColorStop(0.0, 'rgba(232, 214, 218, 0.56)');
+            g.addColorStop(0.55, 'rgba(202, 158, 168, 0.38)');
+            g.addColorStop(1.0, 'rgba(168, 92, 106, 0.26)');
+          } else {
+            g.addColorStop(0.0, 'rgba(28, 34, 42, 0.52)');
+            g.addColorStop(0.55, 'rgba(74, 96, 102, 0.36)');
+            g.addColorStop(1.0, 'rgba(148, 134, 110, 0.24)');
+          }
+          return g;
+        };
+        this._wingGradL = makeWingGrad(-1);
+        this._wingGradR = makeWingGrad(1);
+      }
+
       const flutter = Math.sin(this.wingFlutterPhase) * 0.16 * wOpen;
       const span = lerp(0.28, 1.0, wOpen);
       for (const side of [-1, 1]) {
         ctx.save();
+        ctx.globalAlpha *= wOpen;
         ctx.translate(side * 3.0, 1.2);
         ctx.rotate(side * (lerp(-1.15, 0.24, wOpen) + flutter));
 
-        // Дымчато-графитовая мембрана с лёгким бирюзово-янтарным отливом в тон спинке и рогам
-        const wingGrad = ctx.createLinearGradient(0, 0, side * 34 * span, -8 * span);
-        wingGrad.addColorStop(0.0, `rgba(28, 34, 42, ${(0.52 * wOpen).toFixed(3)})`);
-        wingGrad.addColorStop(0.55, `rgba(74, 96, 102, ${(0.36 * wOpen).toFixed(3)})`);
-        wingGrad.addColorStop(1.0, `rgba(148, 134, 110, ${(0.24 * wOpen).toFixed(3)})`);
-
-        ctx.fillStyle = wingGrad;
-        ctx.strokeStyle = `rgba(34, 40, 48, ${(0.68 * wOpen).toFixed(3)})`;
+        ctx.fillStyle = side < 0 ? this._wingGradL : this._wingGradR;
+        ctx.strokeStyle = isAlbino ? 'rgba(142, 92, 102, 0.62)' : 'rgba(34, 40, 48, 0.68)';
         ctx.lineWidth = 0.85;
         ctx.beginPath();
         ctx.moveTo(0, 0);
@@ -1586,7 +1820,7 @@ class StagBeetle {
         ctx.stroke();
 
         // Тёмные графитовые прожилки
-        ctx.strokeStyle = `rgba(22, 26, 32, ${(0.58 * wOpen).toFixed(3)})`;
+        ctx.strokeStyle = isAlbino ? 'rgba(128, 76, 88, 0.52)' : 'rgba(22, 26, 32, 0.58)';
         ctx.lineWidth = 0.65;
         ctx.beginPath();
         ctx.moveTo(side * 1.5, -0.5);
@@ -1608,7 +1842,7 @@ class StagBeetle {
       ctx.rotate(side * (eOpen * 1.32));
 
       ctx.fillStyle = side < 0 ? this._elytraGradL : this._elytraGradR;
-      ctx.strokeStyle = hslToString(215, 8, lerp(2, 7, br), 0.92);
+      ctx.strokeStyle = shellOutline;
       ctx.lineWidth = 0.9;
       ctx.beginPath();
       ctx.moveTo(0, 0);
@@ -1620,7 +1854,7 @@ class StagBeetle {
       ctx.stroke();
 
       // Фактура древесной коры: продольные чёрные бороздки
-      ctx.strokeStyle = hslToString(215, 8, lerp(2, 5, br), 0.65);
+      ctx.strokeStyle = shellGroove;
       ctx.lineWidth = 0.7;
       ctx.beginPath();
       ctx.moveTo(side * 2.4, -1.2);
@@ -1632,7 +1866,7 @@ class StagBeetle {
       ctx.stroke();
 
       // Приглушённые тёмно-серые гребни коры
-      ctx.strokeStyle = hslToString(210, 8, lerp(16, 26, br), 0.3);
+      ctx.strokeStyle = shellRidge;
       ctx.lineWidth = 0.75;
       ctx.beginPath();
       ctx.moveTo(side * 3.4, -1.8);
@@ -1642,7 +1876,7 @@ class StagBeetle {
       ctx.stroke();
 
       // Небольшие шипы по внешнему краю семечкообразного надкрылья
-      ctx.fillStyle = hslToString(215, 8, lerp(4, 9, br));
+      ctx.fillStyle = shellSpike;
       for (const sp of ELYTRA_SPIKES) {
         ctx.beginPath();
         ctx.moveTo(side * (sp.x - 0.5), sp.y + 1.0);
@@ -1656,7 +1890,7 @@ class StagBeetle {
     }
 
     // Маленький треугольный щиток (скутеллум) на стыке надкрылий
-    ctx.fillStyle = hslToString(215, 8, lerp(4, 10, br));
+    ctx.fillStyle = shellSpike;
     ctx.beginPath();
     ctx.moveTo(-2.1, 2.3);
     ctx.lineTo(2.1, 2.3);
@@ -1666,7 +1900,7 @@ class StagBeetle {
 
     // 2.3. Переходный хитиновый панцирь (переднеспинка): чёрно-тёмно-серый графит, кора и боковые шипы
     ctx.fillStyle = this._pronotumGrad;
-    ctx.strokeStyle = hslToString(215, 8, lerp(2, 7, br), 0.92);
+    ctx.strokeStyle = shellOutline;
     ctx.lineWidth = 0.9;
     ctx.beginPath();
     ctx.moveTo(-6.8, 2.4);
@@ -1679,7 +1913,7 @@ class StagBeetle {
     ctx.stroke();
 
     // Бороздки коры на переднеспинке
-    ctx.strokeStyle = hslToString(215, 8, lerp(2, 5, br), 0.6);
+    ctx.strokeStyle = shellGroove;
     ctx.lineWidth = 0.65;
     ctx.beginPath();
     ctx.moveTo(-3.4, 2.8);
@@ -1691,7 +1925,7 @@ class StagBeetle {
     ctx.stroke();
 
     // Небольшие боковые шипы на переднеспинке
-    ctx.fillStyle = hslToString(215, 8, lerp(4, 9, br));
+    ctx.fillStyle = shellSpike;
     for (const side of [-1, 1]) {
       ctx.beginPath();
       ctx.moveTo(side * 7.6, 4.4);
@@ -1710,7 +1944,7 @@ class StagBeetle {
 
     // 2.4. Широкая трапециевидная голова с «щеками»
     ctx.fillStyle = this._headGrad;
-    ctx.strokeStyle = hslToString(215, 8, lerp(2, 7, br), 0.9);
+    ctx.strokeStyle = shellOutline;
     ctx.lineWidth = 0.85;
     ctx.beginPath();
     ctx.moveTo(-6.4, 9.5);
@@ -1724,7 +1958,9 @@ class StagBeetle {
 
     // 2.5. Коленчатые усики с гребешками по внешним сторонам рогов
     const antSway = Math.sin(this.time * 1.8 + this.antennaPhase) * 0.9;
-    ctx.strokeStyle = hslToString(215, 8, lerp(7, 15, br));
+    ctx.strokeStyle = isAlbino
+      ? hslToString(350, 12, lerp(62, 72, br))
+      : hslToString(215, 8, lerp(7, 15, br));
     ctx.lineWidth = 1.05;
     for (const side of [-1, 1]) {
       const baseX = side * 7.6;
@@ -1755,12 +1991,16 @@ class StagBeetle {
     }
 
     // 2.6. Маленькая мордочка со щупиками строго между основаниями рогов
-    ctx.fillStyle = hslToString(24, 18, lerp(11, 20, br));
+    ctx.fillStyle = isAlbino
+      ? hslToString(350, 26, lerp(52, 62, br))
+      : hslToString(24, 18, lerp(11, 20, br));
     ctx.beginPath();
     ctx.ellipse(0, 16.5, 2.1, 1.4, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.strokeStyle = hslToString(26, 20, lerp(15, 25, br));
+    ctx.strokeStyle = isAlbino
+      ? hslToString(350, 24, lerp(60, 70, br))
+      : hslToString(26, 20, lerp(15, 25, br));
     ctx.lineWidth = 0.8;
     for (const side of [-1, 1]) {
       ctx.beginPath();
@@ -1770,12 +2010,13 @@ class StagBeetle {
     }
 
     // 2.7. Увесистые гранёные кристаллические рога (жвалы)
+    const hornPalette = isAlbino ? ALBINO_HORN_PALETTES : HORN_PALETTES;
     const hv = this.hornVariant;
     for (let i = 0; i < 2; i += 1) {
       const side = i === 0 ? -1 : 1;
       const flow = this.hornColorFlows[i];
-      const fromPal = HORN_PALETTES[flow.fromIdx];
-      const toPal = HORN_PALETTES[flow.toIdx];
+      const fromPal = hornPalette[flow.fromIdx % hornPalette.length];
+      const toPal = hornPalette[flow.toIdx % hornPalette.length];
       const t = flow.blend * flow.blend * (3 - 2 * flow.blend); // плавный smoothstep
 
       const thr = clamp(this.threatBlend, 0, 1);
@@ -1791,12 +2032,12 @@ class StagBeetle {
 
       // При запугивании паука рога наливаются глубоким красно-бурым оттенком
       if (thr > 0.01) {
-        baseHue = lerpHue(baseHue, 6, thr);
-        baseSat = lerp(baseSat, 66, thr);
-        baseLit = lerp(baseLit, 32, thr);
-        tipHue = lerpHue(tipHue, 10, thr);
-        tipSat = lerp(tipSat, 76, thr);
-        tipLit = lerp(tipLit, 46, thr);
+        baseHue = lerpHue(baseHue, isAlbino ? 356 : 6, thr);
+        baseSat = lerp(baseSat, isAlbino ? 88 : 66, thr);
+        baseLit = lerp(baseLit, isAlbino ? 30 : 32, thr);
+        tipHue = lerpHue(tipHue, isAlbino ? 4 : 10, thr);
+        tipSat = lerp(tipSat, isAlbino ? 94 : 76, thr);
+        tipLit = lerp(tipLit, isAlbino ? 52 : 46, thr);
       }
 
       // Резкое щёлканье рогами: широкое разведение -> быстрый захлоп

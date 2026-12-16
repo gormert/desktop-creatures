@@ -5,8 +5,7 @@ const {
   heightSafe,
   normalizeAngle,
   lerpHue,
-  hslToString,
-  solveJoint
+  hslToString
 } = require('./utils.js');
 
 const ARCHETYPE_PROFILES = {
@@ -40,6 +39,8 @@ const ARCHETYPE_PROFILES = {
 };
 
 const ARCHETYPE_KEYS = Object.keys(ARCHETYPE_PROFILES);
+const TWO_PI = Math.PI * 2;
+const _feelerOut = { x: 0, y: 0 };
 
 class LightCentipede {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
@@ -645,8 +646,9 @@ class LightCentipede {
     const rot = (insect.heading ?? 0) - Math.PI * 0.5;
     const cosR = Math.cos(rot);
     const sinR = Math.sin(rot);
-    const lx = crystal.attachX ?? 0;
-    const ly = (crystal.attachY ?? -25) - (crystal.length ?? 40) * 0.45;
+    const sc = insect.scale || 1;
+    const lx = (crystal.attachX ?? 0) * sc;
+    const ly = ((crystal.attachY ?? -25) - (crystal.length ?? 40) * 0.45) * sc;
     return {
       x: insect.x + lx * cosR - ly * sinR,
       y: insect.y + lx * sinR + ly * cosR
@@ -1075,6 +1077,9 @@ class LightCentipede {
 
   update(dt, _cursorX, _cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
+    if (this.wavePhase > TWO_PI * 100) this.wavePhase %= TWO_PI;
+    if (this.feelerPhase > TWO_PI * 100) this.feelerPhase %= TWO_PI;
+    if (this.legWavePhase > TWO_PI * 100) this.legWavePhase %= TWO_PI;
 
     const w = Math.max(240, boundsWidth || context.boundsWidth || 1280);
     const h = Math.max(240, boundsHeight || context.boundsHeight || 720);
@@ -1215,9 +1220,10 @@ class LightCentipede {
         }
       }
     } else if (this.state === 'carry_light') {
-      if (!this.targetStickInsect || this.targetStickInsect.exitComplete || !this.targetCrystal) {
+      if (!this.targetStickInsect || this.targetStickInsect.exitComplete || this.targetStickInsect.isExiting || !this.targetCrystal) {
         this.targetStickInsect = null;
         this.targetCrystal = null;
+        this.targetCrystalsQueue = [];
         this.chooseNextState(w, h, context);
       } else {
         const pos = this.getCrystalWorldApprox(this.targetStickInsect, this.targetCrystal);
@@ -1286,7 +1292,7 @@ class LightCentipede {
     } else if (this.state === 'rest_corner') {
       const dist = this.moveHeadToward(this.targetX, this.targetY, 46, dt, w, h, 3.8, false, true);
       if (dist <= 16) {
-        this.enterCoil();
+        this.enterCoil(context);
       } else if (this.stateTimer <= 0) {
         this.chooseNextState(w, h, context);
       }
@@ -1332,10 +1338,9 @@ class LightCentipede {
     const lx = coilCenterLx + Math.cos(theta) * r + twitch;
     const ly = coilCenterLy + Math.sin(theta) * r + twitch * 0.5;
 
-    return {
-      x: headSeg.x + lx * cosR - ly * sinR,
-      y: headSeg.y + lx * sinR + ly * cosR
-    };
+    _feelerOut.x = headSeg.x + lx * cosR - ly * sinR;
+    _feelerOut.y = headSeg.y + lx * sinR + ly * cosR;
+    return _feelerOut;
   }
 
   draw(ctx, _options = {}) {

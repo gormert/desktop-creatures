@@ -16,6 +16,7 @@ const GROUP_MIN_FIREFLIES = 5;
 const CLUSTER_TALK_MIN_COUNT = 5;
 const CLUSTER_TALK_RADIUS = 130;
 const EVENT_CURIOSITY_RADIUS = 270;
+const TWO_PI = Math.PI * 2;
 
 class Firefly {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
@@ -268,6 +269,8 @@ this.gratitudeTarget = null;
     if (this.sparks.length > MAX_FLIGHT_SPARKS) {
       this.sparks.length = MAX_FLIGHT_SPARKS;
     }
+    if (this.sparks.length === 0) return;
+    const drag = Math.pow(0.62, dt);
     for (let i = this.sparks.length - 1; i >= 0; i -= 1) {
       const sp = this.sparks[i];
       const rotStep = sp.swirlDir * sp.swirlSpeed * dt;
@@ -275,8 +278,8 @@ this.gratitudeTarget = null;
       const sinR = Math.sin(rotStep);
       const nvx = sp.vx * cosR - sp.vy * sinR;
       const nvy = sp.vx * sinR + sp.vy * cosR;
-      sp.vx = nvx * Math.pow(0.62, dt);
-      sp.vy = nvy * Math.pow(0.62, dt);
+      sp.vx = nvx * drag;
+      sp.vy = nvy * drag;
 
       sp.x += sp.vx * dt;
       sp.y += sp.vy * dt;
@@ -464,7 +467,7 @@ startGratitudeOrbit(spider) {
     if (this.isHidden || this.isConsumed || this.isTangled || this.tangleGraceTimer > 0) return;
     if ((this.idleBlend || 0) > 0.05 && Math.random() < this.idleBlend * 0.55) return;
 
-    if (Array.isArray(createdWebs) && createdWebs.length > 0) {
+    if (Array.isArray(createdWebs)) {
       for (const cwEntry of createdWebs) {
         if (!cwEntry || cwEntry.isHomeCornerWeb) continue;
         const ref = cwEntry.ref || cwEntry;
@@ -489,6 +492,7 @@ startGratitudeOrbit(spider) {
           }
         }
       }
+      return;
     }
 
     const cw = gentleSpider?.customWeb;
@@ -1117,6 +1121,11 @@ startGratitudeOrbit(spider) {
 
   update(dt, _cursorX, _cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
+    if (this.pulsePhase > TWO_PI * 100) this.pulsePhase %= TWO_PI;
+    if (this.wingPhase > TWO_PI * 100) this.wingPhase %= TWO_PI;
+    if (this.hornBeaconAngle > TWO_PI * 100 || this.hornBeaconAngle < -TWO_PI * 100) this.hornBeaconAngle %= TWO_PI;
+    if (this.gratitudeAngle > TWO_PI * 100 || this.gratitudeAngle < -TWO_PI * 100) this.gratitudeAngle %= TWO_PI;
+    if (this.gratitudeFlashPhase > TWO_PI * 100) this.gratitudeFlashPhase %= TWO_PI;
     this.idleBlend = context.idleBlend || 0;
 
     const w = Math.max(200, boundsWidth || context.boundsWidth || 1280);
@@ -1542,16 +1551,12 @@ startGratitudeOrbit(spider) {
     if (this.gratitudeTimer > 0 && smoothFade > 0.01) {
       const flash = 0.5 + 0.5 * Math.sin(this.gratitudeFlashPhase);
       const r = (this.radius || 3) * (6.2 + flash * 2.2);
-      const sat = Math.round(92 - flash * 80);
-      const light = Math.round(62 + flash * 34);
-      const gGrad = ctx.createRadialGradient(this.x, this.y, 0.5, this.x, this.y, r);
-      gGrad.addColorStop(0, `hsla(135, ${sat}%, ${Math.min(99, light + 15)}%, ${0.95 * smoothFade})`);
-      gGrad.addColorStop(0.45, `hsla(135, ${sat}%, ${light}%, ${0.45 * smoothFade})`);
-      gGrad.addColorStop(1, `hsla(135, ${sat}%, ${light}%, 0)`);
-      ctx.fillStyle = gGrad;
-      ctx.beginPath();
-      ctx.arc(this.x, this.y, r, 0, Math.PI * 2);
-      ctx.fill();
+      const gratSprite = getFireflyGlowSprite(135);
+      if (gratSprite) {
+        ctx.globalAlpha = clamp((0.55 + flash * 0.4) * smoothFade, 0, 0.95);
+        ctx.drawImage(gratSprite, this.x - r, this.y - r, r * 2, r * 2);
+        ctx.globalAlpha = 1;
+      }
     }
     ctx.translate(this.x, this.y);
     ctx.rotate(this.angle - Math.PI * 0.5);

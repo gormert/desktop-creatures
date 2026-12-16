@@ -22,8 +22,8 @@ const MIN_FIREFLIES = 1;
 const MAX_FIREFLIES = 10;
 const GENTLE_CUSTOM_WEB_BASE_RADIUS = 72;
 
-const TARGET_FPS = 40;
-const IDLE_FPS = 24;
+const TARGET_FPS = 30;
+const IDLE_FPS = 20;
 const FRAME_INTERVAL_MS = 1000 / TARGET_FPS;
 const IDLE_FRAME_INTERVAL_MS = 1000 / IDLE_FPS;
 
@@ -233,7 +233,12 @@ const firefliesPool = Array.from({ length: MAX_FIREFLIES }, (_, idx) => {
   return new Firefly(initialViewport.width, initialViewport.height, { hue: startHue });
 });
 const mothsPool = Array.from({ length: MAX_MOTHS }, (_, idx) => new Moth(initialViewport.width, initialViewport.height, { morphIndex: idx }));
-const stickInsectsPool = Array.from({ length: MAX_STICK_INSECTS }, () => new StickInsect(initialViewport.width, initialViewport.height));
+const STICK_SCALES = [1.1, 1.14, 1.20];
+const stickInsectsPool = Array.from({ length: MAX_STICK_INSECTS }, (_, idx) => (
+  new StickInsect(initialViewport.width, initialViewport.height, {
+    scale: STICK_SCALES[idx] ?? 1.0
+  })
+));
 const CENTIPEDE_ARCHETYPES = ['guardian', 'courser', 'drifter'];
 const CENTIPEDE_INITIAL_HUES = [165, 210, 38, 282, 142];
 const centipedesPool = Array.from({ length: MAX_CENTIPEDES }, (_, idx) => (
@@ -475,41 +480,81 @@ const mothLightEvent = {
   participants: []
 };
 
+const _mothLightActiveMoths = [];
+const _mothLightFreeFireflies = [];
+
+function resetMothLightEvent(nextCooldown = null) {
+  mothLightEvent.phase = 'idle';
+  mothLightEvent.targetMoth = null;
+  mothLightEvent.participants.length = 0;
+  if (typeof nextCooldown === 'number') {
+    mothLightEvent.cooldown = nextCooldown;
+  }
+}
+
 function updateMothLightEvent(dt, activeMothsList, activeFirefliesList) {
   const noHunter = !chkAcidSpider.checked && acidSpider.exitComplete;
+  const hasMothList = Array.isArray(activeMothsList) && activeMothsList.length > 0;
+  const hasFireflyList = Array.isArray(activeFirefliesList) && activeFirefliesList.length >= 2;
 
-  const activeMoths = Array.isArray(activeMothsList)
-    ? activeMothsList.filter((m) => m && !m.exitComplete && !m.tangledInWeb)
-    : [];
-  const freeFireflies = Array.isArray(activeFirefliesList)
-    ? activeFirefliesList.filter((f) => f && !f.exitComplete && !f.isHidden && !f.isConsumed && !f.isTangled && (f.gratitudeTimer || 0) <= 0)
-    : [];
+  if (!noHunter || !hasMothList || !hasFireflyList) {
+    if (mothLightEvent.phase !== 'idle' || mothLightEvent.participants.length > 0) {
+      resetMothLightEvent();
+    }
+    return;
+  }
 
-  if (!noHunter || activeMoths.length === 0 || freeFireflies.length < 2) {
-    mothLightEvent.phase = 'idle';
-    mothLightEvent.targetMoth = null;
-    mothLightEvent.participants = [];
+  _mothLightActiveMoths.length = 0;
+  for (let i = 0; i < activeMothsList.length; i += 1) {
+    const m = activeMothsList[i];
+    if (m && !m.exitComplete && !m.tangledInWeb) {
+      _mothLightActiveMoths.push(m);
+    }
+  }
+
+  if (_mothLightActiveMoths.length === 0) {
+    if (mothLightEvent.phase !== 'idle' || mothLightEvent.participants.length > 0) {
+      resetMothLightEvent();
+    }
+    return;
+  }
+
+  _mothLightFreeFireflies.length = 0;
+  for (let i = 0; i < activeFirefliesList.length; i += 1) {
+    const f = activeFirefliesList[i];
+    if (f && !f.exitComplete && !f.isHidden && !f.isConsumed && !f.isTangled && (f.gratitudeTimer || 0) <= 0) {
+      _mothLightFreeFireflies.push(f);
+    }
+  }
+
+  if (_mothLightFreeFireflies.length < 2) {
+    if (mothLightEvent.phase !== 'idle' || mothLightEvent.participants.length > 0) {
+      resetMothLightEvent();
+    }
     return;
   }
 
   if (mothLightEvent.phase === 'idle') {
     mothLightEvent.cooldown = Math.max(0, mothLightEvent.cooldown - dt);
     if (mothLightEvent.cooldown <= 0) {
-      const target = activeMoths[Math.floor(Math.random() * activeMoths.length)];
-      const sorted = freeFireflies
-        .slice()
-        .sort((a, b) => Math.hypot(a.x - target.x, a.y - target.y) - Math.hypot(b.x - target.x, b.y - target.y));
-      const count = Math.min(sorted.length, Math.random() < 0.5 ? 2 : 3);
+      const target = _mothLightActiveMoths[Math.floor(Math.random() * _mothLightActiveMoths.length)];
+      _mothLightFreeFireflies.sort(
+        (a, b) => Math.hypot(a.x - target.x, a.y - target.y) - Math.hypot(b.x - target.x, b.y - target.y)
+      );
+      const count = Math.min(_mothLightFreeFireflies.length, Math.random() < 0.5 ? 2 : 3);
 
       mothLightEvent.targetMoth = target;
-      mothLightEvent.participants = sorted.slice(0, count).map((ff, idx) => ({
-        firefly: ff,
-        angle: (Math.PI * 2 * idx) / count,
-        radius: 36 + idx * 7,
-        speed: (idx % 2 === 0 ? 1 : -1) * (2.2 + Math.random() * 0.7),
-        targetX: target.x,
-        targetY: target.y
-      }));
+      mothLightEvent.participants.length = 0;
+      for (let idx = 0; idx < count; idx += 1) {
+        mothLightEvent.participants.push({
+          firefly: _mothLightFreeFireflies[idx],
+          angle: (Math.PI * 2 * idx) / count,
+          radius: 36 + idx * 7,
+          speed: (idx % 2 === 0 ? 1 : -1) * (2.2 + Math.random() * 0.7),
+          targetX: target.x,
+          targetY: target.y
+        });
+      }
       mothLightEvent.phase = 'orbiting';
       mothLightEvent.timer = 5.5 + Math.random() * 1.8;
     }
@@ -520,14 +565,12 @@ function updateMothLightEvent(dt, activeMothsList, activeFirefliesList) {
     mothLightEvent.timer -= dt;
     const m = mothLightEvent.targetMoth;
     if (!m || m.exitComplete || m.tangledInWeb || mothLightEvent.timer <= 0) {
-      mothLightEvent.phase = 'idle';
-      mothLightEvent.targetMoth = null;
-      mothLightEvent.participants = [];
-      mothLightEvent.cooldown = 120 + Math.random() * 60;
+      resetMothLightEvent(120 + Math.random() * 60);
       return;
     }
 
-    for (const p of mothLightEvent.participants) {
+    for (let i = 0; i < mothLightEvent.participants.length; i += 1) {
+      const p = mothLightEvent.participants[i];
       p.angle += p.speed * dt;
       p.targetX = m.x + Math.cos(p.angle) * p.radius;
       p.targetY = m.y + Math.sin(p.angle) * (p.radius * 0.78);
@@ -625,6 +668,7 @@ function areOnlyMothsActive() {
     !chkAcidSpider.checked &&
     !chkFirefly.checked &&
     !chkStickInsect.checked &&
+    !chkCentipede.checked &&
     !chkStagBeetle.checked &&
     (!chkMantis || !chkMantis.checked) &&
     !isGentleSpiderLeaving() &&
@@ -645,20 +689,22 @@ function areOnlyFirefliesActive() {
 
 function areOnlySpidersActive() {
   const anySmallLeaving = activeCreatures.some(
-    (c) => c && (c.id === 'moth' || c.id === 'firefly' || c.id === 'stick_insect') && isCreatureLeaving(c)
+    (c) => c && (c.id === 'moth' || c.id === 'firefly' || c.id === 'stick_insect' || c.id === 'light_centipede' || c.id === 'stag_beetle') && isCreatureLeaving(c)
   );
   return Boolean(
     chkGentleSpider.checked &&
     chkAcidSpider.checked &&
     !chkMoth.checked &&
     !chkFirefly.checked &&
+    !chkStickInsect.checked &&
+    !chkCentipede.checked &&
+    !chkStagBeetle.checked &&
     !anySmallLeaving &&
     !gentleSpider.exitComplete &&
     !acidSpider.exitComplete &&
     !gentleSpider.isEnteringFromEdge &&
     !acidSpider.isEnteringFromEdge &&
     !gentleSpider.predatorMode &&
-    !chkStickInsect.checked &&
     !acidSpider.isClicked
   );
 }
@@ -1549,12 +1595,13 @@ function updateDamageMarks(dt) {
     if (!mark || mark.isWatcherHole) continue;
 
     // Без Мисливця мелкие дыры начинают затягиваться сами — хаотично и быстрее
-    if (hunterAbsent && !mark.healing) {
-      mark.healing = true;
-      mark.healProgress = 0;
-      mark.healDelay = randBetween(120, 180);
-      mark.healSpeed = randBetween(1.15, 2.25);
-    }
+  if (hunterAbsent && !mark.healing) {
+    mark.healing = true;
+    mark.healProgress = 0;
+    mark.healDelay = randBetween(120, 180);
+    mark.healSpeed = randBetween(1.15, 2.25);
+    staticMarksDirty = true;
+  }
 
     if (!mark.healing) continue;
 
@@ -2245,6 +2292,7 @@ function buildActiveList() {
 
 function rebuildActiveCreatures() {
   const size = getViewportSize();
+  const sizeChanged = size.width !== viewportWidth || size.height !== viewportHeight;
   viewportWidth = size.width;
   viewportHeight = size.height;
 
@@ -2350,17 +2398,31 @@ function rebuildActiveCreatures() {
   prevActiveStagCount = nextStagCount;
 
   if (isInitialBoot) {
-    if (chkGentleSpider.checked && typeof gentleSpider.enterFromEdge === 'function') {
-      gentleSpider.enterFromEdge(viewportWidth, viewportHeight, 'top-left', {
-        moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [],
-        fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
-      });
+    if (chkGentleSpider.checked) {
+      if (typeof gentleSpider.enterFromEdge === 'function') {
+        gentleSpider.enterFromEdge(viewportWidth, viewportHeight, 'top-left', {
+          moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [],
+          fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
+        });
+      }
+    } else {
+      gentleSpider.exitComplete = true;
     }
-    if (chkAcidSpider.checked && typeof acidSpider.enterFromEdge === 'function') {
-      acidSpider.enterFromEdge(viewportWidth, viewportHeight, 'bottom-right');
+
+    if (chkAcidSpider.checked) {
+      if (typeof acidSpider.enterFromEdge === 'function') {
+        acidSpider.enterFromEdge(viewportWidth, viewportHeight, 'bottom-right');
+      }
+    } else {
+      acidSpider.exitComplete = true;
     }
-    if (chkMantis && chkMantis.checked && typeof regentMantis.enterFromEdge === 'function') {
-      regentMantis.enterFromEdge(viewportWidth, viewportHeight);
+
+    if (chkMantis && chkMantis.checked) {
+      if (typeof regentMantis.enterFromEdge === 'function') {
+        regentMantis.enterFromEdge(viewportWidth, viewportHeight);
+      }
+    } else if (regentMantis) {
+      regentMantis.exitComplete = true;
     }
     isInitialBoot = false;
   } else {
@@ -2415,9 +2477,7 @@ function rebuildActiveCreatures() {
         fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []
       });
     }
-  }
 
-  if (!isInitialBoot) {
     const isMantisNow = Boolean(chkMantis && chkMantis.checked);
     if (isMantisNow && !wasMantisChecked && typeof regentMantis.enterFromEdge === 'function') {
       regentMantis.enterFromEdge(viewportWidth, viewportHeight);
@@ -2443,7 +2503,12 @@ function rebuildActiveCreatures() {
   }
 
   syncSteppers();
-  resizeCanvas();
+  saveCreaturesState();
+  const targetPixelW = Math.max(1, Math.round(viewportWidth * currentDpr));
+  const targetPixelH = Math.max(1, Math.round(viewportHeight * currentDpr));
+  if (sizeChanged || canvas.width !== targetPixelW || canvas.height !== targetPixelH) {
+    resizeCanvas();
+  }
 }
 
 function positionPopoverAboveButton(popoverEl, anchorBtn) {
@@ -2642,14 +2707,13 @@ function drawWatcherHole(mark) {
       ctx.rotate(eye.tilt);
 
       const glowR = rx * 2.55;
-      const glow = ctx.createRadialGradient(0, 0, rx * 0.2, 0, 0, glowR);
-      glow.addColorStop(0, `hsla(${49 + eye.hueShift}, 100%, 60%, ${0.38 * smoothReveal * openness})`);
-      glow.addColorStop(0.55, `hsla(${44 + eye.hueShift}, 94%, 46%, ${0.14 * smoothReveal * openness})`);
-      glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(0, 0, glowR, 0, Math.PI * 2);
-      ctx.fill();
+      const glowSprite = getConstellationGlowSprite(49 + eye.hueShift);
+      if (glowSprite) {
+        const prevAlpha = ctx.globalAlpha;
+        ctx.globalAlpha = clampVal(0.38 * smoothReveal * openness, 0, 0.45);
+        ctx.drawImage(glowSprite, -glowR, -glowR, glowR * 2, glowR * 2);
+        ctx.globalAlpha = prevAlpha;
+      }
 
       const traceAlmond = () => {
         ctx.beginPath();
@@ -2718,11 +2782,15 @@ function drawWatcherHole(mark) {
     }
 
     const depthR = Math.max(mark.baseRx, mark.baseRy) * smoothOpen;
-    const depthGrad = ctx.createRadialGradient(0, 0, depthR * 0.42, 0, 0, depthR * 1.08);
-    depthGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    depthGrad.addColorStop(0.78, 'rgba(3, 3, 6, 0.32)');
-    depthGrad.addColorStop(1, 'rgba(3, 3, 6, 0.94)');
-    ctx.fillStyle = depthGrad;
+    if (!mark._depthGrad || Math.abs((mark._depthGradR || 0) - depthR) > 1.5) {
+      const depthGrad = ctx.createRadialGradient(0, 0, depthR * 0.42, 0, 0, depthR * 1.08);
+      depthGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      depthGrad.addColorStop(0.78, 'rgba(3, 3, 6, 0.32)');
+      depthGrad.addColorStop(1, 'rgba(3, 3, 6, 0.94)');
+      mark._depthGrad = depthGrad;
+      mark._depthGradR = depthR;
+    }
+    ctx.fillStyle = mark._depthGrad;
     ctx.beginPath();
     ctx.arc(0, 0, depthR * 1.12, 0, Math.PI * 2);
     ctx.fill();
@@ -2795,6 +2863,11 @@ function drawSingleDamageMark(targetCtx, mark) {
 function drawDamageMarks() {
   if (damageMarks.length === 0) {
     lastStaticMarksCount = 0;
+    staticMarksDirty = false;
+    if (staticMarksCanvas && (staticMarksCanvas.width > 1 || staticMarksCanvas.height > 1)) {
+      staticMarksCanvas.width = 1;
+      staticMarksCanvas.height = 1;
+    }
     return;
   }
 
@@ -2842,6 +2915,10 @@ function drawDamageMarks() {
   } else {
     lastStaticMarksCount = 0;
     staticMarksDirty = false;
+    if (staticMarksCanvas && (staticMarksCanvas.width > 1 || staticMarksCanvas.height > 1)) {
+      staticMarksCanvas.width = 1;
+      staticMarksCanvas.height = 1;
+    }
   }
 
   ctx.save();
@@ -2874,16 +2951,19 @@ function getCreatureRenderLayer(c) {
       c.state === 'wing_rush' ||
       c.state === 'return_bottom' ||
       c.state === 'cleanup_exit_fly';
-    return isFlying ? 6 : 0;
+    return isFlying ? 7 : 0;
   }
   if (c.id === 'spider' || c.id === 'realistic_spider') return 1;
-  if (c.id === 'stick_insect' || c.id === 'mantis') return 2;
-  if (c.id === 'light_centipede') return 3;
+  if (c.id === 'stick_insect') return 2;
+  if (c.id === 'mantis') return 3;
+  if (c.id === 'light_centipede') return 4;
   if (c.id === 'moth') {
-    if (c.state === 'cocooned') return -1;
-    return c.isCaught ? 1 : 4;
+    if (c.state === 'cocooned' || c.tangledInWeb) return -1;
+    return c.isCaught ? 2 : 5;
   }
-  if (c.id === 'firefly') return 5;
+  if (c.id === 'firefly') {
+    return c.isTangled ? -1 : 6;
+  }
   return 1;
 }
 
@@ -2932,8 +3012,8 @@ function render() {
   drawSpiderSharedThread();
   drawWebDebris(ctx);
 
-  for (let layer = -1; layer <= 6; layer += 1) {
-    if (layer === 5) {
+  for (let layer = -1; layer <= 7; layer += 1) {
+    if (layer === 6) {
       drawConstellationGlow();
     }
     for (let i = 0; i < activeCreatures.length; i += 1) {
@@ -2962,11 +3042,25 @@ function isAnyCreatureNear(px, py) {
   return activeCreatures.some((c) => c && typeof c.isPointNear === 'function' && c.isPointNear(px, py));
 }
 
+let ignoreMouseTimeout = null;
+
 function updateMousePassthrough(px, py) {
   const interactive = isAnyCreatureNear(px, py) || isPointInPanel(px, py);
-  if (interactive !== isInteractiveZone) {
-    isInteractiveZone = interactive;
-    ipcRenderer.send('set-ignore-mouse', !interactive);
+  if (interactive) {
+    if (ignoreMouseTimeout !== null) {
+      clearTimeout(ignoreMouseTimeout);
+      ignoreMouseTimeout = null;
+    }
+    if (!isInteractiveZone) {
+      isInteractiveZone = true;
+      ipcRenderer.send('set-ignore-mouse', false);
+    }
+  } else if (isInteractiveZone && ignoreMouseTimeout === null) {
+    ignoreMouseTimeout = setTimeout(() => {
+      ignoreMouseTimeout = null;
+      isInteractiveZone = false;
+      ipcRenderer.send('set-ignore-mouse', true);
+    }, 160);
   }
 }
 
@@ -2976,8 +3070,21 @@ function clearCursorPosition() {
   updateMousePassthrough(cursorX, cursorY);
 }
 
+let isPowerPaused = false;
+
+function forceIgnoreMouse() {
+  if (ignoreMouseTimeout !== null) {
+    clearTimeout(ignoreMouseTimeout);
+    ignoreMouseTimeout = null;
+  }
+  if (isInteractiveZone) {
+    isInteractiveZone = false;
+    ipcRenderer.send('set-ignore-mouse', true);
+  }
+}
+
 function startLoop() {
-  if (rafId !== null || document.hidden) return;
+  if (rafId !== null || document.hidden || isPowerPaused) return;
   lastTimestamp = performance.now();
   lastRenderTimestamp = 0;
   rafId = requestAnimationFrame(loop);
@@ -2992,7 +3099,7 @@ function stopLoop() {
 
 function loop(now) {
   rafId = null;
-  if (document.hidden) return;
+  if (document.hidden || isPowerPaused) return;
 
   rafId = requestAnimationFrame(loop);
 
@@ -3096,8 +3203,8 @@ function loop(now) {
   }
 
   const spiderExitingFinished =
-    (!chkGentleSpider.checked && gentleSpider.exitComplete) ||
-    (!chkAcidSpider.checked && acidSpider.exitComplete);
+    (!chkGentleSpider.checked && gentleSpider.exitComplete && activeCreatures.includes(gentleSpider)) ||
+    (!chkAcidSpider.checked && acidSpider.exitComplete && activeCreatures.includes(acidSpider));
   const smallCreatureExitingFinished = activeCreatures.some(
     (c) => c && (c.id === 'moth' || c.id === 'firefly' || c.id === 'stick_insect' || c.id === 'light_centipede' || c.id === 'stag_beetle' || c.id === 'mantis') && c.exitComplete
   );
@@ -3113,8 +3220,33 @@ function loop(now) {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopLoop();
-  } else {
+    forceIgnoreMouse();
+  } else if (!isPowerPaused) {
+    isInteractiveZone = false;
+    refreshPanelRectsCache();
     startLoop();
+  }
+});
+
+ipcRenderer.on('app-power-pause', (_event, paused) => {
+  isPowerPaused = Boolean(paused);
+  if (isPowerPaused) {
+    stopLoop();
+    forceIgnoreMouse();
+  } else {
+    if (ignoreMouseTimeout !== null) {
+      clearTimeout(ignoreMouseTimeout);
+      ignoreMouseTimeout = null;
+    }
+    isInteractiveZone = false;
+    lastUserActivityMs = performance.now();
+    refreshPanelRectsCache();
+    if (!document.hidden) {
+      startLoop();
+      if (cursorX > -5000 && cursorY > -5000) {
+        updateMousePassthrough(cursorX, cursorY);
+      }
+    }
   }
 });
 
@@ -3135,6 +3267,13 @@ window.addEventListener('mousemove', (e) => {
   cursorY = e.clientY;
   lastUserActivityMs = performance.now();
   cursorMoved = true;
+  if (isPowerPaused && !document.hidden) {
+    isPowerPaused = false;
+    startLoop();
+  }
+  if (!isInteractiveZone) {
+    updateMousePassthrough(cursorX, cursorY);
+  }
 });
 
 canvas.addEventListener('click', (e) => {
@@ -3164,9 +3303,13 @@ canvas.addEventListener('click', (e) => {
     }
     if (!near) continue;
 
-    const d = typeof c.x === 'number' && typeof c.y === 'number'
+    let d = typeof c.x === 'number' && typeof c.y === 'number'
       ? Math.hypot(clickX - c.x, clickY - c.y)
       : 0;
+    if (c.id === 'stag_beetle' && typeof c.getHornWorldPos === 'function') {
+      const hp = c.getHornWorldPos();
+      d = Math.min(d, Math.hypot(clickX - hp.x, clickY - hp.y));
+    }
     if (d < nearestDist) {
       nearestDist = d;
       nearestCreature = c;
@@ -3181,6 +3324,15 @@ canvas.addEventListener('click', (e) => {
     }
     if (chkAcidSpider.checked && typeof acidSpider.attackMoth === 'function') {
       acidSpider.attackMoth(nearestCreature, true, activeMoths);
+    } else if (
+      !chkAcidSpider.checked &&
+      acidSpider.exitComplete &&
+      chkMantis &&
+      chkMantis.checked &&
+      !regentMantis.exitComplete &&
+      typeof regentMantis.attackMoth === 'function'
+    ) {
+      regentMantis.attackMoth(nearestCreature);
     }
     return;
   }
@@ -3432,9 +3584,10 @@ btnClearWeb.addEventListener('click', () => {
     const beetle = dispatchList[i];
     if (!beetle || typeof beetle.startCleanupSweep !== 'function') continue;
     if (!useActiveBeetles && buckets[i].length === 0) continue;
+    const alreadyOnScreen = !beetle.exitComplete && (beetle.isExiting || beetle.cleanupSweepMode);
     beetle.startCleanupSweep(viewportWidth, viewportHeight, cleanupContext, {
       webs: buckets[i],
-      spawnFromEdge: !useActiveBeetles,
+      spawnFromEdge: !useActiveBeetles && !alreadyOnScreen,
       exitAfter: !useActiveBeetles
     });
   }
@@ -3448,7 +3601,56 @@ btnQuit.addEventListener('click', () => {
   ipcRenderer.send('quit-app');
 });
 
+function saveCreaturesState() {
+  ipcRenderer.send('save-creatures-state', {
+    gentleSpider: Boolean(chkGentleSpider.checked),
+    acidSpider: Boolean(chkAcidSpider.checked),
+    mantis: Boolean(chkMantis && chkMantis.checked),
+    firefly: Boolean(chkFirefly.checked),
+    moth: Boolean(chkMoth.checked),
+    stickInsect: Boolean(chkStickInsect.checked),
+    centipede: Boolean(chkCentipede.checked),
+    stagBeetle: Boolean(chkStagBeetle.checked),
+    desiredFireflyCount,
+    desiredMothCount,
+    desiredStickCount,
+    desiredCentipedeCount,
+    desiredStagCount
+  });
+}
+
+function restoreCreaturesState() {
+  const saved = ipcRenderer.sendSync('get-creatures-state');
+  if (!saved || typeof saved !== 'object') return;
+
+  if (typeof saved.gentleSpider === 'boolean') chkGentleSpider.checked = saved.gentleSpider;
+  if (typeof saved.acidSpider === 'boolean') chkAcidSpider.checked = saved.acidSpider;
+  if (chkMantis && typeof saved.mantis === 'boolean') chkMantis.checked = saved.mantis;
+  if (typeof saved.firefly === 'boolean') chkFirefly.checked = saved.firefly;
+  if (typeof saved.moth === 'boolean') chkMoth.checked = saved.moth;
+  if (typeof saved.stickInsect === 'boolean') chkStickInsect.checked = saved.stickInsect;
+  if (typeof saved.centipede === 'boolean') chkCentipede.checked = saved.centipede;
+  if (typeof saved.stagBeetle === 'boolean') chkStagBeetle.checked = saved.stagBeetle;
+
+  if (typeof saved.desiredFireflyCount === 'number') {
+    desiredFireflyCount = clampVal(Math.round(saved.desiredFireflyCount), MIN_FIREFLIES, MAX_FIREFLIES);
+  }
+  if (typeof saved.desiredMothCount === 'number') {
+    desiredMothCount = clampVal(Math.round(saved.desiredMothCount), 1, MAX_MOTHS);
+  }
+  if (typeof saved.desiredStickCount === 'number') {
+    desiredStickCount = clampVal(Math.round(saved.desiredStickCount), 1, MAX_STICK_INSECTS);
+  }
+  if (typeof saved.desiredCentipedeCount === 'number') {
+    desiredCentipedeCount = clampVal(Math.round(saved.desiredCentipedeCount), 1, MAX_CENTIPEDES);
+  }
+  if (typeof saved.desiredStagCount === 'number') {
+    desiredStagCount = clampVal(Math.round(saved.desiredStagCount), 1, MAX_STAG_BEETLES);
+  }
+}
+
 applyLanguage();
+restoreCreaturesState();
 rebuildActiveCreatures();
 syncUI();
 startLoop();

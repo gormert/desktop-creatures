@@ -341,6 +341,48 @@ function generateWebSegments(style, ox, oy, scale, rotation) {
 }
 
 const _pulseOut = { x: 0, y: 0, glint: 0 };
+const _breezeOut = { x: 0, y: 0 };
+
+const WEB_BUCKETS = [
+  { max: 0.28, stroke: 'rgba(238, 240, 250, 0.24)', width: 0.72 },
+  { max: 0.42, stroke: 'rgba(238, 240, 250, 0.36)', width: 0.84 },
+  { max: 0.62, stroke: 'rgba(238, 240, 250, 0.52)', width: 0.96 },
+  { max: 1.01, stroke: 'rgba(238, 240, 250, 0.74)', width: 1.08 }
+];
+const _webBatch = WEB_BUCKETS.map(() => []);
+
+function clearWebBatch() {
+  for (let i = 0; i < _webBatch.length; i += 1) {
+    _webBatch[i].length = 0;
+  }
+}
+
+function pushWebQuad(alpha, x1, y1, cx, cy, x2, y2) {
+  if (alpha <= 0.01) return;
+  let idx = WEB_BUCKETS.length - 1;
+  for (let i = 0; i < WEB_BUCKETS.length - 1; i += 1) {
+    if (alpha <= WEB_BUCKETS[i].max) {
+      idx = i;
+      break;
+    }
+  }
+  _webBatch[idx].push(x1, y1, cx, cy, x2, y2);
+}
+
+function flushWebBatch(ctx) {
+  for (let i = 0; i < WEB_BUCKETS.length; i += 1) {
+    const coords = _webBatch[i];
+    if (coords.length === 0) continue;
+    ctx.strokeStyle = WEB_BUCKETS[i].stroke;
+    ctx.lineWidth = WEB_BUCKETS[i].width;
+    ctx.beginPath();
+    for (let j = 0; j < coords.length; j += 6) {
+      ctx.moveTo(coords[j], coords[j + 1]);
+      ctx.quadraticCurveTo(coords[j + 2], coords[j + 3], coords[j + 4], coords[j + 5]);
+    }
+    ctx.stroke();
+  }
+}
 
 function getPulseWave(px, py, webRef, pulses) {
   _pulseOut.x = 0;
@@ -384,7 +426,7 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
 
   const { x: ox, y: oy, reach, raysCount, ringsCount, rayMotion } = cornerWeb;
   const effectiveReach = reach * (0.2 + 0.8 * growth);
-  const waveTime = performance.now() * 0.001;
+  const waveTime = (performance.now() * 0.001) % 10500;
   const cursorX = typeof env.cursorX === 'number' ? env.cursorX : -9999;
   const cursorY = typeof env.cursorY === 'number' ? env.cursorY : -9999;
   const hasCursor = cursorX > -5000 && cursorY > -5000;
@@ -401,7 +443,6 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
     return dShimmer < 38 ? (1 - dShimmer / 38) * 0.24 : 0;
   };
 
-  const _breezeOut = { x: 0, y: 0 };
   const getBreezeAndPush = (px, py) => {
     const breezePhase = px * 0.015 + py * 0.012 + waveTime * 1.15;
     let bx = Math.sin(breezePhase) * 2.1 * growth;
@@ -428,6 +469,7 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
   ctx.save();
   ctx.globalAlpha = growth;
   ctx.lineCap = 'round';
+  clearWebBatch();
 
   for (let i = 0; i < raysCount; i += 1) {
     const t = i / Math.max(1, raysCount - 1);
@@ -451,32 +493,23 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
     rayTips.push({ x: ex, y: ey, angle, len });
 
     const glint = getGlint(cx, cy);
-    ctx.strokeStyle = `rgba(238, 240, 250, ${clamp(0.36 + glint, 0, 0.82)})`;
-    ctx.lineWidth = (i % 2 === 0 ? 0.92 : 0.78) + glint * 0.45;
-    ctx.beginPath();
-    ctx.moveTo(ox, oy);
-    ctx.quadraticCurveTo(cx, cy, ex, ey);
-    ctx.stroke();
+    pushWebQuad(clamp(0.36 + glint, 0, 0.82), ox, oy, cx, cy, ex, ey);
 
     if ((i === 1 || i === 3) && growth > 0.25) {
       const topX = clamp(ex * 0.72, 18 * growth, effectiveReach * 0.9);
       const anchorGlint = getGlint((ex * 0.55 + topX) * 0.5, ey * 0.28);
-      ctx.strokeStyle = `rgba(238, 240, 250, ${clamp(0.24 + anchorGlint * 0.8, 0, 0.7)})`;
-      ctx.lineWidth = 0.72 + anchorGlint * 0.35;
-      ctx.beginPath();
-      ctx.moveTo(ex * 0.55, ey * 0.55);
-      ctx.quadraticCurveTo((ex + topX) * 0.5, 6 + swayY * 0.4, topX, 0);
-      ctx.stroke();
+      pushWebQuad(
+        clamp(0.24 + anchorGlint * 0.8, 0, 0.7),
+        ex * 0.55, ey * 0.55, (ex + topX) * 0.5, 6 + swayY * 0.4, topX, 0
+      );
     }
     if ((i === 5 || i === 7) && growth > 0.25) {
       const leftY = clamp(ey * 0.72, 18 * growth, effectiveReach * 0.9);
       const anchorGlint = getGlint(ex * 0.28, (ey * 0.55 + leftY) * 0.5);
-      ctx.strokeStyle = `rgba(238, 240, 250, ${clamp(0.24 + anchorGlint * 0.8, 0, 0.7)})`;
-      ctx.lineWidth = 0.72 + anchorGlint * 0.35;
-      ctx.beginPath();
-      ctx.moveTo(ex * 0.55, ey * 0.55);
-      ctx.quadraticCurveTo(6 + swayX * 0.4, (ey + leftY) * 0.5, 0, leftY);
-      ctx.stroke();
+      pushWebQuad(
+        clamp(0.24 + anchorGlint * 0.8, 0, 0.7),
+        ex * 0.55, ey * 0.55, 6 + swayX * 0.4, (ey + leftY) * 0.5, 0, leftY
+      );
     }
   }
 
@@ -505,34 +538,28 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
       const cy = midY + (midY - oy) * inwardPull + 3.5 + r * 0.7 + Math.cos(waveTime * 0.8 + r + i) * 0.55 + bp.y * 0.7;
 
       const glint = getGlint(midX, midY);
-      ctx.strokeStyle = `rgba(238, 240, 250, ${clamp(baseRingAlpha + glint, 0, 0.85)})`;
-      ctx.lineWidth = baseRingWidth + glint * 0.45;
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.quadraticCurveTo(cx, cy, x2, y2);
-      ctx.stroke();
+      pushWebQuad(clamp(baseRingAlpha + glint, 0, 0.85), x1, y1, cx, cy, x2, y2);
 
       if (r >= 3 && i >= 3 && i <= 8 && (r + i) % 2 === 0 && growth > 0.45) {
         const dropLen = (15 + ((r * 5 + i * 4) % 22)) * growth;
         const dropBp = getBreezeAndPush(x1, y1 + dropLen * 0.5);
         const swayDrop = Math.sin(waveTime * (1.2 + i * 0.18) + r) * 3.2 + dropBp.x;
-        ctx.strokeStyle = `rgba(238, 240, 250, ${clamp(0.27 + glint * 0.8, 0, 0.75)})`;
-        ctx.lineWidth = 0.74 + glint * 0.3;
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.quadraticCurveTo(x1 + swayDrop * 0.45, y1 + dropLen * 0.55, x1 + swayDrop, y1 + dropLen);
-        ctx.stroke();
+        pushWebQuad(
+          clamp(0.27 + glint * 0.8, 0, 0.75),
+          x1, y1, x1 + swayDrop * 0.45, y1 + dropLen * 0.55, x1 + swayDrop, y1 + dropLen
+        );
       }
     }
   }
 
+  flushWebBatch(ctx);
   ctx.restore();
 }
 
 function drawCustomWeb(ctx, customWeb, env = {}) {
   if (!customWeb || !customWeb.active || customWeb.progress <= 0) return;
 
-  const waveTime = performance.now() * 0.001;
+  const waveTime = (performance.now() * 0.001) % 10500;
   const cursorX = typeof env.cursorX === 'number' ? env.cursorX : -9999;
   const cursorY = typeof env.cursorY === 'number' ? env.cursorY : -9999;
   const hasCursor = cursorX > -5000 && cursorY > -5000;
@@ -547,6 +574,7 @@ function drawCustomWeb(ctx, customWeb, env = {}) {
 
   ctx.save();
   ctx.lineCap = 'round';
+  clearWebBatch();
 
   for (let idx = 0; idx < customWeb.segments.length; idx += 1) {
     const seg = customWeb.segments[idx];
@@ -594,8 +622,6 @@ function drawCustomWeb(ctx, customWeb, env = {}) {
     }
 
     const finalAlpha = clamp(seg.alpha * localT + (glint + pw.glint) * localT, 0, 0.88);
-    ctx.strokeStyle = `rgba(238, 240, 250, ${finalAlpha})`;
-    ctx.lineWidth = seg.width + glint * 0.45;
 
     if (seg.isDangle) {
       // Настоящий маятник: верх закреплён, низ свободно качается
@@ -604,44 +630,32 @@ function drawCustomWeb(ctx, customWeb, env = {}) {
       const ey = seg.y1 + (seg.y2 - seg.y1) * localT + Math.abs(swing) * 0.12 * localT;
       const mx = (seg.x1 + ex) * 0.5 + swing * 0.35;
       const my = (seg.y1 + ey) * 0.5;
-      ctx.beginPath();
-      ctx.moveTo(seg.x1, seg.y1);
-      ctx.quadraticCurveTo(mx, my, ex, ey);
-      ctx.stroke();
+      pushWebQuad(finalAlpha, seg.x1, seg.y1, mx, my, ex, ey);
     } else if (seg.type === 'line') {
       const ex = seg.x1 + (seg.x2 - seg.x1) * localT;
       const ey = seg.y1 + (seg.y2 - seg.y1) * localT;
       const mx = (seg.x1 + ex) * 0.5 + swayX;
       const my = (seg.y1 + ey) * 0.5 + swayY;
-      ctx.beginPath();
-      ctx.moveTo(seg.x1, seg.y1);
-      ctx.quadraticCurveTo(mx, my, ex, ey);
-      ctx.stroke();
+      pushWebQuad(finalAlpha, seg.x1, seg.y1, mx, my, ex, ey);
     } else if (seg.type === 'curve') {
-      ctx.beginPath();
+      const scx = seg.cx + swayX * 2;
+      const scy = seg.cy + swayY * 2;
       if (localT >= 1) {
-        ctx.moveTo(seg.x1, seg.y1);
-        ctx.quadraticCurveTo(seg.cx + swayX * 2, seg.cy + swayY * 2, seg.x2, seg.y2);
+        pushWebQuad(finalAlpha, seg.x1, seg.y1, scx, scy, seg.x2, seg.y2);
       } else {
-        const steps = 12;
-        const maxStep = Math.max(1, Math.floor(steps * localT));
-        for (let s = 0; s <= maxStep; s += 1) {
-          const t = s / steps;
-          const inv = 1 - t;
-          const bendWeight = 4 * t * inv;
-          const px = inv * inv * seg.x1 + 2 * inv * t * seg.cx + t * t * seg.x2 + swayX * bendWeight;
-          const py = inv * inv * seg.y1 + 2 * inv * t * seg.cy + t * t * seg.y2 + swayY * bendWeight;
-          if (s === 0) {
-            ctx.moveTo(px, py);
-          } else {
-            ctx.lineTo(px, py);
-          }
-        }
+        // Разбиение квадратичной кривой Безье на текущем прогрессе роста (де Кастельжо)
+        const q0x = seg.x1 + (scx - seg.x1) * localT;
+        const q0y = seg.y1 + (scy - seg.y1) * localT;
+        const q1x = scx + (seg.x2 - scx) * localT;
+        const q1y = scy + (seg.y2 - scy) * localT;
+        const ex = q0x + (q1x - q0x) * localT;
+        const ey = q0y + (q1y - q0y) * localT;
+        pushWebQuad(finalAlpha, seg.x1, seg.y1, q0x, q0y, ex, ey);
       }
-      ctx.stroke();
     }
   }
 
+  flushWebBatch(ctx);
   ctx.restore();
 }
 

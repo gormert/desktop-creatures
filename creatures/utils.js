@@ -16,11 +16,13 @@ function heightSafe(boundsHeight, margin) {
   return Math.max(margin + 10, boundsHeight - margin);
 }
 
+const TWO_PI = Math.PI * 2;
+
 function normalizeAngle(angle) {
-  let a = angle;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
+  if (!Number.isFinite(angle)) return 0;
+  let a = (angle + Math.PI) % TWO_PI;
+  if (a < 0) a += TWO_PI;
+  return a - Math.PI;
 }
 
 function lerpHue(h1, h2, t) {
@@ -306,6 +308,7 @@ function drawWebDebris(ctx) {
   if (webDebrisList.length === 0) return;
   ctx.save();
   ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgb(240, 244, 252)';
   for (let i = 0; i < webDebrisList.length; i += 1) {
     const d = webDebrisList[i];
     const a = clamp(d.alpha * d.life * d.life, 0, 0.9);
@@ -320,7 +323,7 @@ function drawWebDebris(ctx) {
     const cx = d.x - sinA * bendOffset;
     const cy = d.y + cosA * bendOffset;
 
-    ctx.strokeStyle = `rgba(240, 244, 252, ${a.toFixed(3)})`;
+    ctx.globalAlpha = a;
     ctx.lineWidth = d.width;
     ctx.beginPath();
     ctx.moveTo(x1, y1);

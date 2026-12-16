@@ -10,6 +10,21 @@ const {
 
 
 let nextMothUid = 1;
+const TWO_PI = Math.PI * 2;
+const MOTH_SEG_Y_RATIOS = [-0.14, -0.34, -0.54, -0.74, -0.92];
+const MOTH_SEG_W_RATIOS = [0.24, 0.25, 0.22, 0.17, 0.10];
+const _mothFBase = [0, 0, 0];
+const _mothHBase = [0, 0, 0];
+const _mothDanceTop = [0, 0, 0];
+const _mothDanceBot = [0, 0, 0];
+const _mothFCol = [0, 0, 0];
+const _mothHCol = [0, 0, 0];
+
+function mixRgb3Out(out, a, b, t) {
+  out[0] = Math.round(a[0] + (b[0] - a[0]) * t);
+  out[1] = Math.round(a[1] + (b[1] - a[1]) * t);
+  out[2] = Math.round(a[2] + (b[2] - a[2]) * t);
+}
 
 // 4 морфы бражника: фиолетово-синяя, серо-чёрная, тёмно-бордовая, тёмно-терракотовая
 const MOTH_MORPHS = [
@@ -859,7 +874,10 @@ this.updatePollen(dt);
     const safeW = Math.max(this.margin + 10, w - this.margin);
     const safeH = Math.max(this.margin + 10, h - this.margin);
 
-    this.colorPhase += dt * 1.6;
+    this.colorPhase = (this.colorPhase + dt * 1.6) % TWO_PI;
+    if (this.wingPhase > TWO_PI * 100) this.wingPhase %= TWO_PI;
+    if (this.lightDancePhase > TWO_PI * 100) this.lightDancePhase %= TWO_PI;
+    if (this.cocoonPhase > TWO_PI * 100) this.cocoonPhase %= TWO_PI;
 
     // Плавный уход за правую грань экрана
     if (this.isExiting) {
@@ -1147,23 +1165,25 @@ this.updatePollen(dt);
     const dance = clamp(this.lightDanceBlend || 0, 0, 1);
     const shimmer = 0.5 + 0.5 * Math.sin(this.lightDancePhase || 0);
 
-    const mix3 = (a, b, t) => [
-      Math.round(a[0] + (b[0] - a[0]) * t),
-      Math.round(a[1] + (b[1] - a[1]) * t),
-      Math.round(a[2] + (b[2] - a[2]) * t)
-    ];
+    mixRgb3Out(_mothFBase, morph.foreA, morph.foreB, shiftA);
+    mixRgb3Out(_mothHBase, morph.hindA, morph.hindB, shiftB);
 
-    const fBase = mix3(morph.foreA, morph.foreB, shiftA);
-    const hBase = mix3(morph.hindA, morph.hindB, shiftB);
+    if (dance > 0.001) {
+      _mothDanceTop[0] = 255;
+      _mothDanceTop[1] = Math.round(188 + shimmer * 64);
+      _mothDanceTop[2] = Math.round(222 + shimmer * 33);
+      _mothDanceBot[0] = Math.round(244 + shimmer * 11);
+      _mothDanceBot[1] = Math.round(162 + shimmer * 80);
+      _mothDanceBot[2] = Math.round(205 + shimmer * 48);
+      mixRgb3Out(_mothFCol, _mothFBase, _mothDanceTop, dance);
+      mixRgb3Out(_mothHCol, _mothHBase, _mothDanceBot, dance);
+    } else {
+      _mothFCol[0] = _mothFBase[0]; _mothFCol[1] = _mothFBase[1]; _mothFCol[2] = _mothFBase[2];
+      _mothHCol[0] = _mothHBase[0]; _mothHCol[1] = _mothHBase[1]; _mothHCol[2] = _mothHBase[2];
+    }
 
-    const danceTop = [255, Math.round(188 + shimmer * 64), Math.round(222 + shimmer * 33)];
-    const danceBot = [Math.round(244 + shimmer * 11), Math.round(162 + shimmer * 80), Math.round(205 + shimmer * 48)];
-
-    const fCol = mix3(fBase, danceTop, dance);
-    const hCol = mix3(hBase, danceBot, dance);
-
-    const foreColor = `rgba(${fCol[0]}, ${fCol[1]}, ${fCol[2]}, 0.94)`;
-    const hindColor = `rgba(${hCol[0]}, ${hCol[1]}, ${hCol[2]}, 0.92)`;
+    const foreColor = `rgba(${_mothFCol[0]}, ${_mothFCol[1]}, ${_mothFCol[2]}, 0.94)`;
+    const hindColor = `rgba(${_mothHCol[0]}, ${_mothHCol[1]}, ${_mothHCol[2]}, 0.92)`;
 
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -1183,14 +1203,14 @@ this.updatePollen(dt);
     // Поперечные полосы брюшка
     ctx.strokeStyle = morph.band;
     ctx.lineWidth = 0.9;
-    const segYs = [-s * 0.14, -s * 0.34, -s * 0.54, -s * 0.74, -s * 0.92];
-    const segWs = [s * 0.24, s * 0.25, s * 0.22, s * 0.17, s * 0.10];
-    for (let i = 0; i < segYs.length; i += 1) {
-      ctx.beginPath();
-      ctx.moveTo(-segWs[i], segYs[i]);
-      ctx.quadraticCurveTo(0, segYs[i] - s * 0.04, segWs[i], segYs[i]);
-      ctx.stroke();
+    ctx.beginPath();
+    for (let i = 0; i < MOTH_SEG_Y_RATIOS.length; i += 1) {
+      const sy = s * MOTH_SEG_Y_RATIOS[i];
+      const sw = s * MOTH_SEG_W_RATIOS[i];
+      ctx.moveTo(-sw, sy);
+      ctx.quadraticCurveTo(0, sy - s * 0.04, sw, sy);
     }
+    ctx.stroke();
 
     // 2. Задние (широкие округлые) крылья — в полёте под передними, при посадке прячутся под них
     const hindSweep = 0.04 + fold * 1.06 + buzzHind * 0.19;

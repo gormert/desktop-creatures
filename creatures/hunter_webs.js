@@ -431,6 +431,47 @@ function drawHunterCocoons(ctx, cocoons) {
 
 const _pulseOut = { x: 0, y: 0, glint: 0 };
 
+const HUNTER_WEB_BUCKETS = [
+  { max: 0.24, stroke: 'rgba(244, 247, 252, 0.20)', width: 0.66 },
+  { max: 0.36, stroke: 'rgba(244, 247, 252, 0.31)', width: 0.74 },
+  { max: 0.50, stroke: 'rgba(244, 247, 252, 0.43)', width: 0.82 },
+  { max: 1.01, stroke: 'rgba(244, 247, 252, 0.64)', width: 0.90 }
+];
+const _hunterWebBatch = HUNTER_WEB_BUCKETS.map(() => []);
+
+function clearHunterWebBatch() {
+  for (let i = 0; i < _hunterWebBatch.length; i += 1) {
+    _hunterWebBatch[i].length = 0;
+  }
+}
+
+function pushHunterWebQuad(alpha, x1, y1, cx, cy, x2, y2) {
+  if (alpha <= 0.01) return;
+  let idx = HUNTER_WEB_BUCKETS.length - 1;
+  for (let i = 0; i < HUNTER_WEB_BUCKETS.length - 1; i += 1) {
+    if (alpha <= HUNTER_WEB_BUCKETS[i].max) {
+      idx = i;
+      break;
+    }
+  }
+  _hunterWebBatch[idx].push(x1, y1, cx, cy, x2, y2);
+}
+
+function flushHunterWebBatch(ctx) {
+  for (let i = 0; i < HUNTER_WEB_BUCKETS.length; i += 1) {
+    const coords = _hunterWebBatch[i];
+    if (coords.length === 0) continue;
+    ctx.strokeStyle = HUNTER_WEB_BUCKETS[i].stroke;
+    ctx.lineWidth = HUNTER_WEB_BUCKETS[i].width;
+    ctx.beginPath();
+    for (let j = 0; j < coords.length; j += 6) {
+      ctx.moveTo(coords[j], coords[j + 1]);
+      ctx.quadraticCurveTo(coords[j + 2], coords[j + 3], coords[j + 4], coords[j + 5]);
+    }
+    ctx.stroke();
+  }
+}
+
 function getPulseWave(px, py, webRef, pulses) {
   _pulseOut.x = 0;
   _pulseOut.y = 0;
@@ -476,6 +517,7 @@ function drawHunterWebs(ctx, webs, state, activeWeb, spinnerPos, time, env = {})
 
   ctx.save();
   ctx.lineCap = 'round';
+  clearHunterWebBatch();
 
   const totalWebs = webs.length;
   for (let wIdx = 0; wIdx < totalWebs; wIdx += 1) {
@@ -523,29 +565,24 @@ function drawHunterWebs(ctx, webs, state, activeWeb, spinnerPos, time, env = {})
       swayX += pw.x;
       swayY += pw.y;
 
-      ctx.strokeStyle = `rgba(244, 247, 252, ${clamp(th.alpha * localT * layerAlpha + pw.glint * localT, 0, 0.9)})`;
-      ctx.lineWidth = th.width * layerWidth;
-      ctx.beginPath();
-
+      const finalAlpha = clamp(th.alpha * localT * layerAlpha + pw.glint * localT, 0, 0.9);
+      const scx = th.cx + swayX * 2;
+      const scy = th.cy + swayY * 2;
       if (localT >= 1) {
-        ctx.moveTo(th.x1, th.y1);
-        ctx.quadraticCurveTo(th.cx + swayX * 2, th.cy + swayY * 2, th.x2, th.y2);
+        pushHunterWebQuad(finalAlpha, th.x1, th.y1, scx, scy, th.x2, th.y2);
       } else {
-        const steps = 10;
-        const maxStep = Math.max(1, Math.floor(steps * localT));
-        for (let s = 0; s <= maxStep; s += 1) {
-          const t = s / steps;
-          const inv = 1 - t;
-          const bendWeight = 4 * t * inv;
-          const px = inv * inv * th.x1 + 2 * inv * t * th.cx + t * t * th.x2 + swayX * bendWeight;
-          const py = inv * inv * th.y1 + 2 * inv * t * th.cy + t * t * th.y2 + swayY * bendWeight;
-          if (s === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
+        const q0x = th.x1 + (scx - th.x1) * localT;
+        const q0y = th.y1 + (scy - th.y1) * localT;
+        const q1x = scx + (th.x2 - scx) * localT;
+        const q1y = scy + (th.y2 - scy) * localT;
+        const ex = q0x + (q1x - q0x) * localT;
+        const ey = q0y + (q1y - q0y) * localT;
+        pushHunterWebQuad(finalAlpha, th.x1, th.y1, q0x, q0y, ex, ey);
       }
-      ctx.stroke();
     }
   }
+
+  flushHunterWebBatch(ctx);
 
   if (state === 'weave' && activeWeb && activeWeb.progress < 1 && spinnerPos) {
     const wp = activeWeb.waypoints[activeWeb.waypointIndex] || { x: activeWeb.centerX, y: activeWeb.centerY };

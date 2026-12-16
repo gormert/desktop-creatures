@@ -29,6 +29,8 @@ const DEFAULT_TEMPERAMENT = {
 const _spiderLegPts = Array.from({ length: 8 }, () => ({
   hx: 0, hy: 0, cx: 0, cy: 0, jx: 0, jy: 0, bx: 0, by: 0, fx: 0, fy: 0
 }));
+const TWO_PI = Math.PI * 2;
+const TIME_WRAP = TWO_PI * 10000;
 
 class Spider {
   constructor(options = {}) {
@@ -298,6 +300,7 @@ class Spider {
     this.brushContext = null;
     this.mothObserveTimer = 0;
     this.observedCustomMoth = null;
+    this.imitateAcidTimer = 0;
     this.clearFireflyTaskState();
     this.clearSpiderEventAnim(0);
   }
@@ -1082,7 +1085,6 @@ class Spider {
   findPredatorFireflyTarget(fireflies) {
     if (!Array.isArray(fireflies) || fireflies.length === 0) return null;
 
-    const huntRadius = 380 + this.temperament.activity * 90;
     let best = null;
     let bestScore = Infinity;
 
@@ -1091,8 +1093,6 @@ class Spider {
       if (typeof f.x !== 'number' || typeof f.y !== 'number') continue;
 
       const dist = Math.hypot(f.x - this.x, f.y - this.y);
-      if (dist > huntRadius) continue;
-
       const isOwnWeb = f.tangledWebType === 'spider' && f.tangledWebRef === this.customWeb;
       const effectiveDist = isOwnWeb ? dist * 0.72 : dist;
       if (effectiveDist < bestScore) {
@@ -2720,6 +2720,12 @@ class Spider {
 
   update(dt, cursorX, cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
+    if (this.time > TIME_WRAP) {
+      this.time %= TIME_WRAP;
+    }
+    if (this.eventFrontWavePhase > TWO_PI * 100) {
+      this.eventFrontWavePhase %= TWO_PI;
+    }
 
     const w = Math.max(200, boundsWidth || context.boundsWidth || 1280);
     const h = Math.max(200, boundsHeight || context.boundsHeight || 720);
@@ -2991,24 +2997,36 @@ if (this.refusedFireflies.size > 0) {
         } else if (this.state === 'explore') {
           this.updateExploreState(dt, w, h, acidSpider);
         } else if (this.state === 'weave') {
-          this.stateTimer -= dt;
-          const weaveStep = (0.12 + t.activity * 0.06 + t.patience * 0.04) * (1 + rhythm * 0.1);
-          this.customWeb.progress = Math.min(1, this.customWeb.progress + dt * weaveStep);
+          if (!this.customWeb || !this.customWeb.active) {
+            this.chooseAutonomousAction(w, h);
+          } else {
+            const distToWeb = Math.hypot(this.customWeb.centerX - this.x, this.customWeb.centerY - this.y);
+            const isAtWeb = distToWeb <= this.getCustomWebRadius() + 28;
+            const wp = this.customWeb.waypoints[this.customWeb.waypointIndex];
 
-          const wp = this.customWeb.waypoints[this.customWeb.waypointIndex];
-          if (wp) {
-            const dist = this.moveToward(wp.x, wp.y, 34 + t.activity * 12, dt, w, h, 6.8, false, acidSpider);
-            if (dist <= 6 && this.customWeb.waypointIndex < this.customWeb.waypoints.length - 1) {
-              this.customWeb.waypointIndex += 1;
+            if (isAtWeb) {
+              this.stateTimer -= dt;
+              const weaveStep = (0.12 + t.activity * 0.06 + t.patience * 0.04) * (1 + rhythm * 0.1);
+              this.customWeb.progress = Math.min(1, this.customWeb.progress + dt * weaveStep);
             }
-          }
 
-          if (this.customWeb.progress >= 1 || (this.stateTimer <= 0 && t.patience < 0.45)) {
-            this.recordActionOutcome('weave', this.customWeb.progress >= 0.85, w, h);
-            if (Math.random() < 0.45 + t.curiosity * 0.25) {
-              this.chooseAutonomousAction(w, h);
-            } else {
-              this.enterState('return_home', w, h);
+            const weaveMoveSpeed = isAtWeb ? 34 + t.activity * 12 : 72 + t.activity * 24;
+            if (wp) {
+              const dist = this.moveToward(wp.x, wp.y, weaveMoveSpeed, dt, w, h, 6.8, false, acidSpider);
+              if (dist <= 6 && this.customWeb.waypointIndex < this.customWeb.waypoints.length - 1) {
+                this.customWeb.waypointIndex += 1;
+              }
+            } else if (!isAtWeb) {
+              this.moveToward(this.customWeb.centerX, this.customWeb.centerY, weaveMoveSpeed, dt, w, h, 6.8, false, acidSpider);
+            }
+
+            if (this.customWeb.progress >= 1 || (isAtWeb && this.stateTimer <= 0 && t.patience < 0.45)) {
+              this.recordActionOutcome('weave', this.customWeb.progress >= 0.85, w, h);
+              if (Math.random() < 0.45 + t.curiosity * 0.25) {
+                this.chooseAutonomousAction(w, h);
+              } else {
+                this.enterState('return_home', w, h);
+              }
             }
           }
         } else if (this.state === 'return_home') {
@@ -3166,25 +3184,31 @@ if (this.refusedFireflies.size > 0) {
     ctx.ellipse(0, 3.8, 4.2, 5.1, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    const drawExpressiveEye = (ex, ey, r) => {
-      ctx.fillStyle = eyeColor;
-      ctx.beginPath();
-      ctx.arc(ex, ey, r, 0, Math.PI * 2);
-      ctx.fill();
+    const eyeR = 1.45;
+    ctx.fillStyle = eyeColor;
+    ctx.beginPath();
+    ctx.arc(-1.55, 7.2, eyeR, 0, TWO_PI);
+    ctx.moveTo(1.55 + eyeR, 7.2);
+    ctx.arc(1.55, 7.2, eyeR, 0, TWO_PI);
+    ctx.fill();
 
-      ctx.fillStyle = pupilColor;
-      ctx.beginPath();
-      ctx.arc(ex, ey + r * 0.14, r * 0.48, 0, Math.PI * 2);
-      ctx.fill();
+    const pupilR = eyeR * 0.48;
+    const pupilY = 7.2 + eyeR * 0.14;
+    ctx.fillStyle = pupilColor;
+    ctx.beginPath();
+    ctx.arc(-1.55, pupilY, pupilR, 0, TWO_PI);
+    ctx.moveTo(1.55 + pupilR, pupilY);
+    ctx.arc(1.55, pupilY, pupilR, 0, TWO_PI);
+    ctx.fill();
 
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-      ctx.beginPath();
-      ctx.arc(ex - r * 0.28, ey - r * 0.28, r * 0.2, 0, Math.PI * 2);
-      ctx.fill();
-    };
-
-    drawExpressiveEye(-1.55, 7.2, 1.45);
-    drawExpressiveEye(1.55, 7.2, 1.45);
+    const glintR = eyeR * 0.2;
+    const glintY = 7.2 - eyeR * 0.28;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.beginPath();
+    ctx.arc(-1.55 - eyeR * 0.28, glintY, glintR, 0, TWO_PI);
+    ctx.moveTo(1.55 - eyeR * 0.28 + glintR, glintY);
+    ctx.arc(1.55 - eyeR * 0.28, glintY, glintR, 0, TWO_PI);
+    ctx.fill();
 
     ctx.fillStyle = eyeColor;
     ctx.beginPath();
