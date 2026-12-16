@@ -25,6 +25,7 @@ class Firefly {
     this.hitRadius = 22;
     this.hueStep = options.hueStep ?? 45;
     this.respawnTimer = 0;
+    this._clusterPeers = [];
     this.reset(boundsWidth, boundsHeight, true, options.hue);
   }
 
@@ -463,7 +464,7 @@ startGratitudeOrbit(spider) {
     this.y = -9999;
   }
 
-  checkWebEntanglement(gentleSpider, acidSpider = null, createdWebs = null) {
+  checkWebEntanglement(gentleSpider, acidSpider = null, createdWebs = null, dt = 0.033) {
     if (this.isHidden || this.isConsumed || this.isTangled || this.tangleGraceTimer > 0) return;
     if ((this.idleBlend || 0) > 0.05 && Math.random() < this.idleBlend * 0.55) return;
 
@@ -480,7 +481,7 @@ startGratitudeOrbit(spider) {
         if (Math.hypot(this.x - wx, this.y - wy) <= rad) {
           const isHunter = cwEntry.owner === 'realistic_spider' || Array.isArray(ref.threads);
           const chancePerSec = isHunter ? 0.55 : (gentleSpider?.predatorMode ? 0.65 : 0.45);
-          if (Math.random() < chancePerSec * 0.05) {
+          if (Math.random() < chancePerSec * dt) {
             const threadPt = this.findNearestThreadPointOnSpiderWeb(ref, isHunter);
             this.entangleInWeb(
               threadPt?.x ?? this.x,
@@ -501,7 +502,7 @@ startGratitudeOrbit(spider) {
       const dist = Math.hypot(this.x - cw.centerX, this.y - cw.centerY);
       if (dist <= webRadius) {
         const chancePerSec = gentleSpider.predatorMode ? 0.65 : 0.45;
-        if (Math.random() < chancePerSec * 0.05) {
+        if (Math.random() < chancePerSec * dt) {
           const threadPt = this.findNearestThreadPointOnSpiderWeb(cw, false);
           this.entangleInWeb(threadPt?.x ?? this.x, threadPt?.y ?? this.y, 'spider', cw);
           return;
@@ -516,7 +517,7 @@ startGratitudeOrbit(spider) {
         const hRadius = hw.radius ?? 98;
         const dist = Math.hypot(this.x - hw.centerX, this.y - hw.centerY);
         if (dist <= hRadius) {
-          if (Math.random() < 0.55 * 0.05) {
+          if (Math.random() < 0.55 * dt) {
             const threadPt = this.findNearestThreadPointOnSpiderWeb(hw, true);
             this.entangleInWeb(threadPt?.x ?? this.x, threadPt?.y ?? this.y, 'hunter', hw);
             return;
@@ -549,9 +550,11 @@ startGratitudeOrbit(spider) {
   }
 
   getNearbyClusterPeers(fireflies) {
-    if (!Array.isArray(fireflies)) return [];
-    const peers = [];
-    for (const f of fireflies) {
+    const peers = this._clusterPeers;
+    peers.length = 0;
+    if (!Array.isArray(fireflies)) return peers;
+    for (let i = 0; i < fireflies.length; i += 1) {
+      const f = fireflies[i];
       if (!f || f.isHidden || f.isConsumed || f.isTangled) continue;
       if (Math.hypot(f.x - this.x, f.y - this.y) <= CLUSTER_TALK_RADIUS) {
         peers.push(f);
@@ -1477,7 +1480,7 @@ startGratitudeOrbit(spider) {
     }
 
     this.keepOutsideCornerWeb(gentleSpider, w, h);
-    this.checkWebEntanglement(gentleSpider, acidSpider, context.createdWebs || null);
+    this.checkWebEntanglement(gentleSpider, acidSpider, context.createdWebs || null, dt);
 
     this.sparkTimer -= dt;
     if (this.sparkTimer <= 0) {

@@ -11,7 +11,8 @@ const RegentMantis = require(path.join(__dirname, '..', 'creatures', 'mantis.js'
 const {
   getGlowSprite: getConstellationGlowSprite,
   updateWebDebris,
-  drawWebDebris
+  drawWebDebris,
+  hasWebDebris
 } = require(path.join(__dirname, '..', 'creatures', 'utils.js'));
 
 const MAX_MOTHS = 5;
@@ -89,7 +90,9 @@ const btnSpidersMenu = document.getElementById('btn-spiders-menu');
 const btnCreaturesMenu = document.getElementById('btn-creatures-menu');
 const btnLang = document.getElementById('btn-lang');
 const btnClearWeb = document.getElementById('btn-clear-web');
+const btnDismissAll = document.getElementById('btn-dismiss-all');
 const btnQuit = document.getElementById('btn-quit');
+let lastDismissedSnapshot = null;
 
 const I18N = {
   uk: {
@@ -114,8 +117,12 @@ const I18N = {
     expandPanel: 'Розгорнути панель',
     collapsePanel: 'Згорнути панель',
     clearWebTitle: 'Зцілити екран (виклик Ліквідатора)',
+    dismissAllTitle: 'Відпустити всіх створінь',
+    restoreAllTitle: 'Повернути відпущених створінь',
     langBtnText: 'UA',
-    langBtnTitle: 'Switch to English'
+    langBtnTitle: 'Switch to English',
+    rememberChoice: "Запам'ятати вибір",
+    rememberChoiceTitle: 'Зберігати обраних створінь між запусками'
   },
   en: {
     spidersTitle: 'Choose spiders:',
@@ -139,8 +146,12 @@ const I18N = {
     expandPanel: 'Expand panel',
     collapsePanel: 'Collapse panel',
     clearWebTitle: 'Heal screen (summon Liquidator)',
+    dismissAllTitle: 'Dismiss all creatures',
+    restoreAllTitle: 'Restore dismissed creatures',
     langBtnText: 'EN',
-    langBtnTitle: 'Перемкнути на українську'
+    langBtnTitle: 'Перемкнути на українську',
+    rememberChoice: 'Remember choice',
+    rememberChoiceTitle: 'Save selected creatures between launches'
   }
 };
 
@@ -151,6 +162,16 @@ let currentLang = (() => {
     return 'uk';
   }
 })();
+
+function syncDismissAllButton() {
+  if (!btnDismissAll) return;
+  const dict = I18N[currentLang] || I18N.uk;
+  const canRestore = Boolean(lastDismissedSnapshot);
+  const title = canRestore ? dict.restoreAllTitle : dict.dismissAllTitle;
+  btnDismissAll.classList.toggle('is-restore', canRestore);
+  btnDismissAll.title = title;
+  btnDismissAll.setAttribute('aria-label', title);
+}
 
 function applyLanguage() {
   const dict = I18N[currentLang] || I18N.uk;
@@ -178,6 +199,7 @@ function applyLanguage() {
     btnLang.title = dict.langBtnTitle;
     btnLang.setAttribute('aria-label', dict.langBtnTitle);
   }
+  syncDismissAllButton();
 }
 
 const chkGentleSpider = document.getElementById('chk-gentle-spider');
@@ -204,6 +226,9 @@ const chkStagBeetle = document.getElementById('chk-stag-beetle');
 const btnStagMinus = document.getElementById('btn-stag-minus');
 const btnStagPlus = document.getElementById('btn-stag-plus');
 const stagCountLabel = document.getElementById('stag-count-label');
+const chkRememberCreatures = document.getElementById('chk-remember-creatures');
+const STORAGE_REMEMBER_KEY = 'desktop-creatures-remember';
+const STORAGE_STATE_KEY = 'desktop-creatures-saved-state';
 
 function clampVal(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -2290,7 +2315,12 @@ function buildActiveList() {
   return list;
 }
 
-function rebuildActiveCreatures() {
+function rebuildActiveCreatures(options = {}) {
+  const isFromDismiss = Boolean(options && options.fromDismissToggle === true);
+  const isExitCleanup = Boolean(options && options.isExitCleanup === true);
+  if (!isFromDismiss && !isExitCleanup && lastDismissedSnapshot) {
+    lastDismissedSnapshot = null;
+  }
   const size = getViewportSize();
   const sizeChanged = size.width !== viewportWidth || size.height !== viewportHeight;
   viewportWidth = size.width;
@@ -2503,11 +2533,15 @@ function rebuildActiveCreatures() {
   }
 
   syncSteppers();
-  saveCreaturesState();
+  saveCreaturesState({ skipLocalStorage: isFromDismiss || isExitCleanup });
+  syncDismissAllButton();
   const targetPixelW = Math.max(1, Math.round(viewportWidth * currentDpr));
   const targetPixelH = Math.max(1, Math.round(viewportHeight * currentDpr));
   if (sizeChanged || canvas.width !== targetPixelW || canvas.height !== targetPixelH) {
     resizeCanvas();
+  }
+  if (!isSceneEmpty()) {
+    startLoop();
   }
 }
 
@@ -3071,6 +3105,11 @@ function clearCursorPosition() {
 }
 
 let isPowerPaused = false;
+let isUserPaused = false;
+
+function isLoopPaused() {
+  return isPowerPaused || isUserPaused;
+}
 
 function forceIgnoreMouse() {
   if (ignoreMouseTimeout !== null) {
@@ -3083,8 +3122,20 @@ function forceIgnoreMouse() {
   }
 }
 
+function isSceneEmpty() {
+  return (
+    activeCreatures.length === 0 &&
+    damageMarks.length === 0 &&
+    !hasWebDebris() &&
+    webPulses.length === 0 &&
+    spiderEvent.hearts.length === 0 &&
+    constellationEvent.phase === 'idle' &&
+    watcherEvent.phase === 'idle'
+  );
+}
+
 function startLoop() {
-  if (rafId !== null || document.hidden || isPowerPaused) return;
+  if (rafId !== null || document.hidden || isLoopPaused() || isSceneEmpty()) return;
   lastTimestamp = performance.now();
   lastRenderTimestamp = 0;
   rafId = requestAnimationFrame(loop);
@@ -3099,7 +3150,7 @@ function stopLoop() {
 
 function loop(now) {
   rafId = null;
-  if (document.hidden || isPowerPaused) return;
+  if (document.hidden || isLoopPaused()) return;
 
   rafId = requestAnimationFrame(loop);
 
@@ -3209,22 +3260,36 @@ function loop(now) {
     (c) => c && (c.id === 'moth' || c.id === 'firefly' || c.id === 'stick_insect' || c.id === 'light_centipede' || c.id === 'stag_beetle' || c.id === 'mantis') && c.exitComplete
   );
   if (spiderExitingFinished || smallCreatureExitingFinished) {
-    rebuildActiveCreatures();
+    rebuildActiveCreatures({ isExitCleanup: true });
   }
 
   render();
   if (cursorX > -5000 && cursorY > -5000) {
     updateMousePassthrough(cursorX, cursorY);
   }
+  if (isSceneEmpty()) {
+    stopLoop();
+  }
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopLoop();
     forceIgnoreMouse();
-  } else if (!isPowerPaused) {
+  } else {
+    if (ignoreMouseTimeout !== null) {
+      clearTimeout(ignoreMouseTimeout);
+      ignoreMouseTimeout = null;
+    }
     isInteractiveZone = false;
-    refreshPanelRectsCache();
-    startLoop();
+    requestAnimationFrame(() => {
+      refreshPanelRectsCache();
+      if (cursorX > -5000 && cursorY > -5000) {
+        updateMousePassthrough(cursorX, cursorY);
+      }
+    });
+    if (!isLoopPaused()) {
+      startLoop();
+    }
   }
 });
 
@@ -3241,12 +3306,43 @@ ipcRenderer.on('app-power-pause', (_event, paused) => {
     isInteractiveZone = false;
     lastUserActivityMs = performance.now();
     refreshPanelRectsCache();
-    if (!document.hidden) {
+    if (!document.hidden && !isUserPaused) {
       startLoop();
       if (cursorX > -5000 && cursorY > -5000) {
         updateMousePassthrough(cursorX, cursorY);
       }
     }
+  }
+});
+
+ipcRenderer.on('app-user-pause', (_event, paused) => {
+  isUserPaused = Boolean(paused);
+  if (isUserPaused) {
+    stopLoop();
+    forceIgnoreMouse();
+  } else {
+    if (ignoreMouseTimeout !== null) {
+      clearTimeout(ignoreMouseTimeout);
+      ignoreMouseTimeout = null;
+    }
+    isInteractiveZone = false;
+    lastUserActivityMs = performance.now();
+    refreshPanelRectsCache();
+    requestAnimationFrame(() => {
+      refreshPanelRectsCache();
+      if (cursorX > -5000 && cursorY > -5000) {
+        updateMousePassthrough(cursorX, cursorY);
+      }
+    });
+    if (!document.hidden && !isPowerPaused) {
+      startLoop();
+    }
+  }
+});
+
+ipcRenderer.on('tray-clear-web', () => {
+  if (btnClearWeb && !isLoopPaused()) {
+    btnClearWeb.click();
   }
 });
 
@@ -3267,7 +3363,7 @@ window.addEventListener('mousemove', (e) => {
   cursorY = e.clientY;
   lastUserActivityMs = performance.now();
   cursorMoved = true;
-  if (isPowerPaused && !document.hidden) {
+  if (isPowerPaused && !isUserPaused && !document.hidden) {
     isPowerPaused = false;
     startLoop();
   }
@@ -3478,6 +3574,23 @@ btnCentipedePlus.addEventListener('click', (e) => {
 
 chkStagBeetle.addEventListener('change', rebuildActiveCreatures);
 
+if (chkRememberCreatures) {
+  chkRememberCreatures.addEventListener('change', () => {
+    const enabled = Boolean(chkRememberCreatures.checked);
+    try {
+      localStorage.setItem(STORAGE_REMEMBER_KEY, enabled ? '1' : '0');
+      if (!enabled) {
+        localStorage.removeItem(STORAGE_STATE_KEY);
+      }
+    } catch (_e) {
+      // ignore storage errors
+    }
+    if (enabled) {
+      saveCreaturesState();
+    }
+  });
+}
+
 btnStagMinus.addEventListener('click', (e) => {
   e.stopPropagation();
   if (desiredStagCount > 1) {
@@ -3594,15 +3707,61 @@ btnClearWeb.addEventListener('click', () => {
 
   if (!useActiveBeetles) {
     activeCreatures = buildActiveList();
+    if (!isSceneEmpty()) {
+      startLoop();
+    }
   }
 });
+
+if (btnDismissAll) {
+  btnDismissAll.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const creatureCheckboxes = [
+      chkGentleSpider,
+      chkAcidSpider,
+      chkMantis,
+      chkFirefly,
+      chkMoth,
+      chkStickInsect,
+      chkCentipede,
+      chkStagBeetle
+    ];
+
+    const hasAnyActive = creatureCheckboxes.some((chk) => Boolean(chk && chk.checked));
+
+    if (hasAnyActive) {
+      lastDismissedSnapshot = creatureCheckboxes.map((chk) => Boolean(chk && chk.checked));
+      for (let i = 0; i < creatureCheckboxes.length; i += 1) {
+        if (creatureCheckboxes[i]) {
+          creatureCheckboxes[i].checked = false;
+        }
+      }
+    } else if (Array.isArray(lastDismissedSnapshot)) {
+      for (let i = 0; i < creatureCheckboxes.length; i += 1) {
+        if (creatureCheckboxes[i]) {
+          creatureCheckboxes[i].checked = Boolean(lastDismissedSnapshot[i]);
+        }
+      }
+      lastDismissedSnapshot = null;
+    } else {
+      return;
+    }
+
+    if (openMenu !== null) {
+      openMenu = null;
+      syncUI();
+    }
+    rebuildActiveCreatures({ fromDismissToggle: true });
+  });
+}
 
 btnQuit.addEventListener('click', () => {
   ipcRenderer.send('quit-app');
 });
 
-function saveCreaturesState() {
-  ipcRenderer.send('save-creatures-state', {
+function saveCreaturesState(options = {}) {
+  const skipLocalStorage = Boolean(options && options.skipLocalStorage === true);
+  const state = {
     gentleSpider: Boolean(chkGentleSpider.checked),
     acidSpider: Boolean(chkAcidSpider.checked),
     mantis: Boolean(chkMantis && chkMantis.checked),
@@ -3616,11 +3775,40 @@ function saveCreaturesState() {
     desiredStickCount,
     desiredCentipedeCount,
     desiredStagCount
-  });
+  };
+  ipcRenderer.send('save-creatures-state', state);
+
+  if (!skipLocalStorage && chkRememberCreatures && chkRememberCreatures.checked) {
+    try {
+      localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(state));
+    } catch (_e) {
+      // ignore storage errors
+    }
+  }
 }
 
 function restoreCreaturesState() {
-  const saved = ipcRenderer.sendSync('get-creatures-state');
+  let rememberEnabled = false;
+  try {
+    rememberEnabled = localStorage.getItem(STORAGE_REMEMBER_KEY) === '1';
+  } catch (_e) {
+    rememberEnabled = false;
+  }
+  if (chkRememberCreatures) {
+    chkRememberCreatures.checked = rememberEnabled;
+  }
+
+  let saved = ipcRenderer.sendSync('get-creatures-state');
+  if ((!saved || typeof saved !== 'object') && rememberEnabled) {
+    try {
+      const raw = localStorage.getItem(STORAGE_STATE_KEY);
+      if (raw) {
+        saved = JSON.parse(raw);
+      }
+    } catch (_e) {
+      saved = null;
+    }
+  }
   if (!saved || typeof saved !== 'object') return;
 
   if (typeof saved.gentleSpider === 'boolean') chkGentleSpider.checked = saved.gentleSpider;

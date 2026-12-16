@@ -84,6 +84,8 @@ function lerpRgbColor(rgbA, rgbB, t) {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
+const _jointOut = { jointX: 0, jointY: 0 };
+
 function solveJoint(hipX, hipY, footX, footY, len1, len2, bendSign) {
   const dx = footX - hipX;
   const dy = footY - hipY;
@@ -92,10 +94,9 @@ function solveJoint(hipX, hipY, footX, footY, len1, len2, bendSign) {
   const cosA = clamp((len1 * len1 + dist * dist - len2 * len2) / (2 * len1 * dist), -1, 1);
   const angOffset = Math.acos(cosA) * bendSign;
 
-  return {
-    jointX: hipX + Math.cos(baseAng + angOffset) * len1,
-    jointY: hipY + Math.sin(baseAng + angOffset) * len1
-  };
+  _jointOut.jointX = hipX + Math.cos(baseAng + angOffset) * len1;
+  _jointOut.jointY = hipY + Math.sin(baseAng + angOffset) * len1;
+  return _jointOut;
 }
 
 function closestPointOnSegment(px, py, x1, y1, x2, y2) {
@@ -333,6 +334,10 @@ function drawWebDebris(ctx) {
   ctx.restore();
 }
 
+function hasWebDebris() {
+  return webDebrisList.length > 0;
+}
+
 module.exports = {
   GENTLE_CUSTOM_WEB_BASE_RADIUS,
   clamp,
@@ -352,5 +357,6 @@ module.exports = {
   spawnWebBreakDebris,
   spawnCocoonWebDebris,
   updateWebDebris,
-  drawWebDebris
+  drawWebDebris,
+  hasWebDebris
 };

@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain, screen, powerMonitor } = require('electron');
+const path = require('path');
+const { app, BrowserWindow, ipcMain, screen, powerMonitor, Tray, Menu, nativeImage } = require('electron');
 
 // Снижаем потребление RAM и убираем артефакты альфа-канала на других мониторах
 app.commandLine.appendSwitch('disable-http-cache');
@@ -10,9 +11,12 @@ app.commandLine.appendSwitch('use-angle', 'd3d9');
 app.commandLine.appendSwitch('disable-gpu-vsync');
 
 let mainWindow = null;
+let tray = null;
 let isRecreating = false;
 let isScreenLocked = false;
 let isSleeping = false;
+let isHiddenByUser = false;
+let isUserPaused = false;
 let resumeTimer = null;
 let recreateTimer = null;
 let savedCreaturesState = null;
@@ -28,7 +32,7 @@ function recreateWindow() {
   }
   recreateTimer = setTimeout(() => {
     recreateTimer = null;
-    if (!isScreenLocked && !isSleeping) {
+    if (!isScreenLocked && !isSleeping && !isHiddenByUser) {
       createWindow();
     }
     isRecreating = false;
@@ -42,13 +46,14 @@ function ensureAlwaysOnTop() {
 }
 
 function createWindow() {
-  const { width, height } = screen.getPrimaryDisplay().workAreaSize;
+  const { x, y, width, height } = screen.getPrimaryDisplay().workArea;
 
   mainWindow = new BrowserWindow({
     width,
     height,
-    x: 0,
-    y: 0,
+    x,
+    y,
+    show: !isHiddenByUser,
     transparent: true,
     frame: false,
     hasShadow: false,
@@ -67,6 +72,11 @@ function createWindow() {
   });
 
   mainWindow.loadFile('src/index.html');
+  mainWindow.webContents.once('did-finish-load', () => {
+    if (isUserPaused || isHiddenByUser) {
+      sendUserPause(true);
+    }
+  });
   mainWindow.setIgnoreMouseEvents(true, { forward: true });
   mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   ensureAlwaysOnTop();
@@ -80,7 +90,7 @@ function createWindow() {
 }
 
 ipcMain.on('set-ignore-mouse', (event, ignore) => {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed() || isHiddenByUser) return;
   if (ignore) {
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
   } else {
@@ -108,8 +118,100 @@ function sendPowerPause(paused) {
   }
 }
 
-app.whenReady().then(() => {
-  createWindow();
+function sendUserPause(paused) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('app-user-pause', Boolean(paused));
+  }
+}
+
+function getTrayIconPath() {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'icon.ico')
+    : path.join(__dirname, '..', 'build', 'icon.ico');
+}
+
+function updateTrayMenu() {
+  if (!tray) return;
+  const menu = Menu.buildFromTemplate([
+    {
+      label: isHiddenByUser ? 'Показати' : 'Сховати',
+      click: toggleWindowVisibility
+    },
+    {
+      label: 'Пауза',
+      type: 'checkbox',
+      checked: isUserPaused,
+      click: (item) => {
+        isUserPaused = Boolean(item.checked);
+        sendUserPause(isUserPaused || isHiddenByUser);
+        updateTrayMenu();
+      }
+    },
+    {
+      label: 'Зцілити екран',
+      enabled: !isHiddenByUser && !isUserPaused,
+      click: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('tray-clear-web');
+        }
+      }
+    },
+    { type: 'separator' },
+    {
+      label: 'Вихід',
+      click: () => app.quit()
+    }
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function toggleWindowVisibility() {
+  isHiddenByUser = !isHiddenByUser;
+  if (isHiddenByUser) {
+    if (recreateTimer) {
+      clearTimeout(recreateTimer);
+      recreateTimer = null;
+      isRecreating = false;
+    }
+    sendUserPause(true);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setIgnoreMouseEvents(true);
+      mainWindow.hide();
+    }
+  } else if (!isSleeping && !isScreenLocked) {
+    recreateWindow();
+  }
+  updateTrayMenu();
+}
+
+function createTray() {
+  if (tray) return;
+  const iconPath = getTrayIconPath();
+  const icon = nativeImage.createFromPath(iconPath);
+  tray = new Tray(icon.isEmpty() ? iconPath : icon);
+  tray.setToolTip('Insectarium');
+  tray.on('click', toggleWindowVisibility);
+  updateTrayMenu();
+}
+
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!isSleeping && !isScreenLocked) {
+      if (isHiddenByUser) {
+        toggleWindowVisibility();
+      } else if (mainWindow && !mainWindow.isDestroyed()) {
+        if (!mainWindow.isVisible()) mainWindow.show();
+        ensureAlwaysOnTop();
+      }
+    }
+  });
+
+  app.whenReady().then(() => {
+    createWindow();
+    createTray();
 
   const scheduleRecreate = (delayMs) => {
     if (resumeTimer) clearTimeout(resumeTimer);
@@ -145,26 +247,36 @@ app.whenReady().then(() => {
   });
 
   powerMonitor.on('resume', () => {
-    isSleeping = false;
-    // Если экран ещё заблокирован — ждём unlock-screen, чтобы не создавать окно на экране блокировки
-    if (!isScreenLocked) {
-      scheduleRecreate(1000);
-    }
-  });
+      isSleeping = false;
+      // Если экран ещё заблокирован — ждём unlock-screen, чтобы не создавать окно на экране блокировки
+      if (!isScreenLocked && !isHiddenByUser) {
+        scheduleRecreate(1000);
+      }
+    });
 
-  powerMonitor.on('unlock-screen', () => {
-    isScreenLocked = false;
-    isSleeping = false;
-    scheduleRecreate(800);
-  });
+    powerMonitor.on('unlock-screen', () => {
+      isScreenLocked = false;
+      isSleeping = false;
+      if (!isHiddenByUser) {
+        scheduleRecreate(800);
+      }
+    });
 
   screen.on('display-metrics-changed', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    const { width, height } = screen.getPrimaryDisplay().workAreaSize;
-    mainWindow.setBounds({ x: 0, y: 0, width, height });
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const { x, y, width, height } = screen.getPrimaryDisplay().workArea;
+      mainWindow.setBounds({ x, y, width, height });
+    });
   });
+}
+
+app.on('before-quit', () => {
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
 });
 
 app.on('window-all-closed', () => {
-  if (!isRecreating && !isSleeping && !isScreenLocked && process.platform !== 'darwin') app.quit();
+  if (!isRecreating && !isSleeping && !isScreenLocked && !isHiddenByUser && process.platform !== 'darwin') app.quit();
 });

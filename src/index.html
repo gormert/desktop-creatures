@@ -150,6 +150,12 @@
       margin: 0;
     }
 
+    .menu-divider {
+      height: 1px;
+      margin: 4px 2px 3px;
+      background: var(--border-subtle);
+    }
+
     .moth-row {
       display: flex;
       align-items: center;
@@ -263,6 +269,12 @@
       transform: scale(0.93);
     }
 
+    .brush-dock-btn.is-restore {
+      border-color: var(--acid-border);
+      background: var(--acid-soft);
+      color: var(--acid-yellow);
+    }
+
     .controls {
       display: flex;
       align-items: center;
@@ -369,7 +381,7 @@
                 <input type="checkbox" id="chk-moth">
                 <span data-i18n="moth">Міль</span>
               </label>
-              <div class="stepper" data-i18n-title="mothCountTitle" title="Кількість молі (1–3)">
+              <div class="stepper" data-i18n-title="mothCountTitle" title="Кількість молі (1–5)">
                 <button id="btn-moth-minus" type="button">−</button>
                 <span id="moth-count-label">1</span>
                 <button id="btn-moth-plus" type="button">+</button>
@@ -408,16 +420,28 @@
                 <button id="btn-stag-plus" type="button">+</button>
               </div>
             </div>
+            <div class="menu-divider"></div>
+            <label class="menu-item" data-i18n-title="rememberChoiceTitle" title="Зберігати обраних створінь між запусками">
+              <input type="checkbox" id="chk-remember-creatures">
+              <span data-i18n="rememberChoice">Запам'ятати вибір</span>
+            </label>
           </div>
 
           <button id="btn-toggle-panel" class="toggle-arrow" type="button" title="Розгорнути панель" aria-label="Розгорнути панель">‹</button>
           <button id="btn-clear-web" class="brush-dock-btn" type="button" data-i18n-title="clearWebTitle" title="Очистити екран (виклик Ліквідатора)" aria-label="Очистити екран (виклик Ліквідатора)">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M19.5 4.5C13.5 4.5 7.5 7.8 5.5 14.5C5.1 15.9 5.5 17.5 6.8 18.2C8.2 19 10 18.8 11.5 18.2C17.2 15.8 19.8 10.5 19.5 4.5Z" />
-              <path d="M4.5 19.5C7.2 16.5 11.2 12.8 15.8 9.2" />
-            </svg>
-          </button>
-          <div class="controls" id="controls">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M19.5 4.5C13.5 4.5 7.5 7.8 5.5 14.5C5.1 15.9 5.5 17.5 6.8 18.2C8.2 19 10 18.8 11.5 18.2C17.2 15.8 19.8 10.5 19.5 4.5Z" />
+            <path d="M4.5 19.5C7.2 16.5 11.2 12.8 15.8 9.2" />
+          </svg>
+        </button>
+        <button id="btn-dismiss-all" class="brush-dock-btn" type="button" data-i18n-title="dismissAllTitle" title="Відпустити всіх створінь" aria-label="Відпустити всіх створінь">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <line x1="9" y1="9" x2="15" y2="15" />
+            <line x1="15" y1="9" x2="9" y2="15" />
+          </svg>
+        </button>
+        <div class="controls" id="controls">
             <button id="btn-spiders-menu" type="button" data-i18n="spidersBtn">Павуки</button>
             <button id="btn-creatures-menu" type="button" data-i18n="creaturesBtn">Створіння</button>
             <button id="btn-lang" class="lang-btn" type="button" title="Switch to English" aria-label="Switch to English">UA</button>

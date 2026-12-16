@@ -10,6 +10,12 @@
     "package.json",
     "!src/learn-js.js"
   ],
+  "extraResources": [
+    {
+      "from": "build/icon.ico",
+      "to": "icon.ico"
+    }
+  ],
   "win": {
     "icon": "build/icon.ico",
     "target": [

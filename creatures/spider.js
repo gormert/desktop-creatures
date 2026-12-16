@@ -40,7 +40,9 @@ class Spider {
     this.hitRadius = options.hitRadius ?? 48;
     this.hunterClearanceRadius = options.hunterClearanceRadius ?? 68;
     this.stickClearanceRadius = options.stickClearanceRadius ?? 115;
+    this.mantisClearanceRadius = options.mantisClearanceRadius ?? 92;
     this.activeStickInsects = [];
+    this.activeMantis = null;
 
     this.temperament = { ...DEFAULT_TEMPERAMENT };
     if (options.temperament) {
@@ -2262,36 +2264,61 @@ class Spider {
         aimY = acidSpider.y + (awayY / awayLen) * (this.hunterClearanceRadius + 10);
       }
     }
-    if (
+    const canAvoid =
       !allowEdge &&
       this.state !== 'scared' &&
       this.state !== 'exiting' &&
-      this.state !== 'brush_cleanup' &&
-      Array.isArray(this.activeStickInsects)
-    ) {
-      for (const s of this.activeStickInsects) {
-        if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
-        const curDist = Math.hypot(this.x - s.x, this.y - s.y);
-        const softR = this.stickClearanceRadius + 28;
-        if (curDist < softR) {
-          const awayX = this.x - s.x;
-          const awayY = this.y - s.y;
-          const awayLen = Math.hypot(awayX, awayY) || 1;
-          const nx = awayX / awayLen;
-          const ny = awayY / awayLen;
-          // Плавный отвод по дуге, а не жёсткий скачок
-          const blend = clamp((softR - curDist) / 28, 0, 1);
-          const escapeX = s.x + nx * (softR + 18);
-          const escapeY = s.y + ny * (softR + 18);
-          aimX = lerp(aimX, escapeX, blend);
-          aimY = lerp(aimY, escapeY, blend);
+      this.state !== 'brush_cleanup';
+    const mantis = this.activeMantis;
+    const mantisActive = Boolean(
+      mantis &&
+      !mantis.exitComplete &&
+      !mantis.isEntering &&
+      !mantis.isExiting &&
+      (mantis.flightHeight || 0) <= 0.25
+    );
 
-          // Если цель попала прямо на Кристала — сдвигаем её, чтобы паук не бился в границу
-          if (Math.hypot(this.targetX - s.x, this.targetY - s.y) < this.stickClearanceRadius) {
-            this.targetX = clamp(escapeX, minX, maxX);
-            this.targetY = clamp(escapeY, minY, maxY);
+    if (canAvoid) {
+      let steerX = 0;
+      let steerY = 0;
+
+      if (Array.isArray(this.activeStickInsects)) {
+        for (const s of this.activeStickInsects) {
+          if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
+          const curDist = Math.hypot(this.x - s.x, this.y - s.y);
+          const softR = this.stickClearanceRadius + 28;
+          if (curDist < softR - 2) {
+            const nx = curDist > 0.001 ? (this.x - s.x) / curDist : Math.cos(this.heading + Math.PI * 0.5);
+            const ny = curDist > 0.001 ? (this.y - s.y) / curDist : Math.sin(this.heading + Math.PI * 0.5);
+            const w = clamp((softR - curDist) / 28, 0, 1);
+            steerX += nx * w;
+            steerY += ny * w;
           }
-          break;
+        }
+      }
+
+      if (mantisActive) {
+        const mDist = Math.hypot(this.x - mantis.x, this.y - mantis.y);
+        const softR = this.mantisClearanceRadius + 24;
+        if (mDist < softR - 2) {
+          const nx = mDist > 0.001 ? (this.x - mantis.x) / mDist : Math.cos(this.heading + Math.PI * 0.5);
+          const ny = mDist > 0.001 ? (this.y - mantis.y) / mDist : Math.sin(this.heading + Math.PI * 0.5);
+          const w = clamp((softR - mDist) / 24, 0, 1);
+          steerX += nx * w;
+          steerY += ny * w;
+        }
+      }
+
+      const steerMag = Math.hypot(steerX, steerY);
+      if (steerMag > 0.08) {
+        const blend = clamp(steerMag, 0, 0.85);
+        const nx = steerX / steerMag;
+        const ny = steerY / steerMag;
+        aimX = lerp(aimX, this.x + nx * 120, blend);
+        aimY = lerp(aimY, this.y + ny * 120, blend);
+        if (mantisActive && Math.hypot(this.targetX - mantis.x, this.targetY - mantis.y) < this.mantisClearanceRadius) {
+          this.targetX = clamp(this.x + nx * 130, minX, maxX);
+          this.targetY = clamp(this.y + ny * 130, minY, maxY);
         }
       }
     }
@@ -2317,8 +2344,47 @@ class Spider {
       const step = Math.min(dist, speed * slowDown * dt);
       this.x = clamp(this.x + (dx / dist) * step, minX, maxX);
       this.y = clamp(this.y + (dy / dist) * step, minY, maxY);
-      if (!allowEdge && !isRescuingOrHunting) {
-        this.keepClearOfAcidSpider(acidSpider, boundsWidth, boundsHeight, minX, maxX, minY, maxY);
+    }
+
+    if (canAvoid && !isRescuingOrHunting) {
+      let pushX = 0;
+      let pushY = 0;
+      let maxOverlap = 0;
+
+      const addRepel = (ox, oy, minR, weight = 1) => {
+        const rdx = this.x - ox;
+        const rdy = this.y - oy;
+        const rDist = Math.hypot(rdx, rdy);
+        const overlap = minR - rDist;
+        if (overlap > 2) {
+          const nx = rDist > 0.001 ? rdx / rDist : Math.cos(this.heading + Math.PI * 0.5);
+          const ny = rDist > 0.001 ? rdy / rDist : Math.sin(this.heading + Math.PI * 0.5);
+          const k = clamp((overlap - 2) / 24, 0, 1) * weight;
+          pushX += nx * k;
+          pushY += ny * k;
+          if (overlap > maxOverlap) maxOverlap = overlap;
+        }
+      };
+
+      if (acidSpider && !acidSpider.exitComplete && typeof acidSpider.x === 'number' && typeof acidSpider.y === 'number') {
+        addRepel(acidSpider.x, acidSpider.y, this.hunterClearanceRadius, 1.0);
+      }
+      if (Array.isArray(this.activeStickInsects)) {
+        for (const s of this.activeStickInsects) {
+          if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
+          addRepel(s.x, s.y, this.stickClearanceRadius, 0.9);
+        }
+      }
+      if (mantisActive) {
+        addRepel(mantis.x, mantis.y, this.mantisClearanceRadius, 1.0);
+      }
+
+      const pushMag = Math.hypot(pushX, pushY);
+      if (pushMag > 0.05) {
+        const maxStep = Math.min(maxOverlap, 78 * dt);
+        const stepOut = Math.min(maxStep, maxOverlap * Math.min(1, dt * 6.0)) * clamp(pushMag, 0, 1);
+        this.x = clamp(this.x + (pushX / pushMag) * stepOut, minX, maxX);
+        this.y = clamp(this.y + (pushY / pushMag) * stepOut, minY, maxY);
       }
     }
 
@@ -2731,6 +2797,7 @@ class Spider {
     const h = Math.max(200, boundsHeight || context.boundsHeight || 720);
     this.idleBlend = context.idleBlend || 0;
     this.activeStickInsects = Array.isArray(context.stickInsects) ? context.stickInsects : [];
+    this.activeMantis = context.mantis && !context.mantis.exitComplete ? context.mantis : null;
 
     this.updateCornerWebLifecycle(dt);this.updateCursorMemory(dt);
     if (this.freeTimeTimer > 0) {
@@ -2893,6 +2960,19 @@ if (this.refusedFireflies.size > 0) {
       mantis.socialPartner === this
     ) {
       const angToMantis = Math.atan2(mantis.y - this.y, mantis.x - this.x);
+      const dxM = this.x - mantis.x;
+      const dyM = this.y - mantis.y;
+      const distM = Math.hypot(dxM, dyM);
+      const socialMinDist = this.mantisClearanceRadius + 18;
+      if (distM < socialMinDist - 2) {
+        const nx = distM > 0.001 ? dxM / distM : -Math.cos(angToMantis);
+        const ny = distM > 0.001 ? dyM / distM : -Math.sin(angToMantis);
+        const overlap = socialMinDist - distM;
+        const stepBack = Math.min(overlap * Math.min(1, dt * 4.5), 68 * dt);
+        this.x = clamp(this.x + nx * stepBack, this.margin, Math.max(this.margin + 10, w - this.margin));
+        this.y = clamp(this.y + ny * stepBack, this.margin, heightSafe(h, this.margin));
+      }
+
       this.heading = normalizeAngle(this.heading + normalizeAngle(angToMantis - this.heading) * Math.min(1, dt * 6.0));
       this.time += dt * 1.15;
       this.eventGestureType = 'wave_both';
@@ -2901,7 +2981,8 @@ if (this.refusedFireflies.size > 0) {
       this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, 0, Math.min(1, dt * 8));
       this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, 0, Math.min(1, dt * 8));
 
-      this.updateLegPhysics(dt, 0, false);
+      const socialSpeedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+      this.updateLegPhysics(dt, socialSpeedMag, false);
       this.updateColorTransition(dt, w, h);
       return;
     }

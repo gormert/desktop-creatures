@@ -311,7 +311,7 @@ fleeFromPoint(px, py) {
     if (typeof this.vy === 'number') this.vy = Math.sin(ang) * 145;
   }
   isPointNear(px, py) {
-    if (this.isEntering || this.isExiting || this.exitComplete) return false;
+    if (this.isEntering || this.isExiting || this.exitComplete || this.isCaught) return false;
     if (this.state === 'cocooned' || this.state === 'eliminated') return false;
     return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
   }

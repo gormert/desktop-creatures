@@ -342,6 +342,7 @@ function generateWebSegments(style, ox, oy, scale, rotation) {
 
 const _pulseOut = { x: 0, y: 0, glint: 0 };
 const _breezeOut = { x: 0, y: 0 };
+const _cornerRayTips = [];
 
 const WEB_BUCKETS = [
   { max: 0.28, stroke: 'rgba(238, 240, 250, 0.24)', width: 0.72 },
@@ -464,7 +465,7 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
     return _breezeOut;
   };
 
-  const rayTips = [];
+  _cornerRayTips.length = 0;
 
   ctx.save();
   ctx.globalAlpha = growth;
@@ -490,7 +491,7 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
     const cx = (ox + ex) * 0.5 - Math.sin(angle) * 3 + swayX * 0.55;
     const cy = (oy + ey) * 0.5 + 5 + swayY * 0.55;
 
-    rayTips.push({ x: ex, y: ey, angle, len });
+    _cornerRayTips.push(ex, ey);
 
     const glint = getGlint(cx, cy);
     pushWebQuad(clamp(0.36 + glint, 0, 0.82), ox, oy, cx, cy, ex, ey);
@@ -519,16 +520,18 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
     const baseRingAlpha = 0.18 + 0.045 * r;
     const baseRingWidth = r === ringsCount ? 0.9 : 0.78;
 
-    for (let i = 0; i < rayTips.length - 1; i += 1) {
-      const t1 = rayTips[i];
-      const t2 = rayTips[i + 1];
+    for (let i = 0; i < raysCount - 1; i += 1) {
+      const t1x = _cornerRayTips[i * 2];
+      const t1y = _cornerRayTips[i * 2 + 1];
+      const t2x = _cornerRayTips[(i + 1) * 2];
+      const t2y = _cornerRayTips[(i + 1) * 2 + 1];
       const w1 = 1 + Math.sin(waveTime * 0.85 + r * 1.6 + i) * 0.032;
       const w2 = 1 + Math.sin(waveTime * 0.85 + r * 1.6 + i + 1) * 0.032;
 
-      const x1 = ox + (t1.x - ox) * frac * w1;
-      const y1 = oy + (t1.y - oy) * frac * w1;
-      const x2 = ox + (t2.x - ox) * frac * w2;
-      const y2 = oy + (t2.y - oy) * frac * w2;
+      const x1 = ox + (t1x - ox) * frac * w1;
+      const y1 = oy + (t1y - oy) * frac * w1;
+      const x2 = ox + (t2x - ox) * frac * w2;
+      const y2 = oy + (t2y - oy) * frac * w2;
 
       const midX = (x1 + x2) * 0.5;
       const midY = (y1 + y2) * 0.5;

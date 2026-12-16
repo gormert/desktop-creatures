@@ -137,6 +137,7 @@ class RealisticSpider {
     this.hitRadius = options.hitRadius ?? 50;
     this.gentleClearanceRadius = options.gentleClearanceRadius ?? 46;
     this.stickClearanceRadius = options.stickClearanceRadius ?? 110;
+    this.mantisClearanceRadius = options.mantisClearanceRadius ?? 92;
     this.activeStickInsects = [];
 
     this.temperament = {
@@ -969,13 +970,34 @@ class RealisticSpider {
     }
     return false;
   }
-  constrainPosition(boundsWidth, boundsHeight, context = {}, allowEdge = false) {
+  constrainPosition(boundsWidth, boundsHeight, context = {}, allowEdge = false, dt = 0.033) {
     if (allowEdge || this.state === 'exiting' || this.state === 'brush_cleanup' || this.isEnteringFromEdge) return;
+    this._didConstrain = true;
 
     const safeH = heightSafe(boundsHeight, this.margin);
     const maxW = Math.max(this.margin + 10, boundsWidth - this.margin);
     this.x = clamp(this.x, this.margin, maxW);
     this.y = clamp(this.y, this.margin, safeH);
+
+    let pushX = 0;
+    let pushY = 0;
+    let maxOverlap = 0;
+    const addRepel = (ox, oy, minR, weight = 1, fallbackAng = this.heading) => {
+      const dx = this.x - ox;
+      const dy = this.y - oy;
+      const dist = Math.hypot(dx, dy);
+      const overlap = minR - dist;
+      if (overlap > 2) {
+        const nx = dist > 0.001 ? dx / dist : Math.cos(fallbackAng);
+        const ny = dist > 0.001 ? dy / dist : Math.sin(fallbackAng);
+        const k = clamp((overlap - 2) / 24, 0, 1) * weight;
+        pushX += nx * k;
+        pushY += ny * k;
+        if (overlap > maxOverlap) maxOverlap = overlap;
+        return true;
+      }
+      return false;
+    };
 
     const gentleSpider = context.gentleSpider || null;
     if (gentleSpider && !gentleSpider.exitComplete) {
@@ -983,19 +1005,7 @@ class RealisticSpider {
       if (cw && (cw.progress ?? 0) > 0.1) {
         const growth = clamp(cw.progress ?? 1, 0, 1);
         const activeReach = (cw.reach ?? 215) * (0.2 + 0.8 * growth);
-        const ox = cw.x ?? 0;
-        const oy = cw.y ?? 0;
-        const forbiddenR = activeReach + 24;
-        const dx = this.x - ox;
-        const dy = this.y - oy;
-        const dist = Math.hypot(dx, dy);
-
-        if (dist < forbiddenR) {
-          const nx = dist > 0.001 ? dx / dist : Math.cos(Math.PI * 0.25);
-          const ny = dist > 0.001 ? dy / dist : Math.sin(Math.PI * 0.25);
-          this.x = clamp(ox + nx * forbiddenR, this.margin, maxW);
-          this.y = clamp(oy + ny * forbiddenR, this.margin, safeH);
-        }
+        addRepel(cw.x ?? 0, cw.y ?? 0, activeReach + 24, 1.6, Math.PI * 0.25);
       }
 
       if (
@@ -1004,44 +1014,51 @@ class RealisticSpider {
         typeof gentleSpider.x === 'number' &&
         typeof gentleSpider.y === 'number'
       ) {
-        const gdx = this.x - gentleSpider.x;
-        const gdy = this.y - gentleSpider.y;
-        const gDist = Math.hypot(gdx, gdy);
-        if (gDist < this.gentleClearanceRadius) {
-          const gnx = gDist > 0.001 ? gdx / gDist : Math.cos(this.heading);
-          const gny = gDist > 0.001 ? gdy / gDist : Math.sin(this.heading);
-          const push = (this.gentleClearanceRadius - gDist) * 0.55;
-          this.x = clamp(this.x + gnx * push, this.margin, maxW);
-          this.y = clamp(this.y + gny * push, this.margin, safeH);
-        }
+        addRepel(gentleSpider.x, gentleSpider.y, this.gentleClearanceRadius, 1.0);
       }
     }
+
     const stickList = Array.isArray(context.stickInsects) ? context.stickInsects : this.activeStickInsects;
     if ((this.state === 'prowl' || this.state === 'weave') && Array.isArray(stickList)) {
       for (const s of stickList) {
         if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
-        const sdx = this.x - s.x;
-        const sdy = this.y - s.y;
-        const sDist = Math.hypot(sdx, sdy);
-        if (sDist < this.stickClearanceRadius) {
-          const snx = sDist > 0.001 ? sdx / sDist : Math.cos(this.heading);
-          const sny = sDist > 0.001 ? sdy / sDist : Math.sin(this.heading);
-          const push = (this.stickClearanceRadius - sDist) * 0.28;
-          this.x = clamp(this.x + snx * push, this.margin, maxW);
-          this.y = clamp(this.y + sny * push, this.margin, safeH);
-
-          // Если в режиме prowl упёрлись в Кристала — сбрасываем дыру рядом с ним и меняем цель, чтобы не дрожать на границе
-            if (this.state === 'prowl') {
-              if (this.inspectHoleTarget && Math.hypot(this.inspectHoleTarget.x - s.x, this.inspectHoleTarget.y - s.y) < this.stickClearanceRadius + 30) {
-                this.inspectHoleTarget = null;
-                this.inspectHoleTimer = 0;
-              }
-              if (Math.hypot(this.targetX - s.x, this.targetY - s.y) < this.stickClearanceRadius + 20) {
-                this.pickNextTarget(boundsWidth, boundsHeight);
-              }
-            }
+        if (addRepel(s.x, s.y, this.stickClearanceRadius, 0.85) && this.state === 'prowl') {
+          if (this.inspectHoleTarget && Math.hypot(this.inspectHoleTarget.x - s.x, this.inspectHoleTarget.y - s.y) < this.stickClearanceRadius + 30) {
+            this.inspectHoleTarget = null;
+            this.inspectHoleTimer = 0;
+          }
+          if (Math.hypot(this.targetX - s.x, this.targetY - s.y) < this.stickClearanceRadius + 20) {
+            this.pickNextTarget(boundsWidth, boundsHeight);
+          }
         }
       }
+    }
+
+    const mantis = context.mantis || null;
+    if (
+      mantis &&
+      !mantis.exitComplete &&
+      !mantis.isEntering &&
+      !mantis.isExiting &&
+      (mantis.flightHeight || 0) <= 0.25 &&
+      this.state !== 'hunt_moth' &&
+      this.state !== 'wrap_cocoon' &&
+      typeof mantis.x === 'number' &&
+      typeof mantis.y === 'number'
+    ) {
+      if (addRepel(mantis.x, mantis.y, this.mantisClearanceRadius, 1.0, this.heading + Math.PI * 0.5) && this.state === 'prowl') {
+        if (Math.hypot(this.targetX - mantis.x, this.targetY - mantis.y) < this.mantisClearanceRadius + 18) {
+          this.pickNextTarget(boundsWidth, boundsHeight);
+        }
+      }
+    }
+
+    const pushMag = Math.hypot(pushX, pushY);
+    if (pushMag > 0.05) {
+      const maxStep = Math.min(maxOverlap, 92 * dt);
+      const stepOut = Math.min(maxStep, maxOverlap * Math.min(1, dt * 6.5)) * clamp(pushMag, 0, 1);
+      this.x = clamp(this.x + (pushX / pushMag) * stepOut, this.margin, maxW);
+      this.y = clamp(this.y + (pushY / pushMag) * stepOut, this.margin, safeH);
     }
   }
 
@@ -1659,7 +1676,7 @@ class RealisticSpider {
       const step = Math.min(dist, speed * dt);
       this.x = clamp(this.x + (dx / dist) * step, minX, maxX);
       this.y = clamp(this.y + (dy / dist) * step, minY, maxY);
-      this.constrainPosition(boundsWidth, boundsHeight, context, allowEdge);
+      this.constrainPosition(boundsWidth, boundsHeight, context, allowEdge, dt);
     } else {
       this.turnRateActual = 0;
     }
@@ -1956,6 +1973,7 @@ class RealisticSpider {
   update(dt, cursorX, cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
     dt = clamp(dt || 0, 0, 0.1);
+    this._didConstrain = false;
     if (this.time > TIME_WRAP) {
       this.time %= TIME_WRAP;
     }
@@ -2157,6 +2175,20 @@ class RealisticSpider {
       }
       this.clearProwlSubstates();
       const angToMantis = Math.atan2(mantis.y - this.y, mantis.x - this.x);
+      const dxM = this.x - mantis.x;
+      const dyM = this.y - mantis.y;
+      const distM = Math.hypot(dxM, dyM);
+      const socialMinDist = this.mantisClearanceRadius + 18;
+      if (distM < socialMinDist - 2) {
+        const nx = distM > 0.001 ? dxM / distM : -Math.cos(angToMantis);
+        const ny = distM > 0.001 ? dyM / distM : -Math.sin(angToMantis);
+        const overlap = socialMinDist - distM;
+        const stepBack = Math.min(overlap * Math.min(1, dt * 4.5), 72 * dt);
+        this.x = clamp(this.x + nx * stepBack, this.margin, Math.max(this.margin + 10, w - this.margin));
+        this.y = clamp(this.y + ny * stepBack, this.margin, heightSafe(h, this.margin));
+      }
+      const socialSpeedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+
       if (mantisThreat) {
         this.threatDisplayTimer = Math.max(this.threatDisplayTimer, 0.35);
         this.huntColorBlend = lerp(this.huntColorBlend, 0.9, Math.min(1, dt * 6.5));
@@ -2166,7 +2198,7 @@ class RealisticSpider {
         this.turnTowardAngle(angToMantis + this.weightShift * 0.12, 9.0, dt);
         this.clearSpiderEventAnim(dt);
         this.updateCocoons(dt, w, h);
-        this.updateLegPhysics(dt, 0, true, false, false, false, false);
+        this.updateLegPhysics(dt, socialSpeedMag, true, false, false, false, false);
       } else {
         this.threatDisplayTimer = 0;
         this.turnTowardAngle(angToMantis, 7.2, dt);
@@ -2180,7 +2212,7 @@ class RealisticSpider {
         this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, 0, Math.min(1, dt * 8));
         this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, 0, Math.min(1, dt * 8));
         this.updateCocoons(dt, w, h);
-        this.updateLegPhysics(dt, 0, false, false, false, false, false);
+        this.updateLegPhysics(dt, socialSpeedMag, false, false, false, false, false);
       }
       return;
     }
@@ -2434,7 +2466,9 @@ class RealisticSpider {
         if (this.lockedSpotX !== null && this.lockedSpotY !== null) {
           this.x = this.lockedSpotX;
           this.y = this.lockedSpotY;
-          this.constrainPosition(w, h, context);
+          this.constrainPosition(w, h, context, false, dt);
+          this.lockedSpotX = this.x;
+          this.lockedSpotY = this.y;
         }
 
         this.holdBehaviorTimer = Math.max(0, this.holdBehaviorTimer - dt);
@@ -2822,7 +2856,7 @@ class RealisticSpider {
     } else if (this.state === 'weave') {
       this.weightShift = Math.sin(this.time * 2.2) * 0.15;
       const web = this.activeWeb;
-      if (web) {
+      if (web && Array.isArray(this.webs) && this.webs.includes(web)) {
         const weaveRate = 0.14 * (0.9 + tr.impulsivity * 0.3);
         web.progress = Math.min(1, web.progress + dt * weaveRate);
         const wp = web.waypoints[web.waypointIndex];
@@ -2847,11 +2881,14 @@ class RealisticSpider {
             }
           }
       } else {
+        this.activeWeb = null;
         this.enterState('prowl', w, h, null, null, context);
       }
     }
 
-    this.constrainPosition(w, h, context, this.isEnteringFromEdge);
+    if (!this._didConstrain) {
+      this.constrainPosition(w, h, context, this.isEnteringFromEdge, dt);
+    }
     this.updateCocoons(dt, w, h);
 
     const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;

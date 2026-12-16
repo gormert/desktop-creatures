@@ -373,7 +373,7 @@ class StagBeetle {
     const isInHomeCorner = (wx, wy) => !includeHomeZone && cornerSafeR > 0 && Math.hypot(wx - cornerOx, wy - cornerOy) < cornerSafeR + 18;
 
     if (gs && !gs.exitComplete) {
-      if (gs.customWeb && gs.customWeb.active && (gs.customWeb.progress ?? 0) > 0.12) {
+      if (gs.customWeb && gs.customWeb.active) {
         const w = gs.customWeb;
         const wx = w.centerX ?? w.x;
         const wy = w.centerY ?? w.y;
@@ -394,7 +394,7 @@ class StagBeetle {
     if (as && !as.exitComplete && Array.isArray(as.webs)) {
       for (let i = 0; i < as.webs.length; i += 1) {
         const w = as.webs[i];
-        if (w && (w.progress ?? 0) > 0.12) {
+        if (w) {
           const wx = w.centerX ?? w.x;
           const wy = w.centerY ?? w.y;
           if (!isInHomeCorner(wx, wy)) {
@@ -462,11 +462,34 @@ class StagBeetle {
     if (web.type === 'custom') {
       web.ref.progress = 0;
       web.ref.active = false;
+      if (web.owner) {
+        web.owner.pausedWebDraft = null;
+        web.owner.resumePausedWebOnReturn = false;
+      }
     } else if (web.type === 'hunter') {
       web.ref.progress = 0;
-      if (web.owner && Array.isArray(web.owner.webs)) {
-        const idx = web.owner.webs.indexOf(web.ref);
-        if (idx !== -1) web.owner.webs.splice(idx, 1);
+      if (web.owner) {
+        if (Array.isArray(web.owner.webs)) {
+          const idx = web.owner.webs.indexOf(web.ref);
+          if (idx !== -1) web.owner.webs.splice(idx, 1);
+        }
+        if (web.owner.activeWeb === web.ref) {
+          web.owner.activeWeb = null;
+        }
+        if (web.owner.pendingWeb === web.ref) {
+          web.owner.pendingWeb = null;
+          web.owner.pendingWebTimer = 0;
+          web.owner.resumingPendingWeb = false;
+        }
+        if (web.owner.inspectingWeb === web.ref) {
+          web.owner.inspectingWeb = null;
+          web.owner.webInspectTimer = 0;
+          web.owner.webTugRepositioned = false;
+        }
+        if (web.owner.webAmbushWeb === web.ref) {
+          web.owner.webAmbushWeb = null;
+          web.owner.webAmbushTimer = 0;
+        }
       }
     } else {
       web.ref.progress = 0;
@@ -909,13 +932,29 @@ class StagBeetle {
         continue;
       }
 
-      // При ходьбе все лапы поджимаются вперёд по ходу движения, не отставая далеко назад
-      const stridePush = speedMag > 1.2 ? (cfg.forwardPull >= 0 ? 5.2 : 4.2) : 0;
+      // При ходьбе лапы поджимаются по ходу движения (а при заходе задом в укрытие — в обратную сторону)
+      const isBackingUp =
+        this.state === 'entering_hide' &&
+        Math.abs(normalizeAngle(-Math.PI * 0.5 - this.heading)) < 0.2;
+      const strideDir = isBackingUp ? -1 : 1;
+      const stridePush = speedMag > 1.2 ? (cfg.forwardPull >= 0 ? 3.8 : 4.2) * strideDir : 0;
       const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
       const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush);
       const scaledThreshold = cfg.stepThreshold * this.scale;
-      const overstretchDist = (cfg.seg1 + cfg.seg2) * 0.92 * this.scale;
-      const hardMaxReach = (cfg.seg1 + cfg.seg2) * 1.05 * this.scale;
+      const legLen = (cfg.seg1 + cfg.seg2) * this.scale;
+      const idealLimit = legLen * 0.88;
+      const overstretchDist = legLen * 0.96;
+      const hardMaxReach = legLen * 1.06;
+
+      // Не даём целевой точке шага выходить за пределы, чтобы лапа не срывалась в срочный шаг сразу после приземления
+      const idx = ideal.x - hip.x;
+      const idy = ideal.y - hip.y;
+      const iDist = Math.hypot(idx, idy);
+      if (iDist > idealLimit) {
+        const ik = idealLimit / iDist;
+        ideal.x = hip.x + idx * ik;
+        ideal.y = hip.y + idy * ik;
+      }
 
       if (leg.stepping) {
         const speedBoost = leg.urgent ? 2.2 : (isAccelerated ? 1.45 : (this.turnRateActual > 0.35 ? 1.2 : 1.0));
@@ -1307,7 +1346,11 @@ class StagBeetle {
       // Если целевую паутину уже снёс другой жук или паук — не кружим вокруг пустого места
       if (this.flightTargetWeb && !this.webClearedInFlight) {
         const ref = this.flightTargetWeb.ref;
-        if (!ref || ref.active === false || (typeof ref.progress === 'number' && ref.progress <= 0.05)) {
+        const isCleared =
+          !ref ||
+          ref.active === false ||
+          (this.flightTargetWeb.type !== 'custom' && this.flightTargetWeb.type !== 'hunter' && typeof ref.progress === 'number' && ref.progress <= 0.05);
+        if (isCleared) {
           this.webClearedInFlight = true;
         }
       }
