@@ -168,18 +168,27 @@ function updateTrayMenu() {
 function toggleWindowVisibility() {
   isHiddenByUser = !isHiddenByUser;
   if (isHiddenByUser) {
+    if (resumeTimer) {
+      clearTimeout(resumeTimer);
+      resumeTimer = null;
+    }
     if (recreateTimer) {
       clearTimeout(recreateTimer);
       recreateTimer = null;
       isRecreating = false;
     }
-    sendUserPause(true);
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setIgnoreMouseEvents(true);
-      mainWindow.hide();
+      const oldWin = mainWindow;
+      mainWindow = null;
+      oldWin.removeAllListeners('closed');
+      oldWin.destroy();
     }
   } else if (!isSleeping && !isScreenLocked) {
-    recreateWindow();
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow();
+    } else {
+      recreateWindow();
+    }
   }
   updateTrayMenu();
 }

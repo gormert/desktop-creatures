@@ -102,15 +102,15 @@ const I18N = {
     creaturesTitle: 'Оберіть створіння:',
     mantis: 'Регент',
     fireflies: 'Вогники',
-    firefliesCountTitle: 'Кількість вогників (1–10)',
+    firefliesCountTitle: 'Кількість вогників (0–10)',
     moth: 'Міль',
-    mothCountTitle: 'Кількість молі (1–5)',
+    mothCountTitle: 'Кількість молі (0–5)',
     crystal: 'Кристал',
-    crystalCountTitle: 'Кількість кристалів (1–3)',
+    crystalCountTitle: 'Кількість кристалів (0–3)',
     guide: 'Провідник',
-    guideCountTitle: 'Кількість провідників (1–5)',
+    guideCountTitle: 'Кількість провідників (0–5)',
     liquidator: 'Ліквідатор',
-    liquidatorCountTitle: 'Кількість ліквідаторів (1–3)',
+    liquidatorCountTitle: 'Кількість ліквідаторів (0–3)',
     spidersBtn: 'Павуки',
     creaturesBtn: 'Створіння',
     quitBtn: 'Вихід',
@@ -131,15 +131,15 @@ const I18N = {
     creaturesTitle: 'Choose creatures:',
     mantis: 'Cantor',
     fireflies: 'Fireflies',
-    firefliesCountTitle: 'Fireflies count (1–10)',
+    firefliesCountTitle: 'Fireflies count (0–10)',
     moth: 'Moth',
-    mothCountTitle: 'Moth count (1–5)',
+    mothCountTitle: 'Moth count (0–5)',
     crystal: 'Crystal',
-    crystalCountTitle: 'Crystal count (1–3)',
+    crystalCountTitle: 'Crystal count (0–3)',
     guide: 'Guide',
-    guideCountTitle: 'Guide count (1–5)',
+    guideCountTitle: 'Guide count (0–5)',
     liquidator: 'Liquidator',
-    liquidatorCountTitle: 'Liquidator count (1–3)',
+    liquidatorCountTitle: 'Liquidator count (0–3)',
     spidersBtn: 'Spiders',
     creaturesBtn: 'Creatures',
     quitBtn: 'Quit',
@@ -2136,22 +2136,42 @@ function cleanupInactivePools() {
 }
 
 function syncSteppers() {
-  fireflyCountLabel.textContent = String(desiredFireflyCount);
-  btnFireflyMinus.disabled = desiredFireflyCount <= MIN_FIREFLIES;
-  btnFireflyPlus.disabled = desiredFireflyCount >= MAX_FIREFLIES;
+  fireflyCountLabel.textContent = String(chkFirefly.checked ? desiredFireflyCount : 0);
+  btnFireflyMinus.disabled = !chkFirefly.checked;
+  btnFireflyPlus.disabled = chkFirefly.checked && desiredFireflyCount >= MAX_FIREFLIES;
 
-  mothCountLabel.textContent = String(desiredMothCount);
-  btnMothMinus.disabled = desiredMothCount <= 1;
-  btnMothPlus.disabled = desiredMothCount >= MAX_MOTHS;
-  stickCountLabel.textContent = String(desiredStickCount);
-  btnStickMinus.disabled = desiredStickCount <= 1;
-  btnStickPlus.disabled = desiredStickCount >= MAX_STICK_INSECTS;
-  centipedeCountLabel.textContent = String(desiredCentipedeCount);
-  btnCentipedeMinus.disabled = desiredCentipedeCount <= 1;
-  btnCentipedePlus.disabled = desiredCentipedeCount >= MAX_CENTIPEDES;
-  stagCountLabel.textContent = String(desiredStagCount);
-  btnStagMinus.disabled = desiredStagCount <= 1;
-  btnStagPlus.disabled = desiredStagCount >= MAX_STAG_BEETLES;
+  mothCountLabel.textContent = String(chkMoth.checked ? desiredMothCount : 0);
+  btnMothMinus.disabled = !chkMoth.checked;
+  btnMothPlus.disabled = chkMoth.checked && desiredMothCount >= MAX_MOTHS;
+
+  stickCountLabel.textContent = String(chkStickInsect.checked ? desiredStickCount : 0);
+  btnStickMinus.disabled = !chkStickInsect.checked;
+  btnStickPlus.disabled = chkStickInsect.checked && desiredStickCount >= MAX_STICK_INSECTS;
+
+  centipedeCountLabel.textContent = String(chkCentipede.checked ? desiredCentipedeCount : 0);
+  btnCentipedeMinus.disabled = !chkCentipede.checked;
+  btnCentipedePlus.disabled = chkCentipede.checked && desiredCentipedeCount >= MAX_CENTIPEDES;
+
+  stagCountLabel.textContent = String(chkStagBeetle.checked ? desiredStagCount : 0);
+  btnStagMinus.disabled = !chkStagBeetle.checked;
+  btnStagPlus.disabled = chkStagBeetle.checked && desiredStagCount >= MAX_STAG_BEETLES;
+}
+
+function syncMenuCountBadges() {
+  const spidersCount = (chkGentleSpider.checked ? 1 : 0) + (chkAcidSpider.checked ? 1 : 0);
+  const creaturesCount =
+    (chkMantis && chkMantis.checked ? 1 : 0) +
+    (chkFirefly.checked ? 1 : 0) +
+    (chkMoth.checked ? 1 : 0) +
+    (chkStickInsect.checked ? 1 : 0) +
+    (chkCentipede.checked ? 1 : 0) +
+    (chkStagBeetle.checked ? 1 : 0);
+
+  if (spidersCount > 0) btnSpidersMenu.setAttribute('data-count', String(spidersCount));
+  else btnSpidersMenu.removeAttribute('data-count');
+
+  if (creaturesCount > 0) btnCreaturesMenu.setAttribute('data-count', String(creaturesCount));
+  else btnCreaturesMenu.removeAttribute('data-count');
 }
 
 function collectCreatedWebs(activeGentleSpider, activeAcidSpider, out = []) {
@@ -2533,6 +2553,7 @@ function rebuildActiveCreatures(options = {}) {
   }
 
   syncSteppers();
+  syncMenuCountBadges();
   saveCreaturesState({ skipLocalStorage: isFromDismiss || isExitCleanup });
   syncDismissAllButton();
   const targetPixelW = Math.max(1, Math.round(viewportWidth * currentDpr));
@@ -2551,7 +2572,7 @@ function positionPopoverAboveButton(popoverEl, anchorBtn) {
 
   const dockRect = dockEl.getBoundingClientRect();
   const btnRect = anchorBtn.getBoundingClientRect();
-  const popW = popoverEl.offsetWidth || 184;
+  const popW = popoverEl.offsetWidth || 210;
   const btnCenterInDock = (btnRect.left - dockRect.left) + btnRect.width * 0.5;
 
   const minLeft = 8;
@@ -2560,7 +2581,7 @@ function positionPopoverAboveButton(popoverEl, anchorBtn) {
   const clampedLeft = Math.max(minLeft, Math.min(maxLeft, desiredLeft));
 
   popoverEl.style.setProperty('--popover-left', `${Math.round(clampedLeft)}px`);
-  const arrowLeft = Math.max(14, Math.min(popW - 18, btnCenterInDock - clampedLeft - 4.5));
+  const arrowLeft = Math.max(14, Math.min(popW - 16, btnCenterInDock - clampedLeft - 4));
   popoverEl.style.setProperty('--arrow-left', `${Math.round(arrowLeft)}px`);
 }
 
@@ -2608,6 +2629,7 @@ function syncUI() {
   btnCreaturesMenu.classList.toggle('active-menu', showCreaturesMenu);
 
   syncSteppers();
+  syncMenuCountBadges();
   refreshPanelRectsCache();
 }
 
@@ -2970,10 +2992,14 @@ function drawDamageMarks() {
   ctx.restore();
 }
 
+const DRAW_BODY_ONLY_OPTS = { skipWebs: true, skipCocoons: true };
+const _gentleWebEnv = { cursorX: -9999, cursorY: -9999, vibration: 0, webPulses };
+const _acidWebEnv = { cursorX: -9999, cursorY: -9999, tangledWebs: frameTangledWebs, webPulses };
+
 function drawCreatureBodyOnly(creature) {
   if (!creature || typeof creature.draw !== 'function') return;
   ctx.save();
-  creature.draw(ctx, { skipWebs: true, skipCocoons: true });
+  creature.draw(ctx, DRAW_BODY_ONLY_OPTS);
   ctx.restore();
 }
 
@@ -3022,21 +3048,16 @@ function render() {
   }
 
   if (showGentle && typeof gentleSpider.drawWeb === 'function') {
-    gentleSpider.drawWeb(ctx, {
-      cursorX,
-      cursorY,
-      vibration: tangledWebs.has(gentleSpider.customWeb) ? 1 : 0,
-      webPulses
-    });
+    _gentleWebEnv.cursorX = cursorX;
+    _gentleWebEnv.cursorY = cursorY;
+    _gentleWebEnv.vibration = tangledWebs.has(gentleSpider.customWeb) ? 1 : 0;
+    gentleSpider.drawWeb(ctx, _gentleWebEnv);
   }
   if (showAcid) {
     if (typeof acidSpider.drawWeb === 'function') {
-      acidSpider.drawWeb(ctx, {
-        cursorX,
-        cursorY,
-        tangledWebs,
-        webPulses
-      });
+      _acidWebEnv.cursorX = cursorX;
+      _acidWebEnv.cursorY = cursorY;
+      acidSpider.drawWeb(ctx, _acidWebEnv);
     }
     if (typeof acidSpider.drawCocoonsAndWebs === 'function') {
       acidSpider.drawCocoonsAndWebs(ctx);
@@ -3073,7 +3094,13 @@ function isPointInPanel(px, py) {
 }
 
 function isAnyCreatureNear(px, py) {
-  return activeCreatures.some((c) => c && typeof c.isPointNear === 'function' && c.isPointNear(px, py));
+  for (let i = 0; i < activeCreatures.length; i += 1) {
+    const c = activeCreatures[i];
+    if (c && typeof c.isPointNear === 'function' && c.isPointNear(px, py)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 let ignoreMouseTimeout = null;
@@ -3367,7 +3394,7 @@ window.addEventListener('mousemove', (e) => {
     isPowerPaused = false;
     startLoop();
   }
-  if (!isInteractiveZone) {
+  if (!isInteractiveZone || rafId === null) {
     updateMousePassthrough(cursorX, cursorY);
   }
 });
@@ -3499,16 +3526,20 @@ btnFireflyMinus.addEventListener('click', (e) => {
   if (desiredFireflyCount > MIN_FIREFLIES) {
     desiredFireflyCount -= 1;
     rebuildActiveCreatures();
+  } else if (chkFirefly.checked) {
+    chkFirefly.checked = false;
+    rebuildActiveCreatures();
   }
 });
 
 btnFireflyPlus.addEventListener('click', (e) => {
   e.stopPropagation();
-  if (desiredFireflyCount < MAX_FIREFLIES) {
+  if (!chkFirefly.checked) {
+    chkFirefly.checked = true;
+    desiredFireflyCount = MIN_FIREFLIES;
+    rebuildActiveCreatures();
+  } else if (desiredFireflyCount < MAX_FIREFLIES) {
     desiredFireflyCount += 1;
-    if (!chkFirefly.checked) {
-      chkFirefly.checked = true;
-    }
     rebuildActiveCreatures();
   }
 });
@@ -3518,16 +3549,20 @@ btnMothMinus.addEventListener('click', (e) => {
   if (desiredMothCount > 1) {
     desiredMothCount -= 1;
     rebuildActiveCreatures();
+  } else if (chkMoth.checked) {
+    chkMoth.checked = false;
+    rebuildActiveCreatures();
   }
 });
 
 btnMothPlus.addEventListener('click', (e) => {
   e.stopPropagation();
-  if (desiredMothCount < MAX_MOTHS) {
+  if (!chkMoth.checked) {
+    chkMoth.checked = true;
+    desiredMothCount = 1;
+    rebuildActiveCreatures();
+  } else if (desiredMothCount < MAX_MOTHS) {
     desiredMothCount += 1;
-    if (!chkMoth.checked) {
-      chkMoth.checked = true;
-    }
     rebuildActiveCreatures();
   }
 });
@@ -3537,16 +3572,20 @@ btnStickMinus.addEventListener('click', (e) => {
   if (desiredStickCount > 1) {
     desiredStickCount -= 1;
     rebuildActiveCreatures();
+  } else if (chkStickInsect.checked) {
+    chkStickInsect.checked = false;
+    rebuildActiveCreatures();
   }
 });
 
 btnStickPlus.addEventListener('click', (e) => {
   e.stopPropagation();
-  if (desiredStickCount < MAX_STICK_INSECTS) {
+  if (!chkStickInsect.checked) {
+    chkStickInsect.checked = true;
+    desiredStickCount = 1;
+    rebuildActiveCreatures();
+  } else if (desiredStickCount < MAX_STICK_INSECTS) {
     desiredStickCount += 1;
-    if (!chkStickInsect.checked) {
-      chkStickInsect.checked = true;
-    }
     rebuildActiveCreatures();
   }
 });
@@ -3558,16 +3597,20 @@ btnCentipedeMinus.addEventListener('click', (e) => {
   if (desiredCentipedeCount > 1) {
     desiredCentipedeCount -= 1;
     rebuildActiveCreatures();
+  } else if (chkCentipede.checked) {
+    chkCentipede.checked = false;
+    rebuildActiveCreatures();
   }
 });
 
 btnCentipedePlus.addEventListener('click', (e) => {
   e.stopPropagation();
-  if (desiredCentipedeCount < MAX_CENTIPEDES) {
+  if (!chkCentipede.checked) {
+    chkCentipede.checked = true;
+    desiredCentipedeCount = 1;
+    rebuildActiveCreatures();
+  } else if (desiredCentipedeCount < MAX_CENTIPEDES) {
     desiredCentipedeCount += 1;
-    if (!chkCentipede.checked) {
-      chkCentipede.checked = true;
-    }
     rebuildActiveCreatures();
   }
 });
@@ -3596,16 +3639,20 @@ btnStagMinus.addEventListener('click', (e) => {
   if (desiredStagCount > 1) {
     desiredStagCount -= 1;
     rebuildActiveCreatures();
+  } else if (chkStagBeetle.checked) {
+    chkStagBeetle.checked = false;
+    rebuildActiveCreatures();
   }
 });
 
 btnStagPlus.addEventListener('click', (e) => {
   e.stopPropagation();
-  if (desiredStagCount < MAX_STAG_BEETLES) {
+  if (!chkStagBeetle.checked) {
+    chkStagBeetle.checked = true;
+    desiredStagCount = 1;
+    rebuildActiveCreatures();
+  } else if (desiredStagCount < MAX_STAG_BEETLES) {
     desiredStagCount += 1;
-    if (!chkStagBeetle.checked) {
-      chkStagBeetle.checked = true;
-    }
     rebuildActiveCreatures();
   }
 });

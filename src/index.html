@@ -5,16 +5,17 @@
   <title>Desktop Creatures</title>
   <style>
     :root {
-      --panel-grad: linear-gradient(180deg, rgba(31, 33, 39, 0.96) 0%, rgba(16, 17, 21, 0.98) 100%);
-      --popover-grad: linear-gradient(180deg, rgba(28, 30, 36, 0.98) 0%, rgba(13, 14, 18, 0.99) 100%);
-      --btn-grad: linear-gradient(180deg, rgba(44, 47, 55, 0.9) 0%, rgba(25, 27, 33, 0.95) 100%);
-      --btn-grad-hover: linear-gradient(180deg, rgba(58, 62, 72, 0.95) 0%, rgba(33, 36, 44, 0.98) 100%);
-      --border-subtle: rgba(165, 170, 182, 0.16);
-      --text-main: #e6e8ee;
-      --text-muted: rgba(190, 195, 208, 0.62);
+      --panel-grad: rgba(19, 21, 26, 0.94);
+      --popover-grad: rgba(20, 22, 28, 0.97);
+      --btn-grad: rgba(255, 255, 255, 0.04);
+      --btn-grad-hover: rgba(255, 255, 255, 0.09);
+      --border-subtle: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text-main: #e4e6ec;
+      --text-muted: rgba(190, 195, 208, 0.56);
       --acid-yellow: #d9ff1a;
-      --acid-soft: rgba(217, 255, 26, 0.14);
-      --acid-border: rgba(217, 255, 26, 0.68);
+      --acid-soft: rgba(217, 255, 26, 0.1);
+      --acid-border: rgba(217, 255, 26, 0.55);
       --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
     }
 
@@ -54,13 +55,13 @@
       position: relative;
       display: flex;
       align-items: center;
-      gap: 5px;
-      padding: 5px 8px 5px 5px;
+      gap: 4px;
+      padding: 5px 10px 5px 6px;
       border-radius: 10px 0 0 10px;
       background: var(--panel-grad);
-      border: 1px solid var(--border-subtle);
+      border: 1px solid var(--border-strong);
       border-right: none;
-      box-shadow: -2px 3px 8px rgba(0, 0, 0, 0.42);
+      box-shadow: -2px 4px 14px rgba(0, 0, 0, 0.34);
       transform: translateX(0);
       transition:
         transform 0.3s var(--ease-smooth),
@@ -74,19 +75,19 @@
     /* Лаконичное выпадающее меню строго над активной кнопкой внутри дока */
     .menu-popover {
       position: absolute;
-      bottom: calc(100% + 8px);
+      bottom: calc(100% + 10px);
       left: var(--popover-left, 24px);
       display: flex;
       flex-direction: column;
       gap: 4px;
-      min-width: 184px;
-      padding: 8px 10px;
-      border-radius: 9px;
+      min-width: 210px;
+      padding: 10px 10px 9px;
+      border-radius: 10px;
       background: var(--popover-grad);
-      border: 1px solid var(--acid-border);
+      border: 1px solid var(--border-strong);
       color: var(--text-main);
       font-size: 12px;
-      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
       opacity: 0;
       transform: translateY(4px);
       pointer-events: none;
@@ -109,11 +110,11 @@
       position: absolute;
       bottom: -5px;
       left: var(--arrow-left, 36px);
-      width: 9px;
-      height: 9px;
-      background: #101115;
-      border-right: 1px solid var(--acid-border);
-      border-bottom: 1px solid var(--acid-border);
+      width: 8px;
+      height: 8px;
+      background: #14161c;
+      border-right: 1px solid var(--border-strong);
+      border-bottom: 1px solid var(--border-strong);
       transform: rotate(45deg);
     }
 
@@ -125,34 +126,97 @@
     }
 
     .menu-title {
-      font-size: 11px;
+      font-size: 10px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
       color: var(--text-muted);
-      margin-bottom: 2px;
+      padding: 0 6px;
+      margin-bottom: 3px;
     }
 
     .menu-item {
+      flex: 1;
       display: flex;
       align-items: center;
       gap: 8px;
       cursor: pointer;
-      padding: 3px 6px;
-      border-radius: 5px;
+      padding: 4px 6px;
+      border-radius: 6px;
+      color: rgba(228, 230, 236, 0.78);
       transition: background 0.15s var(--ease-smooth), color 0.15s var(--ease-smooth);
     }
 
     .menu-item:hover {
-      background: rgba(255, 255, 255, 0.06);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text-main);
     }
 
     .menu-item input[type="checkbox"] {
-      cursor: pointer;
-      accent-color: var(--acid-yellow);
+      position: relative;
+      appearance: none;
+      -webkit-appearance: none;
+      width: 13px;
+      height: 13px;
       margin: 0;
+      flex-shrink: 0;
+      border-radius: 3.5px;
+      border: 1px solid var(--border-strong);
+      background: rgba(255, 255, 255, 0.03);
+      cursor: pointer;
+      transition:
+        background 0.15s var(--ease-smooth),
+        border-color 0.15s var(--ease-smooth),
+        transform 0.12s var(--ease-smooth);
+    }
+
+    .menu-item:hover input[type="checkbox"]:not(:checked) {
+      border-color: rgba(255, 255, 255, 0.34);
+    }
+
+    .menu-item input[type="checkbox"]:checked {
+      background: var(--acid-yellow);
+      border-color: var(--acid-yellow);
+    }
+
+    .menu-item input[type="checkbox"]:checked::after {
+      content: '';
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 3.5px;
+      height: 6.5px;
+      border: solid #121419;
+      border-width: 0 1.8px 1.8px 0;
+      transform: translate(-50%, -60%) rotate(45deg);
+    }
+
+    .menu-item input[type="checkbox"]:active {
+      transform: scale(0.9);
+    }
+
+    .menu-item input[type="checkbox"]:checked ~ span {
+      color: #ffffff;
+    }
+
+    .creature-icon {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+      color: var(--text-muted);
+      transition: color 0.15s var(--ease-smooth), transform 0.15s var(--ease-smooth);
+    }
+
+    .menu-item:hover .creature-icon {
+      color: var(--text-main);
+    }
+
+    .menu-item input[type="checkbox"]:checked ~ .creature-icon {
+      color: var(--acid-yellow);
     }
 
     .menu-divider {
       height: 1px;
-      margin: 4px 2px 3px;
+      margin: 5px 4px 4px;
       background: var(--border-subtle);
     }
 
@@ -160,27 +224,35 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 6px;
+      padding-right: 2px;
     }
 
     .stepper {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 3px;
     }
 
     .stepper button {
-      width: 20px;
-      height: 20px;
+      width: 19px;
+      height: 19px;
       padding: 0;
       border-radius: 5px;
-      background: var(--btn-grad);
-      color: var(--text-main);
+      background: transparent;
+      color: var(--text-muted);
       border: 1px solid var(--border-subtle);
       font-size: 12px;
       line-height: 1;
       cursor: pointer;
-      transition: background 0.15s var(--ease-smooth), border-color 0.15s var(--ease-smooth), transform 0.12s var(--ease-smooth);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition:
+        background 0.15s var(--ease-smooth),
+        border-color 0.15s var(--ease-smooth),
+        color 0.15s var(--ease-smooth),
+        transform 0.12s var(--ease-smooth);
     }
 
     .stepper button:hover:not(:disabled) {
@@ -194,14 +266,21 @@
     }
 
     .stepper button:disabled {
-      opacity: 0.32;
+      opacity: 0.25;
       cursor: default;
     }
 
     .stepper span {
-      min-width: 14px;
+      min-width: 16px;
       text-align: center;
       font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
+      transition: color 0.15s var(--ease-smooth);
+    }
+
+    .moth-row:hover .stepper span,
+    .moth-row:has(input:checked) .stepper span {
       color: var(--text-main);
     }
 
@@ -239,14 +318,21 @@
       transform: scale(0.9);
     }
 
+    .dock-divider {
+      width: 1px;
+      height: 14px;
+      margin: 0 3px;
+      background: var(--border-strong);
+      flex-shrink: 0;
+    }
+
     .brush-dock-btn {
-      margin-right: 4px;
-      width: 30px;
+      width: 28px;
       height: 26px;
       border-radius: 6px;
-      background: var(--btn-grad);
-      color: var(--text-main);
-      border: 1px solid var(--border-subtle);
+      background: transparent;
+      color: var(--text-muted);
+      border: 1px solid transparent;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -275,49 +361,88 @@
       color: var(--acid-yellow);
     }
 
+    .brush-dock-btn .icon-restore,
+    .brush-dock-btn.is-restore .icon-dismiss {
+      display: none;
+    }
+
+    .brush-dock-btn.is-restore .icon-restore {
+      display: block;
+    }
+
     .controls {
       display: flex;
       align-items: center;
-      gap: 5px;
+      gap: 4px;
     }
 
     .controls button {
+      box-sizing: border-box;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       background: var(--btn-grad);
       color: var(--text-main);
       border: 1px solid var(--border-subtle);
       border-radius: 6px;
-      padding: 4px 9px;
+      padding: 0 10px;
       height: 26px;
       font-size: 11.5px;
       letter-spacing: 0.01em;
       cursor: pointer;
       white-space: nowrap;
       transition:
-        background 0.18s var(--ease-smooth),
-        border-color 0.18s var(--ease-smooth),
-        color 0.18s var(--ease-smooth),
-        transform 0.13s var(--ease-smooth),
-        box-shadow 0.18s var(--ease-smooth);
+        background 0.16s var(--ease-smooth),
+        border-color 0.16s var(--ease-smooth),
+        color 0.16s var(--ease-smooth),
+        transform 0.12s var(--ease-smooth);
     }
 
     .controls button:hover {
       background: var(--btn-grad-hover);
-      border-color: rgba(217, 255, 26, 0.42);
+      border-color: var(--border-strong);
+      color: #ffffff;
     }
 
     .controls button:active {
-      transform: scale(0.95);
+      transform: scale(0.96);
     }
 
     .controls button.active-menu {
       border-color: var(--acid-border);
       background: var(--acid-soft);
       color: var(--acid-yellow);
-      box-shadow: 0 0 0 1px rgba(217, 255, 26, 0.22);
+    }
+
+    .controls button[data-count]::after {
+      content: '';
+      display: inline-block;
+      flex-shrink: 0;
+      width: 7px;
+      height: 7px;
+      margin-left: 6px;
+      background: var(--acid-yellow);
+      clip-path: polygon(50% 0%, 66% 34%, 100% 50%, 66% 66%, 50% 100%, 34% 66%, 0% 50%, 34% 34%);
+      opacity: 0.9;
+    }
+
+    #btn-spiders-menu {
+      width: 82px;
+    }
+
+    #btn-creatures-menu {
+      width: 100px;
+    }
+
+    #btn-lang {
+      width: 32px;
+    }
+
+    #btn-quit {
+      width: 56px;
     }
 
     .controls button.lang-btn {
-      min-width: 30px;
       height: 26px;
       padding: 0 6px;
       display: inline-flex;
@@ -330,14 +455,15 @@
     }
 
     .controls button.quit-btn {
-      border-color: rgba(217, 255, 26, 0.28);
-      color: #d7dae2;
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-muted);
     }
 
     .controls button.quit-btn:hover {
-      border-color: var(--acid-border);
-      background: var(--acid-soft);
-      color: var(--acid-yellow);
+      border-color: var(--border-strong);
+      background: var(--btn-grad-hover);
+      color: var(--text-main);
     }
   </style>
 </head>
@@ -348,75 +474,121 @@
     <div class="bar-row" id="bar-row">
       <div class="main-panel-dock" id="main-panel-dock">
         <div class="menu-popover" id="spiders-menu">
-            <div class="menu-title" data-i18n="spidersTitle">Оберіть павуків:</div>
-            <label class="menu-item">
-              <input type="checkbox" id="chk-gentle-spider" checked>
-              <span data-i18n="gentleSpider">Домовик</span>
-            </label>
-            <label class="menu-item">
-              <input type="checkbox" id="chk-acid-spider" checked>
-              <span data-i18n="acidSpider">Мисливець</span>
-            </label>
-          </div>
+          <div class="menu-title" data-i18n="spidersTitle">Оберіть павуків:</div>
+          <label class="menu-item">
+            <input type="checkbox" id="chk-gentle-spider" checked>
+            <svg class="creature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12.8" r="1.9" />
+              <circle cx="12" cy="10.2" r="1.1" />
+              <path d="M11.1 10.6L7.2 4.2L4 3.2M12.9 10.6L16.8 4.2L20 3.2M10.4 11.6L5.2 8.2L2.5 10.8M13.6 11.6L18.8 8.2L21.5 10.8M10.3 12.8L4.8 14.2L2.8 18M13.7 12.8L19.2 14.2L21.2 18M10.9 14L7.5 19.2L5.8 21.5M13.1 14L16.5 19.2L18.2 21.5" />
+            </svg>
+            <span data-i18n="gentleSpider">Домовик</span>
+          </label>
+          <label class="menu-item">
+            <input type="checkbox" id="chk-acid-spider" checked>
+            <svg class="creature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <ellipse cx="12" cy="14.5" rx="2.6" ry="4.5" />
+              <circle cx="12" cy="8" r="2" />
+              <path d="M10.2 8.8L7 4.5L4.5 6M13.8 8.8L17 4.5L19.5 6M9.8 10.5L5 9L3 12M14.2 10.5L19 9L21 12M9.6 13.5L5 14.5L3.5 18M14.4 13.5L19 14.5L20.5 18M10.2 17L7.5 19.5L7 22M13.8 17L16.5 19.5L17 22" />
+            </svg>
+            <span data-i18n="acidSpider">Мисливець</span>
+          </label>
+        </div>
 
           <div class="menu-popover" id="creatures-menu">
           <div class="menu-title" data-i18n="creaturesTitle">Оберіть створіння:</div>
           <label class="menu-item">
             <input type="checkbox" id="chk-mantis">
+            <svg class="creature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12,8 9.2,4.5 14.8,4.5" />
+              <path d="M10 4.5L8.5 2M14 4.5L15.5 2" />
+              <path d="M12 8v5.5" />
+              <ellipse cx="12" cy="17.5" rx="2.4" ry="4" />
+              <path d="M12 9.5L7.5 8L6 12M12 9.5L16.5 8L18 12" />
+            </svg>
             <span data-i18n="mantis">Регент</span>
           </label>
           <div class="moth-row">
             <label class="menu-item">
               <input type="checkbox" id="chk-firefly">
+              <svg class="creature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3.2" />
+                <path d="M12 4.5V6.5M12 17.5V19.5M4.5 12H6.5M17.5 12H19.5M6.8 6.8L8.2 8.2M15.8 15.8L17.2 17.2M17.2 6.8L15.8 8.2M8.2 15.8L6.8 17.2" />
+              </svg>
               <span data-i18n="fireflies">Вогники</span>
             </label>
-              <div class="stepper" data-i18n-title="firefliesCountTitle" title="Кількість вогників (1–10)">
+              <div class="stepper" data-i18n-title="firefliesCountTitle" title="Кількість вогників (0–10)">
                 <button id="btn-firefly-minus" type="button">−</button>
-                <span id="firefly-count-label">8</span>
+                <span id="firefly-count-label">0</span>
                 <button id="btn-firefly-plus" type="button">+</button>
               </div>
             </div>
             <div class="moth-row">
               <label class="menu-item">
-                <input type="checkbox" id="chk-moth">
-                <span data-i18n="moth">Міль</span>
-              </label>
-              <div class="stepper" data-i18n-title="mothCountTitle" title="Кількість молі (1–5)">
+              <input type="checkbox" id="chk-moth">
+              <svg class="creature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 7v11" />
+                <path d="M11 7L9.5 4.5M13 7L14.5 4.5" />
+                <path d="M12 9.5C9.5 6.5 4.5 6.5 4 10c-.4 2.8 2.2 4 4.5 4" />
+                <path d="M12 9.5c2.5-3 7.5-3 8 .5.4 2.8-2.2 4-4.5 4" />
+                <path d="M12 13.5c-2.2.2-5 1.8-4.5 4 .5 2 3.2 1.8 4.5-.5" />
+                <path d="M12 13.5c2.2.2 5 1.8 4.5 4-.5 2-3.2 1.8-4.5-.5" />
+              </svg>
+              <span data-i18n="moth">Міль</span>
+            </label>
+              <div class="stepper" data-i18n-title="mothCountTitle" title="Кількість молі (0–5)">
                 <button id="btn-moth-minus" type="button">−</button>
-                <span id="moth-count-label">1</span>
+                <span id="moth-count-label">0</span>
                 <button id="btn-moth-plus" type="button">+</button>
               </div>
             </div>
             <div class="moth-row">
               <label class="menu-item">
-                <input type="checkbox" id="chk-stick-insect">
-                <span data-i18n="crystal">Кристал</span>
-              </label>
-              <div class="stepper" data-i18n-title="crystalCountTitle" title="Кількість кристалів (1–3)">
+              <input type="checkbox" id="chk-stick-insect">
+              <svg class="creature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="12,3 16.5,8.5 15.2,17.5 12,21 8.8,17.5 7.5,8.5" />
+                <path d="M12 3v18M7.5 8.5L12 10.5L16.5 8.5" />
+              </svg>
+              <span data-i18n="crystal">Кристал</span>
+            </label>
+              <div class="stepper" data-i18n-title="crystalCountTitle" title="Кількість кристалів (0–3)">
                 <button id="btn-stick-minus" type="button">−</button>
-                <span id="stick-count-label">1</span>
+                <span id="stick-count-label">0</span>
                 <button id="btn-stick-plus" type="button">+</button>
               </div>
             </div>
             <div class="moth-row">
               <label class="menu-item">
-                <input type="checkbox" id="chk-centipede">
-                <span data-i18n="guide">Провідник</span>
-              </label>
-              <div class="stepper" data-i18n-title="guideCountTitle" title="Кількість провідників (1–5)">
+              <input type="checkbox" id="chk-centipede">
+              <svg class="creature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 12.2C12 10.6 13.8 10.2 14.7 11.3C15.5 12.5 14.9 14.4 13.2 15.1" stroke-width="2.1" />
+                <path d="M13.2 15.1C10.8 16 8.1 14.3 7.9 11.6C7.7 8.7 10 6.5 12.8 6.5" stroke-width="1.5" />
+                <path d="M12.8 6.5C16.4 6.5 19.1 9.6 18.7 13.3C18.3 16.6 15.4 19 11.9 19.1" stroke-width="1.1" />
+                <path d="M11.9 19.1C8.3 19.2 5.3 16.7 4.7 13.3" stroke-width="0.85" />
+              </svg>
+              <span data-i18n="guide">Провідник</span>
+            </label>
+              <div class="stepper" data-i18n-title="guideCountTitle" title="Кількість провідників (0–5)">
                 <button id="btn-centipede-minus" type="button">−</button>
-                <span id="centipede-count-label">1</span>
+                <span id="centipede-count-label">0</span>
                 <button id="btn-centipede-plus" type="button">+</button>
               </div>
             </div>
             <div class="moth-row">
               <label class="menu-item">
-                <input type="checkbox" id="chk-stag-beetle">
-                <span data-i18n="liquidator">Ліквідатор</span>
-              </label>
-              <div class="stepper" data-i18n-title="liquidatorCountTitle" title="Кількість ліквідаторів (1–3)">
+              <input type="checkbox" id="chk-stag-beetle">
+              <svg class="creature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <ellipse cx="12" cy="14.5" rx="4.2" ry="5.5" />
+                <path d="M12 9v11M8.2 12.5h7.6" />
+                <path d="M9.8 9.8C7.5 8 7.2 5 9 3.2c.6 1.2 1.2 1.8 2 2" />
+                <path d="M14.2 9.8C16.5 8 16.8 5 15 3.2c-.6 1.2-1.2 1.8-2 2" />
+                <path d="M8 12.5L5 11.5M16 12.5L19 11.5M8 15.5L5 16.5M16 15.5L19 16.5" />
+              </svg>
+              <span data-i18n="liquidator">Ліквідатор</span>
+            </label>
+              <div class="stepper" data-i18n-title="liquidatorCountTitle" title="Кількість ліквідаторів (0–3)">
                 <button id="btn-stag-minus" type="button">−</button>
-                <span id="stag-count-label">1</span>
+                <span id="stag-count-label">0</span>
                 <button id="btn-stag-plus" type="button">+</button>
               </div>
             </div>
@@ -428,25 +600,34 @@
           </div>
 
           <button id="btn-toggle-panel" class="toggle-arrow" type="button" title="Розгорнути панель" aria-label="Розгорнути панель">‹</button>
-          <button id="btn-clear-web" class="brush-dock-btn" type="button" data-i18n-title="clearWebTitle" title="Очистити екран (виклик Ліквідатора)" aria-label="Очистити екран (виклик Ліквідатора)">
+        <div class="controls" id="controls">
+          <button id="btn-spiders-menu" type="button" data-i18n="spidersBtn">Павуки</button>
+          <button id="btn-creatures-menu" type="button" data-i18n="creaturesBtn">Створіння</button>
+        </div>
+        <span class="dock-divider" aria-hidden="true"></span>
+        <button id="btn-clear-web" class="brush-dock-btn" type="button" data-i18n-title="clearWebTitle" title="Очистити екран (виклик Ліквідатора)" aria-label="Очистити екран (виклик Ліквідатора)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M19.5 4.5C13.5 4.5 7.5 7.8 5.5 14.5C5.1 15.9 5.5 17.5 6.8 18.2C8.2 19 10 18.8 11.5 18.2C17.2 15.8 19.8 10.5 19.5 4.5Z" />
-            <path d="M4.5 19.5C7.2 16.5 11.2 12.8 15.8 9.2" />
+            <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
+            <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 14.5 9.5" />
+            <path d="M9.5 14.5L8.5 11.5" />
+            <path d="M12 12.5L15 13" />
           </svg>
         </button>
         <button id="btn-dismiss-all" class="brush-dock-btn" type="button" data-i18n-title="dismissAllTitle" title="Відпустити всіх створінь" aria-label="Відпустити всіх створінь">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9" />
-            <line x1="9" y1="9" x2="15" y2="15" />
-            <line x1="15" y1="9" x2="9" y2="15" />
+          <svg class="icon-dismiss" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z" />
+            <path d="M19 16v3M17.5 17.5h3" />
+          </svg>
+          <svg class="icon-restore" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
           </svg>
         </button>
-        <div class="controls" id="controls">
-            <button id="btn-spiders-menu" type="button" data-i18n="spidersBtn">Павуки</button>
-            <button id="btn-creatures-menu" type="button" data-i18n="creaturesBtn">Створіння</button>
-            <button id="btn-lang" class="lang-btn" type="button" title="Switch to English" aria-label="Switch to English">UA</button>
-            <button id="btn-quit" class="quit-btn" type="button" data-i18n="quitBtn">Вихід</button>
-          </div>
+        <span class="dock-divider" aria-hidden="true"></span>
+        <div class="controls">
+          <button id="btn-lang" class="lang-btn" type="button" title="Switch to English" aria-label="Switch to English">UA</button>
+          <button id="btn-quit" class="quit-btn" type="button" data-i18n="quitBtn">Вихід</button>
+        </div>
       </div>
     </div>
   </div>
