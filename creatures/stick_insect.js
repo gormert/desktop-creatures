@@ -68,6 +68,8 @@ class StickInsect {
     this.y = options.y ?? randomBetween(this.margin + 40, h - this.margin - 40);
     this.heading = options.heading ?? -Math.PI * 0.5;
     this.turnRateActual = 0;
+    this.angularVelocity = 0;
+    this.legStrain = 0;
     this.avoidWebDir = 0;
 
     // Плавный вход и выход через нижнюю грань экрана
@@ -134,6 +136,7 @@ class StickInsect {
     this.lightAbsorbCooldown = 0;
     this.mothTintCooldown = 0;
     this.lastConstellationClimaxId = 0;
+    this.lastHarmonyPulseId = 0;
     this.constellationWaveQueue = [];
     this.mossTimer = 3; // «Внутренний мох» через 3 сек (как только встанет в idle)
     this.prismTimer = 10; // «Призма дня» через 10 сек
@@ -141,6 +144,7 @@ class StickInsect {
     this.ambientPulsePhase = randomBetween(0, Math.PI * 2);
     this._webZones = [];
     this._avoidZones = [];
+    this._clusterCenterOut = { x: 0, y: 0 };
 
     this.pickNextTarget(w, h);
   }
@@ -315,6 +319,8 @@ class StickInsect {
       this.isExiting = false;
       this.exitTargetX = null;
       this.exitTargetY = null;
+      this.deepHideAligning = false;
+      this.angularVelocity = 0;
 
       this.targetX = clamp(this.x + randomBetween(-140, 140), this.margin, maxW);
       this.targetY = clamp(Math.min(this.y - randomBetween(90, 180), safeH - 40), this.margin, safeH);
@@ -336,6 +342,10 @@ class StickInsect {
     this.exitTargetY = null;
     this.bodyOpacity = 1.0;
     this.deepHideBlend = 0;
+    this.deepHideAligning = false;
+    this.angularVelocity = 0;
+    this.legStrain = 0;
+    this.constellationWaveQueue.length = 0;
     this.rollColorTint();
 
     this.x = randomBetween(this.margin + 30, maxW - 30);
@@ -356,6 +366,9 @@ class StickInsect {
     this.isEntering = false;
     this.isExiting = true;
     this.exitComplete = false;
+    this.deepHideAligning = false;
+    this.angularVelocity = 0;
+    this.constellationWaveQueue.length = 0;
     this.exitTargetX = clamp(this.x + randomBetween(-100, 100), this.margin, maxW);
     this.exitTargetY = h + 135;
     this.state = 'walk_slow';
@@ -421,7 +434,7 @@ class StickInsect {
       const dist = this.state === 'walk_fast'
         ? randomBetween(220, 380)
         : randomBetween(110, 240);
-      const spread = attempt < 8 ? 1.25 : Math.PI;
+      const spread = attempt < 8 ? 0.92 : Math.PI;
       const angle = this.heading + randomBetween(-spread, spread);
       const tx = clamp(this.x + Math.cos(angle) * dist, this.margin, maxW);
       const ty = clamp(this.y + Math.sin(angle) * dist, this.margin, safeH);
@@ -497,6 +510,7 @@ class StickInsect {
     if (this.isEntering || this.isExiting || this.exitComplete) return;
     const w = Math.max(240, boundsWidth || 1280);
     const h = Math.max(240, boundsHeight || 720);
+    this.deepHideAligning = false;
     this.state = 'walk_fast';
     this.fastSprintTimer = 3.2;
     this.stateTimer = 3.2;
@@ -536,6 +550,120 @@ class StickInsect {
     }
   }
 
+  applyConductedClusterTone(sessionHue) {
+    if (this.exitComplete || !Array.isArray(this.crystalCluster) || this.crystalCluster.length === 0) return;
+
+    const baseHue = typeof sessionHue === 'number'
+      ? ((sessionHue % 360) + 360) % 360
+      : Math.floor(randomBetween(0, 360));
+    const count = this.crystalCluster.length;
+
+    for (let i = 0; i < count; i += 1) {
+      const c = this.crystalCluster[i];
+      if (!c) continue;
+      const microShift = randomBetween(-6, 6);
+      const nextHue = ((baseHue + microShift) % 360 + 360) % 360;
+      const targetGlow = clamp(randomBetween(0.64, 0.74), 0.62, 0.76);
+
+      c.absorbedHue = nextHue;
+      c.absorbedSat = clamp(Math.round(randomBetween(72, 82)), 68, 86);
+      c.absorbedLit = clamp(Math.round(randomBetween(50, 56)), 48, 58);
+      c.absorbBlend = clamp(Math.max(c.absorbBlend ?? 0, 0.82), 0.82, 1.0);
+      c.absorbHoldTimer = Math.max(c.absorbHoldTimer ?? 0, randomBetween(40.0, 55.0));
+      c.targetGlow = Math.min(0.76, Math.max(c.targetGlow ?? 0.25, targetGlow));
+      c.glow = clamp(Math.max(c.glow ?? 0.3, c.targetGlow * 0.9), 0.45, 0.76);
+      c.colorSource = 'encounter';
+      c.ambientMode = 'mantis_conduct';
+      c.hueDriftSpeed = 0;
+    }
+  }
+
+  getCrystalClusterWorldCenter() {
+    const rot = this.heading - Math.PI * 0.5;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const sc = this.scale || 1;
+    const sy = -46 * sc;
+    const out = this._clusterCenterOut;
+    out.x = this.x - sy * sinR;
+    out.y = this.y + sy * cosR;
+    return out;
+  }
+
+  getDominantCrystalHue() {
+    if (!Array.isArray(this.crystalCluster) || this.crystalCluster.length === 0) {
+      return ((154 + (this.hueShift || 0)) % 360 + 360) % 360;
+    }
+    let sinSum = 0;
+    let cosSum = 0;
+    let totalW = 0;
+    for (let i = 0; i < this.crystalCluster.length; i += 1) {
+      const c = this.crystalCluster[i];
+      if (!c) continue;
+      const b = clamp(c.absorbBlend || 0, 0, 1);
+      const curHue = lerpHue(c.baseHue, c.absorbedHue, b);
+      const w = 0.35 + b * 1.45 + (c.isMain ? 0.45 : 0);
+      const rad = (curHue * Math.PI) / 180;
+      sinSum += Math.sin(rad) * w;
+      cosSum += Math.cos(rad) * w;
+      totalW += w;
+    }
+    if (totalW <= 0.001) return 154;
+    return ((Math.atan2(sinSum, cosSum) * 180) / Math.PI + 360) % 360;
+  }
+
+  applyResonanceTone(hue, sat = 74, lit = 52, holdSec = 26, options = {}) {
+    if (this.exitComplete || !Array.isArray(this.crystalCluster) || this.crystalCluster.length === 0) return false;
+
+    const baseHue = typeof hue === 'number'
+      ? ((hue % 360) + 360) % 360
+      : this.getDominantCrystalHue();
+    const targetSat = clamp(Math.round(sat), 12, 86);
+    const targetLit = clamp(Math.round(lit), 10, 62);
+    const duration = clamp(holdSec, 4.0, 55.0);
+    const mode = (options && options.mode) || 'resonance';
+    const maxGlow = clamp(options && typeof options.maxGlow === 'number' ? options.maxGlow : 0.70, 0.30, 0.72);
+    const spreadDeg = options && typeof options.spreadDeg === 'number' ? options.spreadDeg : 8;
+    const count = this.crystalCluster.length;
+    const partialCount = options && typeof options.partialCount === 'number'
+      ? clamp(Math.round(options.partialCount), 1, count)
+      : count;
+
+    const startIdx = partialCount < count ? Math.floor(Math.random() * count) : 0;
+    let applied = false;
+
+    for (let k = 0; k < partialCount; k += 1) {
+      const c = this.crystalCluster[(startIdx + k) % count];
+      if (!c) continue;
+      // Не перебиваем дирижирование Регента и «Живое созвездие»
+      if (
+        c.colorSource === 'encounter' &&
+        (c.ambientMode === 'mantis_conduct' || c.ambientMode === 'constellation') &&
+        (c.absorbHoldTimer || 0) > 0.5
+      ) {
+        continue;
+      }
+
+      const microShift = spreadDeg > 0 ? randomBetween(-spreadDeg, spreadDeg) : 0;
+      const nextHue = ((baseHue + microShift) % 360 + 360) % 360;
+      const goalGlow = clamp(maxGlow - randomBetween(0, 0.08), 0.28, 0.72);
+
+      c.absorbedHue = nextHue;
+      c.absorbedSat = targetSat;
+      c.absorbedLit = targetLit;
+      c.absorbBlend = clamp(Math.max(c.absorbBlend ?? 0, 0.65), 0.65, 1.0);
+      c.absorbHoldTimer = Math.max(c.absorbHoldTimer ?? 0, duration);
+      c.targetGlow = Math.min(0.72, Math.max(c.targetGlow ?? 0.22, goalGlow));
+      c.glow = clamp(Math.max(c.glow ?? 0.25, c.targetGlow * 0.85), 0.28, 0.72);
+      c.colorSource = 'encounter';
+      c.ambientMode = mode;
+      c.hueDriftSpeed = 0;
+      applied = true;
+    }
+
+    return applied;
+  }
+
   updateConstellationReaction(dt, constellationEvent) {
     if (
       constellationEvent &&
@@ -572,17 +700,116 @@ class StickInsect {
       if (item.delay <= 0) {
         const c = item.crystal;
         if (c) {
-          c.absorbedHue = item.hue;
-          c.absorbedSat = 74;
-          c.absorbedLit = 58;
-          c.absorbHoldTimer = Math.max(c.absorbHoldTimer || 0, item.hold);
-          c.targetGlow = Math.max(c.targetGlow || 0.22, item.glow);
-          c.colorSource = 'encounter';
-          c.ambientMode = 'constellation';
-          c.hueDriftSpeed = 0;
+          const nextMode = item.ambientMode || 'constellation';
+          const isHarmonyFamily = nextMode === 'harmony' || nextMode === 'echo_flash';
+          const blockedByHigher =
+            isHarmonyFamily &&
+            c.colorSource === 'encounter' &&
+            (c.ambientMode === 'mantis_conduct' || c.ambientMode === 'constellation') &&
+            (c.absorbHoldTimer || 0) > 0.5;
+          if (!blockedByHigher) {
+            c.absorbedHue = item.hue;
+            c.absorbedSat = item.sat ?? 74;
+            c.absorbedLit = item.lit ?? 58;
+            if (nextMode === 'echo_flash') {
+              c.absorbHoldTimer = item.hold;
+              c.absorbBlend = Math.max(c.absorbBlend || 0, 0.72);
+              c.targetGlow = clamp(item.glow, 0.78, 0.92);
+              c.glow = Math.max(c.glow || 0.25, c.targetGlow * 0.78);
+            } else {
+              c.absorbHoldTimer = Math.max(c.absorbHoldTimer || 0, item.hold);
+              c.targetGlow = nextMode === 'harmony'
+                ? Math.min(0.72, Math.max(c.targetGlow || 0.22, item.glow))
+                : Math.max(c.targetGlow || 0.22, item.glow);
+            }
+            c.colorSource = 'encounter';
+            c.ambientMode = nextMode;
+            c.hueDriftSpeed = 0;
+          }
         }
         this.constellationWaveQueue.splice(i, 1);
       }
+    }
+  }
+
+  updateCrystalHarmonyReaction(dt, harmonyEvent) {
+    if (!harmonyEvent || harmonyEvent.phase !== 'active') return;
+    const isEchoFlash = harmonyEvent.mode === 'echo_flash';
+    const isLeader = harmonyEvent.leader === this;
+
+    if (isEchoFlash) {
+      if (
+        harmonyEvent.activeTarget === this &&
+        harmonyEvent.pulseId &&
+        harmonyEvent.pulseId > this.lastHarmonyPulseId
+      ) {
+        this.lastHarmonyPulseId = harmonyEvent.pulseId;
+        if (this.state !== 'walk_fast' && this.constellationWaveQueue.length <= 18) {
+          const baseHue = typeof harmonyEvent.baseHue === 'number'
+            ? harmonyEvent.baseHue
+            : this.getDominantCrystalHue();
+          const count = this.crystalCluster.length;
+          const mid = (count - 1) * 0.5;
+          const sweepReverse = (harmonyEvent.bounceDir || 1) < 0;
+
+          for (let i = 0; i < count; i += 1) {
+            const c = this.crystalCluster[i];
+            if (!c) continue;
+            const orderIdx = sweepReverse ? (count - 1 - i) : i;
+            const hue = ((baseHue + (i - mid) * 8) % 360 + 360) % 360;
+            this.constellationWaveQueue.push({
+              crystal: c,
+              delay: 0.04 + orderIdx * 0.055,
+              hue,
+              sat: 86,
+              lit: 62,
+              glow: clamp(0.86 + (1 - Math.abs(i - mid) * 0.24) * 0.06, 0.82, 0.92),
+              hold: randomBetween(0.75, 1.05),
+              ambientMode: 'echo_flash'
+            });
+          }
+        }
+      }
+    } else if (harmonyEvent.pulseId && harmonyEvent.pulseId > this.lastHarmonyPulseId) {
+      this.lastHarmonyPulseId = harmonyEvent.pulseId;
+      if (this.state !== 'walk_fast' && this.constellationWaveQueue.length <= 18) {
+        const clPos = this.getCrystalClusterWorldCenter();
+        const dist = isLeader
+          ? 0
+          : Math.hypot((harmonyEvent.originX ?? clPos.x) - clPos.x, (harmonyEvent.originY ?? clPos.y) - clPos.y);
+        const baseDelay = isLeader ? 0.05 : clamp(dist / 520, 0.25, 1.85);
+        const baseHue = typeof harmonyEvent.baseHue === 'number'
+          ? harmonyEvent.baseHue
+          : this.getDominantCrystalHue();
+        const peerHue = isLeader ? baseHue : ((baseHue + 25) % 360);
+        const count = this.crystalCluster.length;
+        const mid = (count - 1) * 0.5;
+
+        for (let i = 0; i < count; i += 1) {
+          const c = this.crystalCluster[i];
+          if (!c) continue;
+          const hue = ((peerHue + (i - mid) * 7) % 360 + 360) % 360;
+          this.constellationWaveQueue.push({
+            crystal: c,
+            delay: baseDelay + i * 0.12,
+            hue,
+            sat: 76,
+            lit: 54,
+            glow: clamp(0.64 + (1 - Math.abs(i - mid) * 0.22) * 0.08, 0.58, 0.72),
+            hold: randomBetween(13.0, 17.5),
+            ambientMode: 'harmony'
+          });
+        }
+      }
+    }
+
+    // В покое мягко покачиваемся в такт перекличке (в deep_hide не просыпаемся)
+    if (this.state === 'idle') {
+      const phaseOffset = isEchoFlash ? ((this.x || 0) * 0.008) : (isLeader ? 0 : 0.5);
+      const phase = (harmonyEvent.swayPhase || 0) + phaseOffset;
+      this.bodySwayOffset = lerp(this.bodySwayOffset, Math.sin(phase) * 3.8, Math.min(1, dt * 4.0));
+      this.bodySurgeOffset = lerp(this.bodySurgeOffset, Math.cos(phase * 2) * 1.1, Math.min(1, dt * 3.5));
+      this.antennaPhase += dt * 1.4;
     }
   }
 
@@ -659,7 +886,9 @@ class StickInsect {
 
       if (c.absorbHoldTimer > 0) {
         c.absorbHoldTimer = Math.max(0, c.absorbHoldTimer - dt);
-        const blendRate = c.colorSource === 'ambient' ? 1.4 : (c.ambientMode === 'constellation' ? 1.7 : 3.8);
+        const blendRate = c.ambientMode === 'echo_flash'
+          ? 6.5
+          : (c.colorSource === 'ambient' ? 1.4 : (c.ambientMode === 'constellation' ? 1.7 : 3.8));
         c.absorbBlend = lerp(c.absorbBlend, 1.0, Math.min(1, dt * blendRate));
 
         if (c.colorSource === 'ambient') {
@@ -672,9 +901,16 @@ class StickInsect {
           }
         }
       } else {
-        const fadeRate = c.ambientMode === 'constellation' ? 0.35 : (c.ambientMode === 'prism' ? 0.55 : 1.15);
+        const fadeRate = c.ambientMode === 'mantis_conduct'
+          ? 0.25
+          : (c.ambientMode === 'resonance' || c.ambientMode === 'harmony')
+            ? 0.32
+            : c.ambientMode === 'echo_flash'
+              ? 0.58
+              : (c.ambientMode === 'constellation' ? 0.35 : (c.ambientMode === 'prism' ? 0.55 : 1.15));
+        const glowFadeRate = c.ambientMode === 'echo_flash' ? 0.72 : 1.1;
         c.absorbBlend = lerp(c.absorbBlend, 0.0, Math.min(1, dt * fadeRate));
-        c.targetGlow = lerp(c.targetGlow, 0.22, Math.min(1, dt * 1.1));
+        c.targetGlow = lerp(c.targetGlow, 0.22, Math.min(1, dt * glowFadeRate));
         if (c.absorbBlend < 0.02) {
           c.colorSource = 'none';
           c.ambientMode = 'none';
@@ -772,7 +1008,32 @@ class StickInsect {
     }
   }
 
-  moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 2.8, allowEdge = false, webZones = []) {
+  rotateBodySmooth(diff, maxTurnRate, dt) {
+    if (dt <= 0) return 0;
+    // Если лапы сильно отстают — корпус чуть притормаживает поворот, давая им переставиться
+    const strainBrake = 1 - clamp(this.legStrain || 0, 0, 1) * 0.42;
+    const effMaxRate = Math.max(0.28, maxTurnRate * strainBrake);
+    const desiredVel = clamp(diff * 2.6, -effMaxRate, effMaxRate);
+    const accelRate = Math.abs(desiredVel) > Math.abs(this.angularVelocity) ? 4.2 : 6.8;
+    this.angularVelocity = lerp(this.angularVelocity, desiredVel, Math.min(1, dt * accelRate));
+
+    if (Math.abs(diff) < 0.004 && Math.abs(this.angularVelocity) < 0.01) {
+      this.angularVelocity = 0;
+      this.turnRateActual = 0;
+      return 0;
+    }
+
+    let step = this.angularVelocity * dt;
+    if (Math.sign(step) === Math.sign(diff) && Math.abs(step) > Math.abs(diff)) {
+      step = diff;
+      this.angularVelocity = 0;
+    }
+    this.heading = normalizeAngle(this.heading + step);
+    this.turnRateActual = Math.abs(step) / dt;
+    return step;
+  }
+
+  moveToward(destX, destY, speed, dt, boundsWidth, boundsHeight, turnSpeed = 1.0, allowEdge = false, webZones = []) {
     const w = Math.max(240, boundsWidth || 1280);
     const h = Math.max(240, boundsHeight || 720);
     const minX = allowEdge ? -140 : 48;
@@ -826,20 +1087,25 @@ class StickInsect {
     }
 
     const moveDist = Math.hypot(steerX, steerY);
-    const prevHeading = this.heading;
 
     if (moveDist > 0.001 && dist > 2) {
       const desired = Math.atan2(steerY, steerX);
       const diff = normalizeAngle(desired - this.heading);
-      this.heading = normalizeAngle(this.heading + diff * Math.min(1, turnSpeed * dt));
+      this.rotateBodySmooth(diff, turnSpeed, dt);
 
-      const step = Math.min(dist, speed * dt);
+      // При большом угле до цели сначала разворачиваем массивный корпус на лапах, потом набираем шаг
+      const absDiff = Math.abs(diff);
+      const turnMoveMul = absDiff <= 0.35
+        ? 1.0
+        : lerp(1.0, 0.16, clamp((absDiff - 0.35) / 1.45, 0, 1));
+      const step = Math.min(dist, speed * turnMoveMul * dt);
       this.x = clamp(this.x + Math.cos(this.heading) * step, minX, maxX);
       this.y = clamp(this.y + Math.sin(this.heading) * step, minY, maxY);
+    } else {
+      this.angularVelocity = lerp(this.angularVelocity, 0, Math.min(1, dt * 8));
+      this.turnRateActual = Math.abs(this.angularVelocity);
     }
 
-    const deltaAngle = Math.abs(normalizeAngle(this.heading - prevHeading));
-    this.turnRateActual = dt > 0 ? deltaAngle / dt : 0;
     return dist;
   }
 
@@ -847,10 +1113,12 @@ class StickInsect {
     const isFast = this.state === 'walk_fast';
     const isWary = this.state === 'walk_wary';
     const isDeepHide = this.state === 'deep_hide' && !this.deepHideAligning;
-    const isMoving = (speedMag > 1.2 || this.deepHideAligning) && !isDeepHide;
+    const isTurning = this.turnRateActual > 0.10;
+    const isMoving = (speedMag > 1.2 || isTurning || this.deepHideAligning) && !isDeepHide;
 
     // В долгом исчезновении лапы плавно вытягиваются в маскировочную позу
     if (isDeepHide) {
+      this.legStrain = 0;
       for (let i = 0; i < this.legConfigs.length; i += 1) {
         const cfg = this.legConfigs[i];
         const leg = this.legs[i];
@@ -865,7 +1133,7 @@ class StickInsect {
     }
 
     if (isMoving) {
-      this.pullCyclePhase += dt * (isFast ? 9.8 : isWary ? 4.2 : 2.9);
+      this.pullCyclePhase += dt * (isFast ? 9.8 : isTurning ? 4.8 : isWary ? 4.2 : 2.9);
     }
     const activeGroup = Math.sin(this.pullCyclePhase) >= 0 ? 0 : 1;
 
@@ -873,25 +1141,49 @@ class StickInsect {
     for (let i = 0; i < this.legs.length; i += 1) {
       if (this.legs[i].stepping) airborneCount += 1;
     }
-    const maxAirborne = isFast ? 3 : 2;
+    const maxAirborne = isFast || isTurning ? 3 : 2;
     const sc = this.scale || 1;
+    const rot = this.heading - Math.PI * 0.5;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const fwdLead = clamp(speedMag / 22, 0, 1);
+    const leadHeading = isTurning
+      ? normalizeAngle(this.heading + (this.angularVelocity || 0) * (isFast ? 0.14 : 0.24))
+      : this.heading;
+    let maxStrain = 0;
 
     for (let i = 0; i < this.legConfigs.length; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
       const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
-      const maxReach = (cfg.seg1 + cfg.seg2) * 0.96 * sc;
+      const segSum = (cfg.seg1 + cfg.seg2) * sc;
+      const maxReach = segSum * 0.96;
+      const hardMaxReach = segSum * 1.04;
+      const minReach = segSum * 0.34 * (1 - this.deepHideBlend * 0.55);
 
-      const driftAmp = isMoving ? (isFast ? 6.0 : 2.4) : 1.0;
+      const driftAmp = isMoving ? (isFast ? 6.0 : 2.2) : 1.0;
       const individualDrift =
         Math.sin(this.time * cfg.freq + cfg.phase) * driftAmp +
-        Math.cos(this.time * (cfg.freq * 0.6) + cfg.phase * 1.4) * (isMoving ? 1.5 : 0.4);
+        Math.cos(this.time * (cfg.freq * 0.6) + cfg.phase * 1.4) * (isMoving ? 1.4 : 0.4);
 
-      const stridePush = isMoving ? (isFast ? 22 : isWary ? 15 : 17) : 0;
+      const stridePush = isMoving ? (isFast ? 22 : isWary ? 15 : 17) * fwdLead : 0;
       const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush, individualDrift, this.deepHideBlend);
+      const goalIdeal = isTurning
+        ? this.computeIdealFoot(cfg, this.x, this.y, leadHeading, stridePush, individualDrift, this.deepHideBlend)
+        : ideal;
+
+      // Ограничиваем целевую точку шага комфортным радиусом от бедра
+      const gdx = goalIdeal.x - hipWorld.x;
+      const gdy = goalIdeal.y - hipWorld.y;
+      const gDist = Math.hypot(gdx, gdy);
+      if (gDist > maxReach * 0.94) {
+        const gk = (maxReach * 0.94) / gDist;
+        goalIdeal.x = hipWorld.x + gdx * gk;
+        goalIdeal.y = hipWorld.y + gdy * gk;
+      }
 
       if (leg.stepping) {
-        const rateMul = leg.urgent ? 3.2 : isFast ? 2.75 : isWary ? 1.2 : 0.96;
+        const rateMul = leg.urgent ? 3.2 : isFast ? 2.75 : isTurning ? 1.55 : isWary ? 1.2 : 0.96;
         leg.stepProgress = Math.min(1, leg.stepProgress + dt * cfg.stepRate * rateMul);
         const p = leg.stepProgress;
         const smooth = isFast
@@ -901,8 +1193,9 @@ class StickInsect {
         const perpX = -Math.sin(this.heading) * arc;
         const perpY = Math.cos(this.heading) * arc;
 
-        leg.goalX = lerp(leg.goalX, ideal.x, Math.min(1, dt * (isFast ? 10 : 6)));
-        leg.goalY = lerp(leg.goalY, ideal.y, Math.min(1, dt * (isFast ? 10 : 6)));
+        const goalFollow = isFast ? 12 : isTurning ? 10 : 6;
+        leg.goalX = lerp(leg.goalX, goalIdeal.x, Math.min(1, dt * goalFollow));
+        leg.goalY = lerp(leg.goalY, goalIdeal.y, Math.min(1, dt * goalFollow));
 
         leg.footX = leg.startX + (leg.goalX - leg.startX) * smooth + perpX;
         leg.footY = leg.startY + (leg.goalY - leg.startY) * smooth + perpY;
@@ -920,23 +1213,44 @@ class StickInsect {
       } else {
         const hipToFoot = Math.hypot(leg.footX - hipWorld.x, leg.footY - hipWorld.y);
         const drift = Math.hypot(ideal.x - leg.footX, ideal.y - leg.footY);
+        const localFootX = ((leg.footX - this.x) * cosR + (leg.footY - this.y) * sinR) / sc;
         const isOverstretched = hipToFoot > maxReach;
-        const threshold = (isFast ? 24 : isWary ? 32 : cfg.stepThreshold) * sc;
-        const groupReady = cfg.pairGroup === activeGroup || drift > threshold * 1.3;
+        const isCrossedBody = this.deepHideBlend < 0.35 && (localFootX * cfg.side < 8);
+        const isCramped = hipToFoot < minReach || isCrossedBody;
+        const threshold = (isFast ? 24 : isWary ? 32 : cfg.stepThreshold) * sc * (isTurning ? 0.68 : 1.0);
 
-        if (isOverstretched || (drift > threshold && groupReady && airborneCount < maxAirborne)) {
+        const legStrain = (isOverstretched || isCramped)
+          ? 1.0
+          : clamp((drift / Math.max(1, threshold) - 0.85) / 1.15, 0, 1);
+        if (legStrain > maxStrain) maxStrain = legStrain;
+
+        const groupReady = cfg.pairGroup === activeGroup || drift > threshold * 1.25;
+        if (isOverstretched || isCramped || (drift > threshold && groupReady && airborneCount < maxAirborne)) {
           leg.stepping = true;
-          leg.urgent = isOverstretched;
+          leg.urgent = isOverstretched || isCramped;
           leg.stepProgress = 0;
           leg.startX = leg.footX;
           leg.startY = leg.footY;
-          leg.goalX = ideal.x;
-          leg.goalY = ideal.y;
-          leg.arcSide = cfg.side * (isFast ? 8.5 : 6.2);
+          leg.goalX = goalIdeal.x;
+          leg.goalY = goalIdeal.y;
+          // Отрицательный знак от cfg.side выносит дугу переноса наружу от корпуса
+          leg.arcSide = -cfg.side * (isFast ? 7.5 : 5.5);
           airborneCount += 1;
         }
       }
+
+      // Жёсткий предел длины лапы от перерастяжения
+      const fdx = leg.footX - hipWorld.x;
+      const fdy = leg.footY - hipWorld.y;
+      const fDist = Math.hypot(fdx, fdy);
+      if (fDist > hardMaxReach) {
+        const k = hardMaxReach / fDist;
+        leg.footX = hipWorld.x + fdx * k;
+        leg.footY = hipWorld.y + fdy * k;
+      }
     }
+
+    this.legStrain = lerp(this.legStrain || 0, maxStrain, Math.min(1, dt * 8));
   }
 
   resize(width, height) {
@@ -1007,7 +1321,7 @@ class StickInsect {
       this.deepHideBlend = lerp(this.deepHideBlend, 0, Math.min(1, dt * 3));
       this.time += dt * 0.9;
       this.activityBlend = lerp(this.activityBlend, 0.35, Math.min(1, dt * 3));
-      const dist = this.moveToward(this.targetX, this.targetY, 34, dt, w, h, 3.2, true);
+      const dist = this.moveToward(this.targetX, this.targetY, 34, dt, w, h, 1.15, true);
       if (dist <= 12) {
         this.isEntering = false;
         this.chooseAutonomousState(w, h, avoidZones);
@@ -1025,7 +1339,8 @@ class StickInsect {
       this.deepHideBlend = lerp(this.deepHideBlend, 0, Math.min(1, dt * 3));
       this.time += dt * 1.1;
       this.activityBlend = lerp(this.activityBlend, 0.25, Math.min(1, dt * 3));
-      const dist = this.moveToward(this.exitTargetX ?? this.x, this.exitTargetY ?? h + 135, 46, dt, w, h, 3.8, true);
+      const exitSpeed = 46 * (1 - this.deepHideBlend * 0.6);
+      const dist = this.moveToward(this.exitTargetX ?? this.x, this.exitTargetY ?? h + 135, exitSpeed, dt, w, h, 1.1, true);
       const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
       this.updateLegPhysics(dt, speedMag);
       if (dist <= 12 || this.y > h + 120) {
@@ -1052,8 +1367,7 @@ class StickInsect {
 
       const angToMantis = Math.atan2(mantis.y - this.y, mantis.x - this.x);
       const diffM = normalizeAngle(angToMantis - this.heading);
-      this.heading = normalizeAngle(this.heading + diffM * Math.min(1, dt * 2.6));
-      this.turnRateActual = dt > 0 ? Math.abs(diffM * Math.min(1, dt * 2.6)) / dt : 0;
+      this.rotateBodySmooth(diffM, 0.95, dt);
 
       // Синхронное покачивание корпусом в такт Регенту
       const mantisSway = Math.sin(mantis.swayPhase || this.time * 3.2);
@@ -1100,7 +1414,7 @@ class StickInsect {
       this.activityBlend = lerp(this.activityBlend, 0.95, Math.min(1, dt * 5));
       this.time += dt * 2.4;
 
-      const dist = this.moveToward(this.targetX, this.targetY, 108 * pullFactor, dt, w, h, 5.6, false, avoidZones);
+      const dist = this.moveToward(this.targetX, this.targetY, 108 * pullFactor, dt, w, h, 2.1, false, avoidZones);
       this.bodySurgeOffset = lerp(this.bodySurgeOffset, Math.sin(this.pullCyclePhase * 2) * 4.5, Math.min(1, dt * 10));
       this.bodySwayOffset = lerp(this.bodySwayOffset, Math.cos(this.pullCyclePhase) * 3.4, Math.min(1, dt * 10));
 
@@ -1115,7 +1429,7 @@ class StickInsect {
       this.bodySurgeOffset = lerp(this.bodySurgeOffset, Math.sin(this.pullCyclePhase * 2) * 2.2, Math.min(1, dt * 5));
       this.bodySwayOffset = lerp(this.bodySwayOffset, Math.sin(this.time * 1.4) * 1.6, Math.min(1, dt * 5));
 
-      const dist = this.moveToward(this.targetX, this.targetY, 22 * pullFactor, dt, w, h, 2.5, false, avoidZones);
+      const dist = this.moveToward(this.targetX, this.targetY, 22 * pullFactor, dt, w, h, 0.85, false, avoidZones);
       if (dist <= 16) {
         this.state = 'deep_hide';
         this.deepHideAligning = true;
@@ -1132,16 +1446,15 @@ class StickInsect {
       if (this.deepHideAligning) {
         // Плавно разворачиваемся головой вниз (Math.PI * 0.5) с переступом лап
         const diff = normalizeAngle(Math.PI * 0.5 - this.heading);
-        const maxTurn = 0.85 * dt; // спокойная равномерная скорость разворота
-        if (Math.abs(diff) <= maxTurn) {
+        this.rotateBodySmooth(diff, 0.85, dt);
+        if (Math.abs(normalizeAngle(Math.PI * 0.5 - this.heading)) <= 0.025) {
           this.heading = Math.PI * 0.5;
           this.deepHideAligning = false;
+          this.angularVelocity = 0;
           this.turnRateActual = 0;
-        } else {
-          this.heading = normalizeAngle(this.heading + Math.sign(diff) * maxTurn);
-          this.turnRateActual = maxTurn / Math.max(dt, 0.001);
         }
       } else {
+        this.angularVelocity = 0;
         this.turnRateActual = 0;
       }
 
@@ -1167,7 +1480,7 @@ class StickInsect {
       this.bodySwayOffset = lerp(this.bodySwayOffset, Math.cos(this.bodySurgePhase * 0.5) * 3.5, Math.min(1, dt * 6));
 
       const effectiveSpeed = (24 + surgeWave * 11) * pullFactor;
-      const dist = this.moveToward(this.targetX, this.targetY, Math.max(8, effectiveSpeed), dt, w, h, 2.8, false, avoidZones);
+      const dist = this.moveToward(this.targetX, this.targetY, Math.max(8, effectiveSpeed), dt, w, h, 1.05, false, avoidZones);
 
       if (dist <= 12 || this.stateTimer <= 0) {
         this.chooseAutonomousState(w, h, avoidZones);
@@ -1178,7 +1491,7 @@ class StickInsect {
       this.bodySurgeOffset = lerp(this.bodySurgeOffset, Math.sin(this.pullCyclePhase * 2) * 2.6, Math.min(1, dt * 5));
       this.bodySwayOffset = lerp(this.bodySwayOffset, Math.sin(this.time * 1.4) * 1.8, Math.min(1, dt * 5));
 
-      const dist = this.moveToward(this.targetX, this.targetY, 19 * pullFactor, dt, w, h, 2.2, false, avoidZones);
+      const dist = this.moveToward(this.targetX, this.targetY, 19 * pullFactor, dt, w, h, 0.8, false, avoidZones);
       if (dist <= 12 || this.stateTimer <= 0) {
         this.chooseAutonomousState(w, h, avoidZones);
       }
@@ -1187,7 +1500,8 @@ class StickInsect {
       this.time += dt * 0.4;
       this.bodySurgeOffset = lerp(this.bodySurgeOffset, Math.sin(this.time * 1.1) * 1.2, Math.min(1, dt * 4));
       this.bodySwayOffset = lerp(this.bodySwayOffset, Math.cos(this.time * 0.9) * 1.4, Math.min(1, dt * 4));
-      this.turnRateActual = 0;
+      this.angularVelocity = lerp(this.angularVelocity, 0, Math.min(1, dt * 6));
+      this.turnRateActual = Math.abs(this.angularVelocity);
 
       if (this.isPointInWebZone(this.x, this.y, webZones, 30)) {
         this.state = 'walk_slow';
@@ -1200,6 +1514,7 @@ class StickInsect {
 
     const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
     this.updateLegPhysics(dt, speedMag);
+    this.updateCrystalHarmonyReaction(dt, context.crystalHarmonyEvent || null);
     this.updateConstellationReaction(dt, context.constellationEvent || null);
     this.updateFireflyCrystalReaction(dt, context.fireflies || null, context.moths || null);
     this.updateAmbientCrystalEvents(dt);

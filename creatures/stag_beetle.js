@@ -88,6 +88,17 @@ class StagBeetle {
     this.beaconGlowStrength = 0; // мягкое свечение между рогами при подлёте светлячков
     this.beaconGlowHue = 55;
 
+    // Перекраска рогов/спинки от Кристала («Кристальний резонанс») и Провідника («Підживлення маяка»)
+    this.hornOverrideHue = 154;
+    this.hornOverrideSat = 68;
+    this.hornOverrideLit = 44;
+    this.hornOverrideTimer = 0;
+    this.hornOverrideBlend = 0;
+    this.hornOverrideSource = null; // 'resonance' | 'beacon' | null
+    this.resonancePulseTimer = 0;
+    this.crystalResonanceCheckTimer = randomBetween(2.0, 3.5);
+    this.crystalResonanceCooldown = randomBetween(4, 8);
+
     // Сюжет «Запугивание паука»
     this.threatBlend = 0; // 0 = обычный цвет рогов, 1 = красно-бурый
     this.threatTargetSpider = null; // паук, которого жук сейчас пугает
@@ -110,6 +121,7 @@ class StagBeetle {
     this.webClearedInFlight = false;
     this.cleanupSweepMode = false;
     this.exitAfterCleanup = false;
+    this.crawlWebCheckTimer = 0;
 
     this.targetX = this.x;
     this.targetY = this.y;
@@ -278,9 +290,17 @@ class StagBeetle {
     this.wingsOpenBlend = 0;
     this.flightHeight = 0;
     this.flightSpeed = 0;
-    this.flightWebQueue = [];
+    this.flightWebQueue.length = 0;
     this.brightenTarget = 0;
     this.flightTargetWeb = null;
+    this.threatTargetSpider = null;
+    this.pendingFlightAfterHide = false;
+    this.crawlWebCheckTimer = 0;
+    this.hornOverrideTimer = 0;
+    this.hornOverrideBlend = 0;
+    this.hornOverrideSource = null;
+    this.resonancePulseTimer = 0;
+    this.crystalResonanceCheckTimer = randomBetween(2.0, 3.5);
     this.state = 'idle';
     this.rollMorph();
 
@@ -299,6 +319,13 @@ class StagBeetle {
     this.isExiting = true;
     this.exitComplete = false;
     this.flightTargetWeb = null;
+    this.flightWebQueue.length = 0;
+    this.threatTargetSpider = null;
+    this.pendingFlightAfterHide = false;
+    this.cleanupSweepMode = false;
+    this.exitAfterCleanup = false;
+    this.resonancePulseTimer = 0;
+    this.crawlWebCheckTimer = 0;
     this.exitTargetX = -68 - randomBetween(0, 45);
     this.exitTargetY = Math.max(80, h - randomBetween(24, 68));
     this.state = 'crawl_bottom';
@@ -365,60 +392,72 @@ class StagBeetle {
   collectActiveWebs(context = {}, options = {}) {
     const webs = this._tmpWebs;
     webs.length = 0;
+
     const gs = context.gentleSpider;
+    const as = context.acidSpider;
+    const hasCustom = Boolean(gs && !gs.exitComplete && gs.customWeb && gs.customWeb.active);
+    const hasHunter = Boolean(as && !as.exitComplete && Array.isArray(as.webs) && as.webs.length > 0);
+    const hasCreated = Boolean(Array.isArray(context.createdWebs) && context.createdWebs.length > 0);
+    if (!hasCustom && !hasHunter && !hasCreated) {
+      return webs;
+    }
+
     const includeHomeZone = Boolean(options.includeHomeCornerZone || this.cleanupSweepMode);
     const cornerSafeR = this.getCornerWebSafeRadius(gs);
+    const checkCorner = !includeHomeZone && cornerSafeR > 0;
+    const cornerLimit = cornerSafeR + 18;
     const cornerOx = gs?.cornerWeb?.x ?? 0;
     const cornerOy = gs?.cornerWeb?.y ?? 0;
-    const isInHomeCorner = (wx, wy) => !includeHomeZone && cornerSafeR > 0 && Math.hypot(wx - cornerOx, wy - cornerOy) < cornerSafeR + 18;
 
-    if (gs && !gs.exitComplete) {
-      if (gs.customWeb && gs.customWeb.active) {
-        const w = gs.customWeb;
+    if (hasCustom) {
+      const w = gs.customWeb;
+      const wx = w.centerX ?? w.x;
+      const wy = w.centerY ?? w.y;
+      if (!checkCorner || Math.hypot(wx - cornerOx, wy - cornerOy) >= cornerLimit) {
+        webs.push({
+          x: wx,
+          y: wy,
+          radius: w.radius ?? 85,
+          type: 'custom',
+          ref: w,
+          owner: gs
+        });
+      }
+    }
+
+    if (hasHunter) {
+      for (let i = 0; i < as.webs.length; i += 1) {
+        const w = as.webs[i];
+        if (!w) continue;
         const wx = w.centerX ?? w.x;
         const wy = w.centerY ?? w.y;
-        if (!isInHomeCorner(wx, wy)) {
+        if (!checkCorner || Math.hypot(wx - cornerOx, wy - cornerOy) >= cornerLimit) {
           webs.push({
             x: wx,
             y: wy,
-            radius: w.radius ?? 85,
-            type: 'custom',
+            radius: w.radius ?? 90,
+            type: 'hunter',
             ref: w,
-            owner: gs
+            owner: as
           });
         }
       }
     }
 
-    const as = context.acidSpider;
-    if (as && !as.exitComplete && Array.isArray(as.webs)) {
-      for (let i = 0; i < as.webs.length; i += 1) {
-        const w = as.webs[i];
-        if (w) {
-          const wx = w.centerX ?? w.x;
-          const wy = w.centerY ?? w.y;
-          if (!isInHomeCorner(wx, wy)) {
-            webs.push({
-              x: wx,
-              y: wy,
-              radius: w.radius ?? 90,
-              type: 'hunter',
-              ref: w,
-              owner: as
-            });
-          }
-        }
-      }
-    }
-
-    if (Array.isArray(context.createdWebs)) {
+    if (hasCreated) {
       for (let i = 0; i < context.createdWebs.length; i += 1) {
         const w = context.createdWebs[i];
         if (!w || w.isHomeCornerWeb || typeof w.x !== 'number' || typeof w.y !== 'number') continue;
         if ((w.progress ?? 1) <= 0.12) continue;
-        if (isInHomeCorner(w.x, w.y)) continue;
+        if (checkCorner && Math.hypot(w.x - cornerOx, w.y - cornerOy) < cornerLimit) continue;
         const rawRef = w.ref || w;
-        const alreadyAdded = webs.some((item) => item.ref === rawRef);
+        let alreadyAdded = false;
+        for (let j = 0; j < webs.length; j += 1) {
+          if (webs[j].ref === rawRef) {
+            alreadyAdded = true;
+            break;
+          }
+        }
         if (!alreadyAdded) {
           webs.push({
             x: w.x,
@@ -545,7 +584,12 @@ class StagBeetle {
           this.webClearedInFlight = true;
         }
         if (Array.isArray(this.flightWebQueue) && this.flightWebQueue.length > 0) {
-          this.flightWebQueue = this.flightWebQueue.filter((item) => item && item.ref !== web.ref);
+          for (let j = this.flightWebQueue.length - 1; j >= 0; j -= 1) {
+            const item = this.flightWebQueue[j];
+            if (!item || item.ref === web.ref) {
+              this.flightWebQueue.splice(j, 1);
+            }
+          }
         }
       }
     }
@@ -597,8 +641,9 @@ class StagBeetle {
       return;
     }
 
-    // Если жук спрятан за гранью — сначала тяжело вылезает на экран, потом взлетает
+    // Если жук спрятан за гранью — выходим на экран, а свечение плавно угасает в update()
     if (this.state === 'edge_hide' || this.state === 'entering_hide') {
+      this.resonancePulseTimer = 0;
       this.pendingFlightAfterHide = true;
       this.state = 'exiting_hide';
       this.targetX = clamp(this.x, this.margin, w - this.margin);
@@ -715,6 +760,7 @@ class StagBeetle {
     }
 
     if (this.state === 'edge_hide' || this.state === 'entering_hide') {
+      this.resonancePulseTimer = 0;
       this.pendingFlightAfterHide = true;
       this.state = 'exiting_hide';
       this.targetX = clamp(this.x, this.margin, w - this.margin);
@@ -1180,6 +1226,122 @@ class StagBeetle {
     return false;
   }
 
+  applyHornColorOverride(hue, durationSec = 38, options = {}) {
+    if (this.exitComplete || this.isExiting) return false;
+    const cleanHue = ((hue % 360) + 360) % 360;
+    const src = (options && options.source) || 'resonance';
+    // Заряд маяка от Провідника не перебивается пассивным резонансом
+    if (src === 'resonance' && this.hornOverrideSource === 'beacon' && this.hornOverrideTimer > 1.0) {
+      return false;
+    }
+    this.hornOverrideHue = cleanHue;
+    this.hornOverrideSat = clamp(options && typeof options.sat === 'number' ? options.sat : 68, 20, 86);
+    this.hornOverrideLit = clamp(options && typeof options.lit === 'number' ? options.lit : 44, 26, 62);
+    this.hornOverrideTimer = Math.max(this.hornOverrideTimer || 0, clamp(durationSec, 8, 60));
+    this.hornOverrideSource = src;
+    this.resonancePulseTimer = Math.max(this.resonancePulseTimer || 0, 3.8);
+    this.beaconGlowHue = cleanHue;
+    return true;
+  }
+
+  updateCrystalResonance(dt, context = {}) {
+    if (this.hornOverrideTimer > 0) {
+      this.hornOverrideTimer = Math.max(0, this.hornOverrideTimer - dt);
+    }
+    if (this.resonancePulseTimer > 0) {
+      this.resonancePulseTimer = Math.max(0, this.resonancePulseTimer - dt);
+      this.hornPulsePhase += dt * 2.4;
+    }
+    const targetBlend = this.hornOverrideTimer > 0 ? 1.0 : 0.0;
+    const blendRate = targetBlend > this.hornOverrideBlend ? 2.6 : 0.45;
+    this.hornOverrideBlend = lerp(this.hornOverrideBlend, targetBlend, Math.min(1, dt * blendRate));
+    if (this.hornOverrideTimer <= 0 && this.hornOverrideBlend < 0.004) {
+      this.hornOverrideBlend = 0;
+      this.hornOverrideSource = null;
+    }
+
+    if (this.crystalResonanceCooldown > 0) {
+      this.crystalResonanceCooldown = Math.max(0, this.crystalResonanceCooldown - dt);
+    }
+
+    if (this.isEntering || this.isExiting || this.exitComplete || this.crystalResonanceCooldown > 0) {
+      return;
+    }
+    const canResonate =
+      this.state === 'idle' ||
+      this.state === 'crawl_bottom' ||
+      this.state === 'edge_hide';
+    if (!canResonate) return;
+
+    this.crystalResonanceCheckTimer -= dt;
+    if (this.crystalResonanceCheckTimer > 0) return;
+    this.crystalResonanceCheckTimer = randomBetween(3.0, 4.2);
+
+    const sticks = context.stickInsects;
+    if (!Array.isArray(sticks) || sticks.length === 0) return;
+
+    const hornPos = this.getHornWorldPos();
+    let bestStick = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < sticks.length; i += 1) {
+      const st = sticks[i];
+      if (!st || st.exitComplete || st.isEntering || st.isExiting || st.state === 'walk_fast') continue;
+      const clPos = typeof st.getCrystalClusterWorldCenter === 'function'
+        ? st.getCrystalClusterWorldCenter()
+        : { x: st.x, y: st.y };
+      const d = Math.hypot(clPos.x - hornPos.x, clPos.y - hornPos.y);
+      if (d > 420) continue;
+      // Приоритет — Кристал, у которого друза уже светится каким-то цветом
+      let hasColor = false;
+      if (Array.isArray(st.crystalCluster)) {
+        for (let k = 0; k < st.crystalCluster.length; k += 1) {
+          if ((st.crystalCluster[k]?.absorbBlend || 0) > 0.25) {
+            hasColor = true;
+            break;
+          }
+        }
+      }
+      const score = d - (hasColor ? 160 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        bestStick = st;
+      }
+    }
+
+    if (!bestStick) return;
+
+    const duration = randomBetween(30, 45);
+    if (this.isAlbino) {
+      // Альбинос передаёт друзе Кристала свой рубиново-бордовый оттенок
+      if (typeof bestStick.applyResonanceTone === 'function') {
+        const applied = bestStick.applyResonanceTone(
+          randomBetween(346, 358),
+          80,
+          50,
+          duration,
+          { mode: 'resonance', maxGlow: 0.72, spreadDeg: 10 }
+        );
+        if (applied) {
+          this.resonancePulseTimer = 3.8;
+          this.beaconGlowHue = 352;
+          this.crystalResonanceCooldown = randomBetween(70, 120);
+        }
+      }
+    } else {
+      // Обычный Ліквідатор перенимает ведущий цвет друзы Кристала (если друза была тусклой — пробуждаем её)
+      const domHue = typeof bestStick.getDominantCrystalHue === 'function'
+        ? bestStick.getDominantCrystalHue()
+        : 154;
+      if (this.applyHornColorOverride(domHue, duration, { source: 'resonance', sat: 82, lit: 52 })) {
+        if (typeof bestStick.applyResonanceTone === 'function') {
+          bestStick.applyResonanceTone(domHue, 80, 56, 10, { mode: 'resonance', maxGlow: 0.72, spreadDeg: 8 });
+        }
+        this.crystalResonanceCooldown = randomBetween(70, 120);
+      }
+    }
+  }
+
   update(dt, _cursorX, _cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
     if (this.time > TIME_WRAP) this.time %= TIME_WRAP;
@@ -1266,15 +1428,44 @@ class StagBeetle {
       }
       if (nearCount > 0) {
         beaconTargetStrength = clamp(0.45 + nearCount * 0.22, 0, 1);
-        const avgHue = ((Math.atan2(sinSum, cosSum) * 180) / Math.PI + 360) % 360;
-        this.beaconGlowHue = lerpHue(this.beaconGlowHue, avgHue, Math.min(1, dt * 3.0));
+        if (!(this.hornOverrideSource === 'beacon' && this.hornOverrideTimer > 0)) {
+          const avgHue = ((Math.atan2(sinSum, cosSum) * 180) / Math.PI + 360) % 360;
+          this.beaconGlowHue = lerpHue(this.beaconGlowHue, avgHue, Math.min(1, dt * 3.0));
+        }
       }
     }
+    this.updateCrystalResonance(dt, context);
+
+    if (isHidden) {
+      if (this.hornOverrideSource === 'beacon' && this.hornOverrideTimer > 0) {
+        beaconTargetStrength = Math.max(beaconTargetStrength, 0.56);
+        this.beaconGlowHue = lerpHue(this.beaconGlowHue, this.hornOverrideHue, Math.min(1, dt * 3.0));
+      }
+      if (this.resonancePulseTimer > 0) {
+        const resPulse = clamp(this.resonancePulseTimer / 3.8, 0, 1);
+        beaconTargetStrength = Math.max(beaconTargetStrength, 0.78 * resPulse);
+        if (this.hornOverrideTimer > 0) {
+          this.beaconGlowHue = lerpHue(this.beaconGlowHue, this.hornOverrideHue, Math.min(1, dt * 4.0));
+        }
+      } else if (this.hornOverrideBlend > 0.15) {
+        beaconTargetStrength = Math.max(beaconTargetStrength, 0.28 * this.hornOverrideBlend);
+        this.beaconGlowHue = lerpHue(this.beaconGlowHue, this.hornOverrideHue, Math.min(1, dt * 2.5));
+      }
+      // Масштабируем на hideBlend, чтобы огонёк плавно проявлялся по мере погружения в засаду
+      beaconTargetStrength *= clamp(this.hideBlend, 0, 1);
+    } else {
+      beaconTargetStrength = 0;
+    }
+
+    const beaconFadeRate = beaconTargetStrength > this.beaconGlowStrength ? 1.4 : 1.8;
     this.beaconGlowStrength = lerp(
       this.beaconGlowStrength,
       beaconTargetStrength,
-      Math.min(1, dt * (beaconTargetStrength > this.beaconGlowStrength ? 2.4 : 3.2))
+      Math.min(1, dt * beaconFadeRate)
     );
+    if (!isHidden && this.beaconGlowStrength < 0.004) {
+      this.beaconGlowStrength = 0;
+    }
 
     // Плавные переходы цвета в рогах: при ходьбе быстрее, в покое медленнее
     const isWalking = this.isEntering || this.isExiting || this.state === 'crawl_bottom' || this.state === 'passive_web_crawl';
@@ -1566,7 +1757,13 @@ class StagBeetle {
       this.applyPeerAvoidance(dt, w, h, context, false);
     }
     if (this.state === 'crawl_bottom' || this.state === 'passive_web_crawl') {
-      this.clearWebsOnPath(context, 0.7);
+      this.crawlWebCheckTimer -= dt;
+      if (this.crawlWebCheckTimer <= 0) {
+        this.crawlWebCheckTimer = 0.22;
+        this.clearWebsOnPath(context, 0.7);
+      }
+    } else {
+      this.crawlWebCheckTimer = 0;
     }
     this.keepOutsideCornerWeb(context.gentleSpider, w, h);
 
@@ -1585,8 +1782,11 @@ class StagBeetle {
     const pulseWave = 0.5 + 0.5 * Math.sin(this.hornPulsePhase);
     const hideWave = Math.pow(0.5 + 0.5 * Math.sin(this.hidePulsePhase), 1.6);
     const hideBoost = clamp(this.hideBlend, 0, 1) * hideWave;
-    const hornBoost = Math.max(this.hornPulseStrength * pulseWave, hideBoost * 1.25);
-    const hideSatBoost = hideBoost * 24;
+    const ovBlend = clamp(this.hornOverrideBlend || 0, 0, 1);
+    const resPulse = clamp((this.resonancePulseTimer || 0) / 3.8, 0, 1);
+    const resonanceBoost = ovBlend * (0.36 + 0.34 * pulseWave) + resPulse * 0.65;
+    const hornBoost = Math.max(this.hornPulseStrength * pulseWave, hideBoost * 1.25, resonanceBoost);
+    const hideSatBoost = hideBoost * 24 + ovBlend * 14;
 
     ctx.save();
     ctx.lineCap = 'round';
@@ -1813,7 +2013,9 @@ class StagBeetle {
         ctx.quadraticCurveTo(0, sy - 1.4, sw, sy);
         ctx.stroke();
 
-        ctx.strokeStyle = hslToString(segHues[s], isAlbino ? 66 : 72, isAlbino ? 72 : 62, 0.42 * eOpen);
+        const ovBack = clamp(this.hornOverrideBlend || 0, 0, 1);
+        const segHue = ovBack > 0.01 ? lerpHue(segHues[s], this.hornOverrideHue, ovBack * 0.85) : segHues[s];
+        ctx.strokeStyle = hslToString(segHue, isAlbino ? 66 : 72, isAlbino ? 72 : 62, 0.42 * eOpen);
         ctx.lineWidth = 0.65;
         ctx.beginPath();
         ctx.moveTo(-sw * 0.82, sy + 0.8);
@@ -2073,6 +2275,19 @@ class StagBeetle {
       let tipSat = lerp(fromPal.sat, toPal.sat, tipT);
       let tipLit = lerp(fromPal.lit, toPal.lit, tipT);
 
+      // Перекраска от резонанса с Кристалом или «Підживлення маяка» (угроза перекрывает её ниже)
+      const ov = clamp(this.hornOverrideBlend || 0, 0, 1);
+      if (ov > 0.01) {
+        const ovHue = this.hornOverrideHue ?? baseHue;
+        const ovTipHue = (ovHue + 10) % 360;
+        baseHue = lerpHue(baseHue, ovHue, ov);
+        baseSat = lerp(baseSat, this.hornOverrideSat ?? 68, ov);
+        baseLit = lerp(baseLit, this.hornOverrideLit ?? 44, ov);
+        tipHue = lerpHue(tipHue, ovTipHue, ov);
+        tipSat = lerp(tipSat, clamp((this.hornOverrideSat ?? 68) + 8, 20, 90), ov);
+        tipLit = lerp(tipLit, clamp((this.hornOverrideLit ?? 44) + 12, 34, 70), ov);
+      }
+
       // При запугивании паука рога наливаются глубоким красно-бурым оттенком
       if (thr > 0.01) {
         baseHue = lerpHue(baseHue, isAlbino ? 356 : 6, thr);
@@ -2212,8 +2427,8 @@ class StagBeetle {
       ctx.restore();
     }
 
-    // 2.8. Небольшое мягкое свечение между рогами в цвет подлетевших светлячков (в маскировке)
-    if (this.beaconGlowStrength > 0.02) {
+    // 2.8. Мягкое свечение между рогами: плавно появляется в засаде и плавно угасает при выходе
+    if (this.beaconGlowStrength > 0.01) {
       const sprite = getGlowSprite(this.beaconGlowHue);
       if (sprite) {
         const pulse = 0.78 + 0.22 * Math.sin(this.hidePulsePhase);

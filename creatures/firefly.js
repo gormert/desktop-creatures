@@ -3,6 +3,7 @@ const {
   clamp,
   randomBetween,
   normalizeAngle,
+  lerpHue,
   closestPointOnSegment,
   closestPointOnQuadCurve,
   getGlowSprite: getFireflyGlowSprite
@@ -246,6 +247,10 @@ this.gratitudeTarget = null;
     this.eventInspectTarget = null;
     this.constellationGlowBoost = 0;
     this.hornBeaconTarget = null;
+    this.mantisConduct = null;
+    this.gratitudeTarget = null;
+    this.gratitudeTimer = 0;
+    this.socialTarget = null;
   }
 
   spawnFlightSpark() {
@@ -447,8 +452,7 @@ startGratitudeOrbit(spider) {
   beginConsumeFade(boundsWidth = 1280, boundsHeight = 720) {
     if (this.isHidden || this.isConsumed) return;
     this.clearEntanglementState();
-    this.eventInspectTimer = 0;
-    this.eventInspectTarget = null;
+    this.calmAlertFlashes();
     this.isConsumed = true;
     this.consumeFadeTimer = this.consumeFadeDuration;
     this._pendingBoundsW = Math.max(200, boundsWidth || 1280);
@@ -599,24 +603,32 @@ startGratitudeOrbit(spider) {
     const ey = ev.y;
     if (typeof ex !== 'number' || typeof ey !== 'number') return;
 
-    const candidates = fireflies
-      .filter(
-        (f) =>
-          f &&
-          !f.isHidden &&
-          !f.isConsumed &&
-          !f.isTangled &&
-          f.eventInspectCooldown <= 0 &&
-          Math.hypot(f.x - ex, f.y - ey) <= EVENT_CURIOSITY_RADIUS
-      )
-      .sort((a, b) => Math.hypot(a.x - ex, a.y - ey) - Math.hypot(b.x - ex, b.y - ey));
-
-    if (candidates.length < 2) return;
-
-    const chosen = candidates.slice(0, 2);
-    if (!chosen.includes(this)) return;
-
+    // Помечаем событие обработанным сразу, чтобы невыбранные Вогники не перебирали массив каждый кадр
     this.lastHandledEventId = ev.id;
+
+    let best1 = null;
+    let best1Dist = Infinity;
+    let best2 = null;
+    let best2Dist = Infinity;
+
+    for (let i = 0; i < fireflies.length; i += 1) {
+      const f = fireflies[i];
+      if (!f || f.isHidden || f.isConsumed || f.isTangled || f.eventInspectCooldown > 0) continue;
+      const d = Math.hypot(f.x - ex, f.y - ey);
+      if (d > EVENT_CURIOSITY_RADIUS) continue;
+      if (d < best1Dist) {
+        best2 = best1;
+        best2Dist = best1Dist;
+        best1 = f;
+        best1Dist = d;
+      } else if (d < best2Dist) {
+        best2 = f;
+        best2Dist = d;
+      }
+    }
+
+    if (!best2 || (best1 !== this && best2 !== this)) return;
+
     const safeW = Math.max(this.margin + 10, (boundsWidth || 1280) - this.margin);
     const safeH = Math.max(this.margin + 10, (boundsHeight || 720) - this.margin);
     const orbitAng = randomBetween(0, Math.PI * 2);
@@ -626,7 +638,7 @@ startGratitudeOrbit(spider) {
     this.eventInspectTarget = {
       x: clamp(ex + Math.cos(orbitAng) * offsetDist, this.margin, safeW),
       y: clamp(ey + Math.sin(orbitAng) * offsetDist, this.margin, safeH),
-      phaseOffset: chosen[0] === this ? 0 : Math.PI * 0.65
+      phaseOffset: best1 === this ? 0 : Math.PI * 0.65
     };
     this.blinkBurstTimer = Math.max(this.blinkBurstTimer, 0.55);
   }
@@ -831,7 +843,14 @@ startGratitudeOrbit(spider) {
       return false;
     }
 
-    const slot = constellationEvent.participants.find((p) => p && p.firefly === this);
+    let slot = null;
+    const parts = constellationEvent.participants;
+    for (let i = 0; i < parts.length; i += 1) {
+      if (parts[i] && parts[i].firefly === this) {
+        slot = parts[i];
+        break;
+      }
+    }
     if (!slot) {
       this.constellationGlowBoost = Math.max(0, this.constellationGlowBoost - dt * 2.4);
       return false;
@@ -970,6 +989,16 @@ startGratitudeOrbit(spider) {
         this.y = clamp(this.y + (dy / dist) * step, this.margin, safeH);
       }
 
+      // Если маяк заряжен Провідником — кружащие Вогники плавно перенимают его цвет (не перебивая клик игрока)
+      if (
+        this.clickWaveTimer <= 0 &&
+        b.hornOverrideSource === 'beacon' &&
+        (b.hornOverrideTimer || 0) > 0 &&
+        typeof b.hornOverrideHue === 'number'
+      ) {
+        this.hue = lerpHue(this.hue, b.hornOverrideHue, Math.min(1, dt * 1.65));
+      }
+
       // Подстраиваем ритм мерцания под медленное дыхание рогов жука
       if (typeof b.hidePulsePhase === 'number') {
         const diffP = normalizeAngle(b.hidePulsePhase - this.pulsePhase);
@@ -1005,7 +1034,10 @@ startGratitudeOrbit(spider) {
         ? b.getHornWorldPos()
         : { x: b.x, y: b.y - 36 };
       const dist = Math.hypot(this.x - hornPos.x, this.y - hornPos.y);
-      if (dist > attractRadius) continue;
+      const effectiveRadius = b.hornOverrideSource === 'beacon' && (b.hornOverrideTimer || 0) > 0
+        ? 460
+        : attractRadius;
+      if (dist > effectiveRadius) continue;
 
       let assignedCount = 0;
       if (Array.isArray(fireflies)) {
@@ -1300,7 +1332,13 @@ startGratitudeOrbit(spider) {
     // Сценарий 2: Плавный подлёт и хоровод светлячков вокруг моли
     const mEv = context.mothLightEvent;
     if (mEv && mEv.phase === 'orbiting' && Array.isArray(mEv.participants)) {
-      const mPart = mEv.participants.find((p) => p && p.firefly === this);
+      let mPart = null;
+      for (let i = 0; i < mEv.participants.length; i += 1) {
+        if (mEv.participants[i] && mEv.participants[i].firefly === this) {
+          mPart = mEv.participants[i];
+          break;
+        }
+      }
       if (mPart) {
         const dx = mPart.targetX - this.x;
         const dy = mPart.targetY - this.y;

@@ -65,14 +65,28 @@ const CONSTELLATION_CONFIG = {
 const SPIDER_EVENT_CONFIG = {
   checkIntervalSec: 5.0,
   dialogueChance: 0.14,
-  dialogueCooldownMin: 420,  // 7 минут
-  dialogueCooldownMax: 600,  // 10 минут
+  dialogueCooldownMin: 420, // 7 минут
+  dialogueCooldownMax: 600, // 10 минут
   threadChance: 0.08,
-  threadCooldownMin: 1200,   // 20 минут
-  threadCooldownMax: 1800,   // 30 минут
+  threadCooldownMin: 1200, // 20 минут
+  threadCooldownMax: 1800, // 30 минут
   danceChance: 0.06,
-  danceCooldownMin: 1200,    // 20 минут
-  danceCooldownMax: 1800     // 30 минут
+  danceCooldownMin: 1200, // 20 минут
+  danceCooldownMax: 1800 // 30 минут
+};
+
+const CRYSTAL_HARMONY_CONFIG = {
+  checkIntervalSec: 4.0,
+  triggerChance: 0.28,
+  initialCooldownSec: 35,
+  cooldownMin: 180, // 3 минуты
+  cooldownMax: 300, // 5 минут
+  durationMin: 14,
+  durationMax: 20,
+  echoBouncesMin: 5,
+  echoBouncesMax: 7,
+  echoIntervalMin: 2.2,
+  echoIntervalMax: 3.2
 };
 
 const DIALOGUE_GESTURES = ['wave_left', 'wave_right', 'wave_both', 'sway', 'bow'];
@@ -316,6 +330,7 @@ const frameContext = {
   watcherEvent: null,
   constellationEvent: null,
   mothLightEvent: null,
+  crystalHarmonyEvent: null,
   spiderEvent: null,
   idleBlend: 0,
   webPulses: null
@@ -532,7 +547,15 @@ function updateMothLightEvent(dt, activeMothsList, activeFirefliesList) {
   _mothLightActiveMoths.length = 0;
   for (let i = 0; i < activeMothsList.length; i += 1) {
     const m = activeMothsList[i];
-    if (m && !m.exitComplete && !m.tangledInWeb) {
+    if (
+      m &&
+      !m.isHidden &&
+      !m.isCaught &&
+      !m.exitComplete &&
+      !m.tangledInWeb &&
+      m.state !== 'cocooned' &&
+      m.state !== 'eliminated'
+    ) {
       _mothLightActiveMoths.push(m);
     }
   }
@@ -589,7 +612,16 @@ function updateMothLightEvent(dt, activeMothsList, activeFirefliesList) {
   if (mothLightEvent.phase === 'orbiting') {
     mothLightEvent.timer -= dt;
     const m = mothLightEvent.targetMoth;
-    if (!m || m.exitComplete || m.tangledInWeb || mothLightEvent.timer <= 0) {
+    if (
+      !m ||
+      m.isHidden ||
+      m.isCaught ||
+      m.exitComplete ||
+      m.tangledInWeb ||
+      m.state === 'cocooned' ||
+      m.state === 'eliminated' ||
+      mothLightEvent.timer <= 0
+    ) {
       resetMothLightEvent(120 + Math.random() * 60);
       return;
     }
@@ -602,6 +634,263 @@ function updateMothLightEvent(dt, activeMothsList, activeFirefliesList) {
     }
   }
 }
+
+// Состояние редкой переклички 2–3 Кристалов («Гармонія друз» + режим эхо-вспышек в темноте)
+const crystalHarmonyEvent = {
+  phase: 'idle',
+  mode: 'wave', // 'wave' | 'echo_flash'
+  timer: 0,
+  checkTimer: CRYSTAL_HARMONY_CONFIG.checkIntervalSec,
+  cooldownTimer: CRYSTAL_HARMONY_CONFIG.initialCooldownSec,
+  pulseId: 0,
+  leader: null,
+  activeTarget: null,
+  originX: 0,
+  originY: 0,
+  baseHue: 154,
+  swayPhase: 0,
+  bounceIndex: 0,
+  bounceDir: 1,
+  bouncesLeft: 0,
+  bounceTimer: 0
+};
+const _harmonyCandidates = [];
+const _harmonyOrder = [];
+
+function resetCrystalHarmonyEvent(withCooldown = false) {
+  crystalHarmonyEvent.phase = 'idle';
+  crystalHarmonyEvent.mode = 'wave';
+  crystalHarmonyEvent.timer = 0;
+  crystalHarmonyEvent.leader = null;
+  crystalHarmonyEvent.activeTarget = null;
+  crystalHarmonyEvent.swayPhase = 0;
+  crystalHarmonyEvent.bounceIndex = 0;
+  crystalHarmonyEvent.bounceDir = 1;
+  crystalHarmonyEvent.bouncesLeft = 0;
+  crystalHarmonyEvent.bounceTimer = 0;
+  _harmonyOrder.length = 0;
+  crystalHarmonyEvent.checkTimer = CRYSTAL_HARMONY_CONFIG.checkIntervalSec;
+  if (withCooldown) {
+    crystalHarmonyEvent.cooldownTimer = randBetween(
+      CRYSTAL_HARMONY_CONFIG.cooldownMin,
+      CRYSTAL_HARMONY_CONFIG.cooldownMax
+    );
+  }
+}
+
+function updateCrystalHarmonyEvent(dt, activeSticksList, activeFirefliesList, activeCentipedesList) {
+  if (crystalHarmonyEvent.cooldownTimer > 0) {
+    crystalHarmonyEvent.cooldownTimer = Math.max(0, crystalHarmonyEvent.cooldownTimer - dt);
+  }
+
+  const constellationBusy = constellationEvent.phase !== 'idle';
+  if (constellationBusy || !Array.isArray(activeSticksList) || activeSticksList.length < 2) {
+    if (crystalHarmonyEvent.phase !== 'idle') {
+      resetCrystalHarmonyEvent(false);
+    }
+    crystalHarmonyEvent.checkTimer = CRYSTAL_HARMONY_CONFIG.checkIntervalSec;
+    return;
+  }
+
+  if (crystalHarmonyEvent.phase === 'idle') {
+    if (crystalHarmonyEvent.cooldownTimer > 0) {
+      crystalHarmonyEvent.checkTimer = CRYSTAL_HARMONY_CONFIG.checkIntervalSec;
+      return;
+    }
+    crystalHarmonyEvent.checkTimer -= dt;
+    if (crystalHarmonyEvent.checkTimer > 0) return;
+    crystalHarmonyEvent.checkTimer = CRYSTAL_HARMONY_CONFIG.checkIntervalSec;
+
+    if (Math.random() >= CRYSTAL_HARMONY_CONFIG.triggerChance) return;
+
+    _harmonyCandidates.length = 0;
+    let coloredLeader = null;
+    for (let i = 0; i < activeSticksList.length; i += 1) {
+      const st = activeSticksList[i];
+      if (!st || st.exitComplete || st.isEntering || st.isExiting || st.state === 'walk_fast') continue;
+      // Не запускаем, если друза сейчас под дирижированием Регента
+      let underMantis = false;
+      let hasColor = false;
+      if (Array.isArray(st.crystalCluster)) {
+        for (let k = 0; k < st.crystalCluster.length; k += 1) {
+          const cr = st.crystalCluster[k];
+          if (!cr) continue;
+          if (cr.ambientMode === 'mantis_conduct' && (cr.absorbHoldTimer || 0) > 1.0) {
+            underMantis = true;
+            break;
+          }
+          if ((cr.absorbBlend || 0) > 0.25) {
+            hasColor = true;
+          }
+        }
+      }
+      if (underMantis) continue;
+      _harmonyCandidates.push(st);
+      if (hasColor && (!coloredLeader || Math.random() < 0.5)) {
+        coloredLeader = st;
+      }
+    }
+
+    if (_harmonyCandidates.length < 2) return;
+
+    // Считаем видимые источники света (Вогники и Провідники) только в момент редкой проверки
+    let lightSources = 0;
+    if (Array.isArray(activeFirefliesList)) {
+      for (let i = 0; i < activeFirefliesList.length; i += 1) {
+        const f = activeFirefliesList[i];
+        if (f && !f.isHidden && !f.isConsumed && !f.exitComplete && !f.isExiting) {
+          lightSources += 1;
+        }
+      }
+    }
+    if (Array.isArray(activeCentipedesList)) {
+      for (let i = 0; i < activeCentipedesList.length; i += 1) {
+        const c = activeCentipedesList[i];
+        if (c && !c.exitComplete && !c.isExiting) {
+          lightSources += 1;
+        }
+      }
+    }
+
+    const echoChance = lightSources === 0 ? 0.8 : (lightSources <= 2 ? 0.55 : 0);
+    const useEchoFlash = echoChance > 0 && Math.random() < echoChance;
+
+    const leader = coloredLeader || _harmonyCandidates[Math.floor(Math.random() * _harmonyCandidates.length)];
+    const center = typeof leader.getCrystalClusterWorldCenter === 'function'
+      ? leader.getCrystalClusterWorldCenter()
+      : { x: leader.x, y: leader.y };
+    let hue = typeof leader.getDominantCrystalHue === 'function'
+      ? leader.getDominantCrystalHue()
+      : Math.floor(Math.random() * 360);
+    if (!coloredLeader) {
+      hue = (hue + randBetween(-40, 40) + 360) % 360;
+    }
+
+    crystalHarmonyEvent.leader = leader;
+    crystalHarmonyEvent.originX = center.x;
+    crystalHarmonyEvent.originY = center.y;
+    crystalHarmonyEvent.baseHue = hue;
+    crystalHarmonyEvent.swayPhase = 0;
+    crystalHarmonyEvent.phase = 'active';
+
+    if (useEchoFlash) {
+      // Упорядочиваем Кристали слева направо, чтобы эхо наглядно перекатывалось и отбивалось назад
+      _harmonyOrder.length = 0;
+      for (let i = 0; i < _harmonyCandidates.length; i += 1) {
+        _harmonyOrder.push(_harmonyCandidates[i]);
+      }
+      _harmonyOrder.sort((a, b) => (a.x || 0) - (b.x || 0));
+
+      const startFromRight = Math.random() < 0.5;
+      const startIdx = startFromRight ? _harmonyOrder.length - 1 : 0;
+      const firstTarget = _harmonyOrder[startIdx];
+
+      crystalHarmonyEvent.mode = 'echo_flash';
+      crystalHarmonyEvent.bounceIndex = startIdx;
+      crystalHarmonyEvent.bounceDir = startFromRight ? -1 : 1;
+      crystalHarmonyEvent.bouncesLeft = Math.floor(
+        randBetween(CRYSTAL_HARMONY_CONFIG.echoBouncesMin, CRYSTAL_HARMONY_CONFIG.echoBouncesMax + 0.99)
+      );
+      crystalHarmonyEvent.activeTarget = firstTarget;
+      crystalHarmonyEvent.leader = firstTarget;
+      crystalHarmonyEvent.pulseId += 1;
+      crystalHarmonyEvent.bounceTimer = randBetween(
+        CRYSTAL_HARMONY_CONFIG.echoIntervalMin,
+        CRYSTAL_HARMONY_CONFIG.echoIntervalMax
+      );
+      crystalHarmonyEvent.timer = 26; // страховочный таймаут всей серии
+    } else {
+      crystalHarmonyEvent.mode = 'wave';
+      crystalHarmonyEvent.activeTarget = null;
+      crystalHarmonyEvent.pulseId += 1;
+      crystalHarmonyEvent.timer = randBetween(
+        CRYSTAL_HARMONY_CONFIG.durationMin,
+        CRYSTAL_HARMONY_CONFIG.durationMax
+      );
+    }
+    return;
+  }
+
+  // Активная фаза гармонии
+  crystalHarmonyEvent.timer -= dt;
+  crystalHarmonyEvent.swayPhase += dt * 1.65;
+  if (crystalHarmonyEvent.swayPhase > Math.PI * 200) {
+    crystalHarmonyEvent.swayPhase %= Math.PI * 2;
+  }
+
+  if (crystalHarmonyEvent.mode === 'echo_flash') {
+    for (let i = _harmonyOrder.length - 1; i >= 0; i -= 1) {
+      const st = _harmonyOrder[i];
+      if (!st || !activeSticksList.includes(st) || st.exitComplete || st.isExiting) {
+        _harmonyOrder.splice(i, 1);
+      }
+    }
+    if (_harmonyOrder.length < 2 || crystalHarmonyEvent.timer <= 0) {
+      resetCrystalHarmonyEvent(_harmonyOrder.length >= 2);
+      return;
+    }
+
+    crystalHarmonyEvent.bounceTimer -= dt;
+    if (crystalHarmonyEvent.bounceTimer <= 0) {
+      crystalHarmonyEvent.bouncesLeft -= 1;
+      if (crystalHarmonyEvent.bouncesLeft <= 0) {
+        resetCrystalHarmonyEvent(true);
+        return;
+      }
+
+      // Пинг-понг: отбиваемся от крайних Кристалов обратно
+      let nextIdx = crystalHarmonyEvent.bounceIndex + crystalHarmonyEvent.bounceDir;
+      if (nextIdx >= _harmonyOrder.length) {
+        crystalHarmonyEvent.bounceDir = -1;
+        nextIdx = Math.max(0, _harmonyOrder.length - 2);
+      } else if (nextIdx < 0) {
+        crystalHarmonyEvent.bounceDir = 1;
+        nextIdx = Math.min(_harmonyOrder.length - 1, 1);
+      }
+      crystalHarmonyEvent.bounceIndex = nextIdx;
+
+      const nextTarget = _harmonyOrder[nextIdx];
+      const nextCenter = typeof nextTarget.getCrystalClusterWorldCenter === 'function'
+        ? nextTarget.getCrystalClusterWorldCenter()
+        : { x: nextTarget.x, y: nextTarget.y };
+
+      crystalHarmonyEvent.activeTarget = nextTarget;
+      crystalHarmonyEvent.leader = nextTarget;
+      crystalHarmonyEvent.originX = nextCenter.x;
+      crystalHarmonyEvent.originY = nextCenter.y;
+      crystalHarmonyEvent.baseHue = (crystalHarmonyEvent.baseHue + randBetween(16, 28)) % 360;
+      crystalHarmonyEvent.pulseId += 1;
+      crystalHarmonyEvent.bounceTimer = randBetween(
+        CRYSTAL_HARMONY_CONFIG.echoIntervalMin,
+        CRYSTAL_HARMONY_CONFIG.echoIntervalMax
+      );
+    }
+    return;
+  }
+
+  const leader = crystalHarmonyEvent.leader;
+  const leaderOk = Boolean(
+    leader &&
+    activeSticksList.includes(leader) &&
+    !leader.exitComplete &&
+    !leader.isExiting
+  );
+  if (!leaderOk) {
+    resetCrystalHarmonyEvent(false);
+    return;
+  }
+
+  const center = typeof leader.getCrystalClusterWorldCenter === 'function'
+    ? leader.getCrystalClusterWorldCenter()
+    : { x: leader.x, y: leader.y };
+  crystalHarmonyEvent.originX = center.x;
+  crystalHarmonyEvent.originY = center.y;
+
+  if (crystalHarmonyEvent.timer <= 0) {
+    resetCrystalHarmonyEvent(true);
+  }
+}
+
 // Состояние пасхалки «Живое созвездие»
 const constellationEvent = {
   phase: 'idle',
@@ -1414,8 +1703,19 @@ function updateWatcherEyes(dt, allowTracking) {
   }
 }
 
+const _watcherVisibleMoths = [];
+
 function updateWatcherEvent(dt, activeMoths) {
-  const onlyMoths = areOnlyMothsActive() && Array.isArray(activeMoths) && activeMoths.length > 0;
+  _watcherVisibleMoths.length = 0;
+  if (Array.isArray(activeMoths)) {
+    for (let i = 0; i < activeMoths.length; i += 1) {
+      const m = activeMoths[i];
+      if (m && !m.isHidden && !m.exitComplete && !m.isExiting) {
+        _watcherVisibleMoths.push(m);
+      }
+    }
+  }
+  const onlyMoths = areOnlyMothsActive() && _watcherVisibleMoths.length > 0;
 
   if (watcherEvent.cooldownTimer > 0) {
     watcherEvent.cooldownTimer = Math.max(0, watcherEvent.cooldownTimer - dt);
@@ -1461,12 +1761,13 @@ function updateWatcherEvent(dt, activeMoths) {
   if (watcherEvent.phase === 'gathering') {
     watcherEvent.timer -= dt;
     let gatheredCount = 0;
-    for (const m of activeMoths) {
+    for (let i = 0; i < _watcherVisibleMoths.length; i += 1) {
+      const m = _watcherVisibleMoths[i];
       if (m && Math.hypot(m.x - watcherEvent.x, m.y - watcherEvent.y) <= 68) {
         gatheredCount += 1;
       }
     }
-    if (gatheredCount >= activeMoths.length || watcherEvent.timer <= 0) {
+    if (gatheredCount >= _watcherVisibleMoths.length || watcherEvent.timer <= 0) {
       watcherEvent.eyes = createWatcherEyes();
       watcherEvent.holeMark = createWatcherHoleMark(watcherEvent.x, watcherEvent.y);
       damageMarks.push(watcherEvent.holeMark);
@@ -1490,8 +1791,7 @@ function updateWatcherEvent(dt, activeMoths) {
     if (watcherEvent.timer <= 0) {
       watcherEvent.openProgress = 1;
       if (watcherEvent.holeMark) watcherEvent.holeMark.openProgress = 1;
-      watcherEvent.orbitMoths = activeMoths
-        .filter((m) => m && !m.exitComplete && !m.isExiting)
+      watcherEvent.orbitMoths = _watcherVisibleMoths
         .slice()
         .sort((a, b) => Math.hypot(a.x - watcherEvent.x, a.y - watcherEvent.y) - Math.hypot(b.x - watcherEvent.x, b.y - watcherEvent.y))
         .slice(0, 3);
@@ -1793,10 +2093,18 @@ function updateConstellationEvent(dt, activeFireflies) {
   }
 
   if (ev.phase !== 'pending' && ev.phase !== 'dispersing') {
-    const activeSet = new Set(activeFireflies);
-    ev.participants = ev.participants.filter(
-      (p) => p && p.firefly && activeSet.has(p.firefly) && !p.firefly.isHidden && !p.firefly.isConsumed
-    );
+    for (let i = ev.participants.length - 1; i >= 0; i -= 1) {
+      const p = ev.participants[i];
+      if (
+        !p ||
+        !p.firefly ||
+        !activeFireflies.includes(p.firefly) ||
+        p.firefly.isHidden ||
+        p.firefly.isConsumed
+      ) {
+        ev.participants.splice(i, 1);
+      }
+    }
     if (ev.participants.length < 3) {
       cancelConstellationEvent(false);
     }
@@ -2020,6 +2328,8 @@ function drawConstellationGlow() {
 function resetSingleMoth(moth, options = {}) {
   if (!moth) return;
   const { keepCocooned = false } = options;
+  moth.mantisConduct = null;
+  moth.crystalPerch = null;
   if (typeof moth.clearEntanglement === 'function') {
     moth.clearEntanglement();
   } else {
@@ -2131,6 +2441,96 @@ function cleanupInactivePools() {
     }
     if (acidSpider.state === 'hunt_moth') {
       acidSpider.state = 'prowl';
+    }
+  }
+
+  // Защита от зависших ссылок при охоте и дирижировании Регента
+  if (regentMantis.caughtMoth && !activeMothsSet.has(regentMantis.caughtMoth)) {
+    if (typeof regentMantis.releaseCaughtMoth === 'function') {
+      regentMantis.releaseCaughtMoth(false);
+    } else {
+      regentMantis.caughtMoth.isCaught = false;
+      regentMantis.caughtMoth.eatProgress = 0;
+      regentMantis.caughtMoth.opacity = 1;
+      regentMantis.caughtMoth = null;
+    }
+    if (regentMantis.state === 'eating_moth') {
+      regentMantis.wingSpreadTarget = 0;
+      regentMantis.state = 'corner_watch';
+      regentMantis.stateTimer = 2.2;
+    }
+  }
+
+  if (regentMantis.targetMoth && !activeMothsSet.has(regentMantis.targetMoth)) {
+    regentMantis.targetMoth = null;
+    regentMantis.isHuntHop = false;
+    if (
+      regentMantis.state === 'stalk_moth' ||
+      regentMantis.state === 'aim_moth' ||
+      regentMantis.state === 'strike_moth'
+    ) {
+      regentMantis.wingSpreadTarget = 0;
+      regentMantis.state = 'corner_watch';
+      regentMantis.stateTimer = 2.2;
+    }
+  }
+
+  if (Array.isArray(regentMantis.conductedFireflies) && regentMantis.conductedFireflies.length > 0) {
+    for (let i = regentMantis.conductedFireflies.length - 1; i >= 0; i -= 1) {
+      const cf = regentMantis.conductedFireflies[i];
+      if (!cf || !activeFirefliesSet.has(cf)) {
+        if (cf && cf.mantisConduct && cf.mantisConduct.mantis === regentMantis) {
+          cf.mantisConduct = null;
+        }
+        regentMantis.conductedFireflies.splice(i, 1);
+      }
+    }
+  }
+
+  if (Array.isArray(regentMantis.pendingConductFireflies) && regentMantis.pendingConductFireflies.length > 0) {
+    for (let i = regentMantis.pendingConductFireflies.length - 1; i >= 0; i -= 1) {
+      const pf = regentMantis.pendingConductFireflies[i];
+      if (!pf || !activeFirefliesSet.has(pf)) {
+        regentMantis.pendingConductFireflies.splice(i, 1);
+      }
+    }
+  }
+
+  // Защита от зависших ссылок при дирижировании молью (выключение Мисливця, Регента или части моли)
+  const hunterDisabled = !chkAcidSpider.checked || acidSpider.exitComplete || acidSpider.state === 'exiting' || acidSpider.state === 'brush_cleanup';
+  const mantisDisabled = !(chkMantis && chkMantis.checked) || regentMantis.exitComplete || regentMantis.isExiting;
+
+  if (Array.isArray(regentMantis.conductedMoths) && regentMantis.conductedMoths.length > 0) {
+    for (let i = regentMantis.conductedMoths.length - 1; i >= 0; i -= 1) {
+      const cm = regentMantis.conductedMoths[i];
+      if (!cm || !activeMothsSet.has(cm)) {
+        if (cm && cm.mantisConduct && cm.mantisConduct.mantis === regentMantis) {
+          cm.mantisConduct = null;
+        }
+        regentMantis.conductedMoths.splice(i, 1);
+      }
+    }
+  }
+
+  if (hunterDisabled || mantisDisabled || activeMothsSet.size === 0) {
+    for (let i = 0; i < mothsPool.length; i += 1) {
+      const m = mothsPool[i];
+      if (m && m.mantisConduct && (hunterDisabled || mantisDisabled || !activeMothsSet.has(m))) {
+        m.mantisConduct = null;
+      }
+    }
+    if (
+      regentMantis.state === 'conduct_moths_gather' ||
+      regentMantis.state === 'conduct_moths_dispatch'
+    ) {
+      if (typeof regentMantis.releaseConductedMoths === 'function') {
+        regentMantis.releaseConductedMoths();
+      }
+      regentMantis.wingSpreadTarget = 0;
+      if (!mantisDisabled) {
+        regentMantis.state = 'corner_watch';
+        regentMantis.stateTimer = 2.5;
+      }
     }
   }
 }
@@ -2318,7 +2718,11 @@ function buildActiveList() {
   for (let i = 0; i < MAX_MOTHS; i += 1) {
     const m = mothsPool[i];
     if (i < nextMothCount) {
-      if (m && (m.state === 'eliminated' || (m.state === 'cocooned' && !acidSpider.cocoons.some((c) => c && c.moth === m)))) {
+      if (m && m.state === 'eliminated') {
+        if (typeof m.beginRespawnHide === 'function') {
+          m.beginRespawnHide(viewportWidth, viewportHeight, damageMarks);
+        }
+      } else if (m && m.state === 'cocooned' && !acidSpider.cocoons.some((c) => c && c.moth === m)) {
         resetSingleMoth(m, { keepCocooned: false });
         if (typeof m.enterFromEdge === 'function') {
           m.enterFromEdge(viewportWidth, viewportHeight);
@@ -2545,6 +2949,9 @@ function rebuildActiveCreatures(options = {}) {
   }
   if (!areOnlyFirefliesActive()) {
     cancelConstellationEvent(false);
+  }
+  if (!chkStickInsect.checked || desiredStickCount < 2) {
+    resetCrystalHarmonyEvent(false);
   }
 
   activeCreatures = buildActiveList();
@@ -2995,6 +3402,7 @@ function drawDamageMarks() {
 const DRAW_BODY_ONLY_OPTS = { skipWebs: true, skipCocoons: true };
 const _gentleWebEnv = { cursorX: -9999, cursorY: -9999, vibration: 0, webPulses };
 const _acidWebEnv = { cursorX: -9999, cursorY: -9999, tangledWebs: frameTangledWebs, webPulses };
+const _layerBuckets = Array.from({ length: 9 }, () => []);
 
 function drawCreatureBodyOnly(creature) {
   if (!creature || typeof creature.draw !== 'function') return;
@@ -3014,12 +3422,32 @@ function getCreatureRenderLayer(c) {
     return isFlying ? 7 : 0;
   }
   if (c.id === 'spider' || c.id === 'realistic_spider') return 1;
-  if (c.id === 'stick_insect') return 2;
+  if (c.id === 'stick_insect') {
+    const isDeepHidden =
+      (c.state === 'deep_hide' && !c.deepHideAligning) ||
+      (c.deepHideBlend || 0) > 0.35;
+    return isDeepHidden ? -1 : 2;
+  }
   if (c.id === 'mantis') return 3;
-  if (c.id === 'light_centipede') return 4;
+  if (c.id === 'light_centipede') {
+    const isCoiled =
+      c.state === 'coiling' ||
+      c.state === 'coiled' ||
+      (c.coilBlend || 0) > 0.35;
+    return isCoiled ? -1 : 4;
+  }
   if (c.id === 'moth') {
-    if (c.state === 'cocooned' || c.tangledInWeb) return -1;
-    return c.isCaught ? 2 : 5;
+    if (c.isCaught) return 2;
+    if (c.state === 'cocooned' || c.tangledInWeb) {
+      return -1;
+    }
+    if (c.crystalPerch) {
+      return c.crystalPerch.phase === 'perch' ? 3 : 5;
+    }
+    if (c.state === 'piercing' || (c.wingFold || 0) > 0.55) {
+      return -1;
+    }
+    return 5;
   }
   if (c.id === 'firefly') {
     return c.isTangled ? -1 : 6;
@@ -3067,15 +3495,23 @@ function render() {
   drawSpiderSharedThread();
   drawWebDebris(ctx);
 
+  for (let b = 0; b < _layerBuckets.length; b += 1) {
+    _layerBuckets[b].length = 0;
+  }
+  for (let i = 0; i < activeCreatures.length; i += 1) {
+    const c = activeCreatures[i];
+    if (!c) continue;
+    const layerIdx = clampVal(getCreatureRenderLayer(c) + 1, 0, 8);
+    _layerBuckets[layerIdx].push(c);
+  }
+
   for (let layer = -1; layer <= 7; layer += 1) {
     if (layer === 6) {
       drawConstellationGlow();
     }
-    for (let i = 0; i < activeCreatures.length; i += 1) {
-      const c = activeCreatures[i];
-      if (getCreatureRenderLayer(c) === layer) {
-        drawCreatureBodyOnly(c);
-      }
+    const bucket = _layerBuckets[layer + 1];
+    for (let i = 0; i < bucket.length; i += 1) {
+      drawCreatureBodyOnly(bucket[i]);
     }
     if (layer === 1) {
       drawSpiderDanceHearts();
@@ -3157,7 +3593,8 @@ function isSceneEmpty() {
     webPulses.length === 0 &&
     spiderEvent.hearts.length === 0 &&
     constellationEvent.phase === 'idle' &&
-    watcherEvent.phase === 'idle'
+    watcherEvent.phase === 'idle' &&
+    crystalHarmonyEvent.phase === 'idle'
   );
 }
 
@@ -3254,6 +3691,7 @@ function loop(now) {
   updateDamageMarks(dt);
   updateConstellationEvent(dt, frameFireflies);
   updateMothLightEvent(dt, frameMoths, frameFireflies);
+  updateCrystalHarmonyEvent(dt, frameStickInsects, frameFireflies, frameCentipedes);
   updateSpiderEvent(dt);
   updateIdleAndPulses(dt, now);
   updateWebDebris(dt);
@@ -3270,6 +3708,7 @@ function loop(now) {
   frameContext.watcherEvent = watcherEvent.phase !== 'idle' ? watcherEvent : null;
   frameContext.constellationEvent = constellationEvent.phase !== 'idle' ? constellationEvent : null;
   frameContext.mothLightEvent = mothLightEvent;
+  frameContext.crystalHarmonyEvent = crystalHarmonyEvent.phase !== 'idle' ? crystalHarmonyEvent : null;
   frameContext.spiderEvent = spiderEvent.phase !== 'idle' ? spiderEvent : null;
   frameContext.idleBlend = idleBlend;
   frameContext.webPulses = webPulses;
@@ -3280,13 +3719,28 @@ function loop(now) {
     c.update(dt, cursorX, cursorY, viewportWidth, viewportHeight, frameContext);
   }
 
-  const spiderExitingFinished =
+  let needsExitCleanup =
     (!chkGentleSpider.checked && gentleSpider.exitComplete && activeCreatures.includes(gentleSpider)) ||
     (!chkAcidSpider.checked && acidSpider.exitComplete && activeCreatures.includes(acidSpider));
-  const smallCreatureExitingFinished = activeCreatures.some(
-    (c) => c && (c.id === 'moth' || c.id === 'firefly' || c.id === 'stick_insect' || c.id === 'light_centipede' || c.id === 'stag_beetle' || c.id === 'mantis') && c.exitComplete
-  );
-  if (spiderExitingFinished || smallCreatureExitingFinished) {
+  if (!needsExitCleanup) {
+    for (let i = 0; i < activeCreatures.length; i += 1) {
+      const c = activeCreatures[i];
+      if (
+        c &&
+        c.exitComplete &&
+        (c.id === 'moth' ||
+          c.id === 'firefly' ||
+          c.id === 'stick_insect' ||
+          c.id === 'light_centipede' ||
+          c.id === 'stag_beetle' ||
+          c.id === 'mantis')
+      ) {
+        needsExitCleanup = true;
+        break;
+      }
+    }
+  }
+  if (needsExitCleanup) {
     rebuildActiveCreatures({ isExitCleanup: true });
   }
 
@@ -3722,6 +4176,32 @@ btnClearWeb.addEventListener('click', () => {
   const targetWebs = probeBeetle && typeof probeBeetle.collectActiveWebs === 'function'
     ? probeBeetle.collectActiveWebs(cleanupContext, { includeHomeCornerZone: true })
     : [];
+
+  // 2.5. Если паутин нет — запускаем редкое дирижирование Провідниками (повторный клик в процессе запустит полёт активного Ліквідатора)
+  if (targetWebs.length === 0) {
+    const canConductCentipedes = Boolean(
+      chkMantis &&
+      chkMantis.checked &&
+      !regentMantis.exitComplete &&
+      typeof regentMantis.tryStartCentipedeConducting === 'function' &&
+      chkCentipede.checked
+    );
+    if (canConductCentipedes) {
+      const activeCentipedes = centipedesPool.slice(0, desiredCentipedeCount);
+      const startedConduct = regentMantis.tryStartCentipedeConducting(
+        { centipedes: activeCentipedes },
+        viewportWidth,
+        viewportHeight,
+        { force: true }
+      );
+      if (startedConduct) {
+        if (!isSceneEmpty()) {
+          startLoop();
+        }
+        return;
+      }
+    }
+  }
 
   // Если паутин нет и Ліквідатор выключен — незачем его поднимать
   if (targetWebs.length === 0 && !chkStagBeetle.checked) {

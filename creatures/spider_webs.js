@@ -343,6 +343,10 @@ function generateWebSegments(style, ox, oy, scale, rotation) {
 const _pulseOut = { x: 0, y: 0, glint: 0 };
 const _breezeOut = { x: 0, y: 0 };
 const _cornerRayTips = [];
+const WEB_SHIMMER_PERIOD = 32.0;   // пауза между переливами (сек)
+const WEB_SHIMMER_DURATION = 1.0;  // длительность прохода блика (сек)
+const WEB_SHIMMER_GLINT = 0.15;    // мягкая яркость блика (без резкого мигания)
+const WEB_WAVE_WRAP = WEB_SHIMMER_PERIOD * 330; // кратно периоду для бесшовного переноса
 
 const WEB_BUCKETS = [
   { max: 0.28, stroke: 'rgba(238, 240, 250, 0.24)', width: 0.72 },
@@ -394,7 +398,8 @@ function getPulseWave(px, py, webRef, pulses) {
   let wy = 0;
   let glint = 0;
 
-  for (const p of pulses) {
+  for (let i = 0; i < pulses.length; i += 1) {
+    const p = pulses[i];
     if (!p || p.webRef !== webRef) continue;
     const progress = clamp(p.age / Math.max(0.1, p.duration), 0, 1);
     const waveRadius = progress * 240;
@@ -414,10 +419,38 @@ function getPulseWave(px, py, webRef, pulses) {
       glint += env * 0.28;
     }
   }
- _pulseOut.x = wx;
+  _pulseOut.x = wx;
   _pulseOut.y = wy;
   _pulseOut.glint = glint;
   return _pulseOut;
+}
+
+function computeCornerGlint(mx, my, ox, oy, shimmerActive, shimmerLine) {
+  if (!shimmerActive) return 0;
+  const proj = (mx - ox) * 0.75 + (my - oy) * 0.65;
+  const dShimmer = Math.abs(proj - shimmerLine);
+  return dShimmer < 38 ? (1 - dShimmer / 38) * WEB_SHIMMER_GLINT : 0;
+}
+
+function computeCornerBreezeAndPush(px, py, waveTime, growth, hasCursor, cursorX, cursorY, cornerWeb, pulses) {
+  const breezePhase = px * 0.015 + py * 0.012 + waveTime * 1.15;
+  let bx = Math.sin(breezePhase) * 2.1 * growth;
+  let by = Math.cos(breezePhase * 0.85) * 1.6 * growth;
+
+  if (hasCursor) {
+    const dx = px - cursorX;
+    const dy = py - cursorY;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 1 && dist < 82) {
+      const force = (1 - dist / 82) * 4.5 * growth;
+      bx += (dx / dist) * force;
+      by += (dy / dist) * force;
+    }
+  }
+  const pw = getPulseWave(px, py, cornerWeb, pulses);
+  _breezeOut.x = bx + pw.x * growth;
+  _breezeOut.y = by + pw.y * growth;
+  return _breezeOut;
 }
 
 function drawCornerWeb(ctx, cornerWeb, env = {}) {
@@ -427,43 +460,16 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
 
   const { x: ox, y: oy, reach, raysCount, ringsCount, rayMotion } = cornerWeb;
   const effectiveReach = reach * (0.2 + 0.8 * growth);
-  const waveTime = (performance.now() * 0.001) % 10500;
+  const waveTime = (performance.now() * 0.001) % WEB_WAVE_WRAP;
   const cursorX = typeof env.cursorX === 'number' ? env.cursorX : -9999;
   const cursorY = typeof env.cursorY === 'number' ? env.cursorY : -9999;
   const hasCursor = cursorX > -5000 && cursorY > -5000;
 
   // Фирменный скользящий шёлковый блик (в одном ритме с кастомной паутиной)
-  const shimmerCycle = (waveTime % 10.5) / 1.4;
+  const shimmerCycle = (waveTime % WEB_SHIMMER_PERIOD) / WEB_SHIMMER_DURATION;
   const shimmerActive = shimmerCycle < 1;
   const shimmerLine = shimmerActive ? -40 + shimmerCycle * (effectiveReach * 1.65) : -9999;
-
-  const getGlint = (mx, my) => {
-    if (!shimmerActive) return 0;
-    const proj = (mx - ox) * 0.75 + (my - oy) * 0.65;
-    const dShimmer = Math.abs(proj - shimmerLine);
-    return dShimmer < 38 ? (1 - dShimmer / 38) * 0.24 : 0;
-  };
-
-  const getBreezeAndPush = (px, py) => {
-    const breezePhase = px * 0.015 + py * 0.012 + waveTime * 1.15;
-    let bx = Math.sin(breezePhase) * 2.1 * growth;
-    let by = Math.cos(breezePhase * 0.85) * 1.6 * growth;
-
-    if (hasCursor) {
-      const dx = px - cursorX;
-      const dy = py - cursorY;
-      const dist = Math.hypot(dx, dy);
-      if (dist > 1 && dist < 82) {
-        const force = (1 - dist / 82) * 4.5 * growth;
-        bx += (dx / dist) * force;
-        by += (dy / dist) * force;
-      }
-    }
-    const pw = getPulseWave(px, py, cornerWeb, env.webPulses);
-    _breezeOut.x = bx + pw.x * growth;
-    _breezeOut.y = by + pw.y * growth;
-    return _breezeOut;
-  };
+  const pulses = env.webPulses;
 
   _cornerRayTips.length = 0;
 
@@ -474,17 +480,20 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
 
   for (let i = 0; i < raysCount; i += 1) {
     const t = i / Math.max(1, raysCount - 1);
-    const mot = rayMotion?.[i] || { phase: i * 0.7, freq: 0.95, amp: 0.6 };
+    const mot = rayMotion && rayMotion[i];
+    const motPhase = mot ? mot.phase : i * 0.7;
+    const motFreq = mot ? mot.freq : 0.95;
+    const motAmp = mot ? mot.amp : 0.6;
     const angle = t * (Math.PI * 0.5) + Math.sin(t * Math.PI) * 0.05;
     const lenMod = 0.84 + Math.sin(i * 1.9 + 0.4) * 0.16 + (i === 0 || i === raysCount - 1 ? 0.12 : 0);
     const len = effectiveReach * lenMod;
 
     const baseEx = ox + Math.cos(angle) * len;
     const baseEy = oy + Math.sin(angle) * len;
-    const bp = getBreezeAndPush(baseEx, baseEy);
+    const bp = computeCornerBreezeAndPush(baseEx, baseEy, waveTime, growth, hasCursor, cursorX, cursorY, cornerWeb, pulses);
 
-    const swayX = Math.sin(waveTime * mot.freq + mot.phase) * mot.amp * growth + bp.x;
-    const swayY = Math.cos(waveTime * (mot.freq * 0.82) + mot.phase) * mot.amp * growth + bp.y;
+    const swayX = Math.sin(waveTime * motFreq + motPhase) * motAmp * growth + bp.x;
+    const swayY = Math.cos(waveTime * (motFreq * 0.82) + motPhase) * motAmp * growth + bp.y;
 
     const ex = baseEx + swayX;
     const ey = baseEy + swayY;
@@ -493,12 +502,12 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
 
     _cornerRayTips.push(ex, ey);
 
-    const glint = getGlint(cx, cy);
+    const glint = computeCornerGlint(cx, cy, ox, oy, shimmerActive, shimmerLine);
     pushWebQuad(clamp(0.36 + glint, 0, 0.82), ox, oy, cx, cy, ex, ey);
 
     if ((i === 1 || i === 3) && growth > 0.25) {
       const topX = clamp(ex * 0.72, 18 * growth, effectiveReach * 0.9);
-      const anchorGlint = getGlint((ex * 0.55 + topX) * 0.5, ey * 0.28);
+      const anchorGlint = computeCornerGlint((ex * 0.55 + topX) * 0.5, ey * 0.28, ox, oy, shimmerActive, shimmerLine);
       pushWebQuad(
         clamp(0.24 + anchorGlint * 0.8, 0, 0.7),
         ex * 0.55, ey * 0.55, (ex + topX) * 0.5, 6 + swayY * 0.4, topX, 0
@@ -506,7 +515,7 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
     }
     if ((i === 5 || i === 7) && growth > 0.25) {
       const leftY = clamp(ey * 0.72, 18 * growth, effectiveReach * 0.9);
-      const anchorGlint = getGlint(ex * 0.28, (ey * 0.55 + leftY) * 0.5);
+      const anchorGlint = computeCornerGlint(ex * 0.28, (ey * 0.55 + leftY) * 0.5, ox, oy, shimmerActive, shimmerLine);
       pushWebQuad(
         clamp(0.24 + anchorGlint * 0.8, 0, 0.7),
         ex * 0.55, ey * 0.55, 6 + swayX * 0.4, (ey + leftY) * 0.5, 0, leftY
@@ -518,7 +527,6 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
   for (let r = 1; r <= visibleRings; r += 1) {
     const frac = r / (ringsCount + 0.35);
     const baseRingAlpha = 0.18 + 0.045 * r;
-    const baseRingWidth = r === ringsCount ? 0.9 : 0.78;
 
     for (let i = 0; i < raysCount - 1; i += 1) {
       const t1x = _cornerRayTips[i * 2];
@@ -535,17 +543,17 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
 
       const midX = (x1 + x2) * 0.5;
       const midY = (y1 + y2) * 0.5;
-      const bp = getBreezeAndPush(midX, midY);
+      const bp = computeCornerBreezeAndPush(midX, midY, waveTime, growth, hasCursor, cursorX, cursorY, cornerWeb, pulses);
       const inwardPull = r === ringsCount ? -0.12 : 0.07;
       const cx = midX + (midX - ox) * inwardPull + Math.sin(waveTime * 0.9 + r + i) * 0.55 + bp.x * 0.7;
       const cy = midY + (midY - oy) * inwardPull + 3.5 + r * 0.7 + Math.cos(waveTime * 0.8 + r + i) * 0.55 + bp.y * 0.7;
 
-      const glint = getGlint(midX, midY);
+      const glint = computeCornerGlint(midX, midY, ox, oy, shimmerActive, shimmerLine);
       pushWebQuad(clamp(baseRingAlpha + glint, 0, 0.85), x1, y1, cx, cy, x2, y2);
 
       if (r >= 3 && i >= 3 && i <= 8 && (r + i) % 2 === 0 && growth > 0.45) {
         const dropLen = (15 + ((r * 5 + i * 4) % 22)) * growth;
-        const dropBp = getBreezeAndPush(x1, y1 + dropLen * 0.5);
+        const dropBp = computeCornerBreezeAndPush(x1, y1 + dropLen * 0.5, waveTime, growth, hasCursor, cursorX, cursorY, cornerWeb, pulses);
         const swayDrop = Math.sin(waveTime * (1.2 + i * 0.18) + r) * 3.2 + dropBp.x;
         pushWebQuad(
           clamp(0.27 + glint * 0.8, 0, 0.75),
@@ -562,7 +570,7 @@ function drawCornerWeb(ctx, cornerWeb, env = {}) {
 function drawCustomWeb(ctx, customWeb, env = {}) {
   if (!customWeb || !customWeb.active || customWeb.progress <= 0) return;
 
-  const waveTime = (performance.now() * 0.001) % 10500;
+  const waveTime = (performance.now() * 0.001) % WEB_WAVE_WRAP;
   const cursorX = typeof env.cursorX === 'number' ? env.cursorX : -9999;
   const cursorY = typeof env.cursorY === 'number' ? env.cursorY : -9999;
   const hasCursor = cursorX > -5000 && cursorY > -5000;
@@ -570,8 +578,8 @@ function drawCustomWeb(ctx, customWeb, env = {}) {
   customWeb._vibLevel = (customWeb._vibLevel || 0) + (targetVib - (customWeb._vibLevel || 0)) * 0.14;
   const vibration = customWeb._vibLevel < 0.005 ? 0 : customWeb._vibLevel;
 
-  // Мягкий скользящий шёлковый блик раз в ~10 секунд
-  const shimmerCycle = (waveTime % 10.5) / 1.4;
+  // Редкий мягкий скользящий шёлковый блик
+  const shimmerCycle = (waveTime % WEB_SHIMMER_PERIOD) / WEB_SHIMMER_DURATION;
   const shimmerActive = shimmerCycle < 1;
   const shimmerLine = shimmerActive ? -140 + shimmerCycle * 280 : -9999;
 
@@ -620,7 +628,7 @@ function drawCustomWeb(ctx, customWeb, env = {}) {
       const proj = (midX0 - customWeb.centerX) * 0.75 + (midY0 - customWeb.centerY) * 0.65;
       const dShimmer = Math.abs(proj - shimmerLine);
       if (dShimmer < 36) {
-        glint = (1 - dShimmer / 36) * 0.24;
+        glint = (1 - dShimmer / 36) * WEB_SHIMMER_GLINT;
       }
     }
 

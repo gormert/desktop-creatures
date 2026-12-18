@@ -107,7 +107,26 @@ const SIX_RED_EYES = [
   [-4.2, 7.2, 0.85],
   [4.2, 7.2, 0.85]
 ];
-const TIME_WRAP = Math.PI * 2 * 10000;
+const TWO_PI = Math.PI * 2;
+const TIME_WRAP = TWO_PI * 10000;
+const _hunterRepelAccum = { pushX: 0, pushY: 0, maxOverlap: 0 };
+
+function accumHunterRepel(out, x, y, ox, oy, minR, weight, fallbackAng) {
+  const dx = x - ox;
+  const dy = y - oy;
+  const dist = Math.hypot(dx, dy);
+  const overlap = minR - dist;
+  if (overlap > 2) {
+    const nx = dist > 0.001 ? dx / dist : Math.cos(fallbackAng);
+    const ny = dist > 0.001 ? dy / dist : Math.sin(fallbackAng);
+    const k = clamp((overlap - 2) / 24, 0, 1) * weight;
+    out.pushX += nx * k;
+    out.pushY += ny * k;
+    if (overlap > out.maxOverlap) out.maxOverlap = overlap;
+    return true;
+  }
+  return false;
+}
 
 function mixRgb3(out, r1, g1, b1, r2, g2, b2, t) {
   const k = clamp(t, 0, 1);
@@ -979,25 +998,9 @@ class RealisticSpider {
     this.x = clamp(this.x, this.margin, maxW);
     this.y = clamp(this.y, this.margin, safeH);
 
-    let pushX = 0;
-    let pushY = 0;
-    let maxOverlap = 0;
-    const addRepel = (ox, oy, minR, weight = 1, fallbackAng = this.heading) => {
-      const dx = this.x - ox;
-      const dy = this.y - oy;
-      const dist = Math.hypot(dx, dy);
-      const overlap = minR - dist;
-      if (overlap > 2) {
-        const nx = dist > 0.001 ? dx / dist : Math.cos(fallbackAng);
-        const ny = dist > 0.001 ? dy / dist : Math.sin(fallbackAng);
-        const k = clamp((overlap - 2) / 24, 0, 1) * weight;
-        pushX += nx * k;
-        pushY += ny * k;
-        if (overlap > maxOverlap) maxOverlap = overlap;
-        return true;
-      }
-      return false;
-    };
+    _hunterRepelAccum.pushX = 0;
+    _hunterRepelAccum.pushY = 0;
+    _hunterRepelAccum.maxOverlap = 0;
 
     const gentleSpider = context.gentleSpider || null;
     if (gentleSpider && !gentleSpider.exitComplete) {
@@ -1005,7 +1008,7 @@ class RealisticSpider {
       if (cw && (cw.progress ?? 0) > 0.1) {
         const growth = clamp(cw.progress ?? 1, 0, 1);
         const activeReach = (cw.reach ?? 215) * (0.2 + 0.8 * growth);
-        addRepel(cw.x ?? 0, cw.y ?? 0, activeReach + 24, 1.6, Math.PI * 0.25);
+        accumHunterRepel(_hunterRepelAccum, this.x, this.y, cw.x ?? 0, cw.y ?? 0, activeReach + 24, 1.6, Math.PI * 0.25);
       }
 
       if (
@@ -1014,15 +1017,16 @@ class RealisticSpider {
         typeof gentleSpider.x === 'number' &&
         typeof gentleSpider.y === 'number'
       ) {
-        addRepel(gentleSpider.x, gentleSpider.y, this.gentleClearanceRadius, 1.0);
+        accumHunterRepel(_hunterRepelAccum, this.x, this.y, gentleSpider.x, gentleSpider.y, this.gentleClearanceRadius, 1.0, this.heading);
       }
     }
 
     const stickList = Array.isArray(context.stickInsects) ? context.stickInsects : this.activeStickInsects;
     if ((this.state === 'prowl' || this.state === 'weave') && Array.isArray(stickList)) {
-      for (const s of stickList) {
+      for (let i = 0; i < stickList.length; i += 1) {
+        const s = stickList[i];
         if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
-        if (addRepel(s.x, s.y, this.stickClearanceRadius, 0.85) && this.state === 'prowl') {
+        if (accumHunterRepel(_hunterRepelAccum, this.x, this.y, s.x, s.y, this.stickClearanceRadius, 0.85, this.heading) && this.state === 'prowl') {
           if (this.inspectHoleTarget && Math.hypot(this.inspectHoleTarget.x - s.x, this.inspectHoleTarget.y - s.y) < this.stickClearanceRadius + 30) {
             this.inspectHoleTarget = null;
             this.inspectHoleTimer = 0;
@@ -1046,19 +1050,19 @@ class RealisticSpider {
       typeof mantis.x === 'number' &&
       typeof mantis.y === 'number'
     ) {
-      if (addRepel(mantis.x, mantis.y, this.mantisClearanceRadius, 1.0, this.heading + Math.PI * 0.5) && this.state === 'prowl') {
+      if (accumHunterRepel(_hunterRepelAccum, this.x, this.y, mantis.x, mantis.y, this.mantisClearanceRadius, 1.0, this.heading + Math.PI * 0.5) && this.state === 'prowl') {
         if (Math.hypot(this.targetX - mantis.x, this.targetY - mantis.y) < this.mantisClearanceRadius + 18) {
           this.pickNextTarget(boundsWidth, boundsHeight);
         }
       }
     }
 
-    const pushMag = Math.hypot(pushX, pushY);
+    const pushMag = Math.hypot(_hunterRepelAccum.pushX, _hunterRepelAccum.pushY);
     if (pushMag > 0.05) {
-      const maxStep = Math.min(maxOverlap, 92 * dt);
-      const stepOut = Math.min(maxStep, maxOverlap * Math.min(1, dt * 6.5)) * clamp(pushMag, 0, 1);
-      this.x = clamp(this.x + (pushX / pushMag) * stepOut, this.margin, maxW);
-      this.y = clamp(this.y + (pushY / pushMag) * stepOut, this.margin, safeH);
+      const maxStep = Math.min(_hunterRepelAccum.maxOverlap, 92 * dt);
+      const stepOut = Math.min(maxStep, _hunterRepelAccum.maxOverlap * Math.min(1, dt * 6.5)) * clamp(pushMag, 0, 1);
+      this.x = clamp(this.x + (_hunterRepelAccum.pushX / pushMag) * stepOut, this.margin, maxW);
+      this.y = clamp(this.y + (_hunterRepelAccum.pushY / pushMag) * stepOut, this.margin, safeH);
     }
   }
 
@@ -1204,28 +1208,6 @@ class RealisticSpider {
       moth.markTargeted();
     }
     this.state = 'hunt_moth';
-  }
-
-  collectSnareWebs(context = {}) {
-    const list = [];
-    for (const w of this.webs) {
-      if (w && w.progress > 0.35 && typeof w.centerX === 'number' && typeof w.centerY === 'number') {
-        list.push({ x: w.centerX, y: w.centerY, radius: w.radius ?? 98, ref: w });
-      }
-    }
-    if (Array.isArray(context.createdWebs)) {
-      for (const cw of context.createdWebs) {
-        if (!cw || cw.isHomeCornerWeb) continue;
-        const ref = cw.ref || cw;
-        const defaultR = ref && ref.active !== undefined
-          ? GENTLE_CUSTOM_WEB_BASE_RADIUS * (ref.scale ?? 1)
-          : 92;
-        if (typeof cw.x === 'number' && typeof cw.y === 'number') {
-          list.push({ x: cw.x, y: cw.y, radius: cw.radius ?? defaultR, ref });
-        }
-      }
-    }
-    return list;
   }
 
   evaluateMoths(moths, damageMarks, dt, context = {}) {
@@ -1930,13 +1912,12 @@ class RealisticSpider {
           }
           if (c.alpha <= 0.01 || c.y > boundsHeight + 40) {
             if (c.moth) {
-              c.moth.opacity = 1;
-              c.moth.state = 'flutter';
-              c.moth.cocoonProgress = 0;
-              if (typeof c.moth.enterFromEdge === 'function') {
-                c.moth.enterFromEdge(boundsWidth, boundsHeight);
+              if (typeof c.moth.beginRespawnHide === 'function') {
+                c.moth.beginRespawnHide(boundsWidth, boundsHeight, this.lastDamageMarks);
               } else {
-                c.moth.reset(boundsWidth, boundsHeight, true);
+                c.moth.opacity = 1;
+                c.moth.state = 'eliminated';
+                c.moth.cocoonProgress = 0;
               }
             }
             this.cocoons.splice(i, 1);
@@ -1976,6 +1957,9 @@ class RealisticSpider {
     this._didConstrain = false;
     if (this.time > TIME_WRAP) {
       this.time %= TIME_WRAP;
+    }
+    if (this.eventFrontWavePhase > TWO_PI * 100) {
+      this.eventFrontWavePhase %= TWO_PI;
     }
 
     const w = Math.max(200, boundsWidth || context.boundsWidth || 1280);
@@ -2249,14 +2233,20 @@ class RealisticSpider {
         this.updateCocoons(dt, w, h);
         this.updateLegPhysics(dt, 0, true, false, false, false, false);
         return;
-      } else if (this.stagReactCooldown <= 0 && Array.isArray(context.stagBeetles)) {
-        const threateningBeetle = context.stagBeetles.find(
-          (b) =>
+      } else if (this.stagReactCooldown <= 0 && Array.isArray(context.stagBeetles) && context.stagBeetles.length > 0) {
+        let threateningBeetle = null;
+        for (let i = 0; i < context.stagBeetles.length; i += 1) {
+          const b = context.stagBeetles[i];
+          if (
             b &&
             !b.exitComplete &&
             b.state === 'threat_display' &&
             (b.threatTargetSpider === this || Math.hypot(b.x - this.x, b.y - this.y) <= 175)
-        );
+          ) {
+            threateningBeetle = b;
+            break;
+          }
+        }
         if (threateningBeetle) {
           if (this.state === 'weave') {
             this.rememberInterruptedWeb();
@@ -2275,13 +2265,21 @@ class RealisticSpider {
 
 // Реакция на 3 взмаха по своей паутине — подбегаем проверить сеть
  if (
-   !this.isEnteringFromEdge &&
-   !inCursorZone &&
-   (this.state === 'prowl' || this.state === 'weave') &&
-   Array.isArray(context.webPulses)
- ) {
-   const myPulse = context.webPulses.find((p) => p && !p.handledBySpider && p.owner === 'realistic_spider');
-   if (myPulse) {
+      !this.isEnteringFromEdge &&
+      !inCursorZone &&
+      (this.state === 'prowl' || this.state === 'weave') &&
+      Array.isArray(context.webPulses) &&
+      context.webPulses.length > 0
+    ) {
+      let myPulse = null;
+      for (let i = 0; i < context.webPulses.length; i += 1) {
+        const p = context.webPulses[i];
+        if (p && !p.handledBySpider && p.owner === 'realistic_spider') {
+          myPulse = p;
+          break;
+        }
+      }
+      if (myPulse) {
      myPulse.handledBySpider = true;
      if (this.state === 'weave') {
        this.rememberInterruptedWeb();

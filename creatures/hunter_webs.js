@@ -344,9 +344,13 @@ function createPredatorWeb(originX, originY, margin, boundsWidth, boundsHeight, 
   };
 }
 
+const COCOON_WAVE_WRAP = 10500;
+const WEAVE_DASH_ACTIVE = [3, 2];
+const WEAVE_DASH_CLEAR = [];
+
 function drawHunterCocoons(ctx, cocoons) {
   if (!Array.isArray(cocoons) || cocoons.length === 0) return;
-  const waveTime = performance.now() * 0.001;
+  const waveTime = (performance.now() * 0.001) % COCOON_WAVE_WRAP;
 
   for (let idx = 0; idx < cocoons.length; idx += 1) {
     const c = cocoons[idx];
@@ -379,25 +383,25 @@ function drawHunterCocoons(ctx, cocoons) {
     ctx.lineCap = 'round';
 
     if (c.weaveProgress > 0.05) {
-      for (let i = 0; i < p.spokeSpecs.length; i += 1) {
-        const sp = p.spokeSpecs[i];
-        const endX = c.x + Math.cos(sp.angle) * netRadius * sp.lenScale;
-        const endY = c.y + Math.sin(sp.angle) * netRadius * sp.lenScale;
-        const tremorX = Math.sin(waveTime * sp.freq + sp.phase) * sp.amp;
-        const tremorY = Math.cos(waveTime * (sp.freq * 0.85) + sp.phase) * sp.amp + sp.sag;
-
-        ctx.strokeStyle = `rgba(242, 246, 252, ${0.42 * c.weaveProgress})`;
+        ctx.strokeStyle = `rgba(242, 246, 252, ${(0.42 * c.weaveProgress).toFixed(3)})`;
         ctx.lineWidth = 0.85;
         ctx.beginPath();
-        ctx.moveTo(c.x, c.y);
-        ctx.quadraticCurveTo(
-          (c.x + endX) * 0.5 + tremorX,
-          (c.y + endY) * 0.5 + tremorY,
-          endX,
-          endY
-        );
+        for (let i = 0; i < p.spokeSpecs.length; i += 1) {
+          const sp = p.spokeSpecs[i];
+          const endX = c.x + Math.cos(sp.angle) * netRadius * sp.lenScale;
+          const endY = c.y + Math.sin(sp.angle) * netRadius * sp.lenScale;
+          const tremorX = Math.sin(waveTime * sp.freq + sp.phase) * sp.amp;
+          const tremorY = Math.cos(waveTime * (sp.freq * 0.85) + sp.phase) * sp.amp + sp.sag;
+
+          ctx.moveTo(c.x, c.y);
+          ctx.quadraticCurveTo(
+            (c.x + endX) * 0.5 + tremorX,
+            (c.y + endY) * 0.5 + tremorY,
+            endX,
+            endY
+          );
+        }
         ctx.stroke();
-      }
 
       for (let ring = 1; ring <= p.ringCount; ring += 1) {
         const r = netRadius * (ring * (p.ringCount === 1 ? 0.56 : 0.46));
@@ -481,7 +485,8 @@ function getPulseWave(px, py, webRef, pulses) {
   let wy = 0;
   let glint = 0;
 
-  for (const p of pulses) {
+  for (let i = 0; i < pulses.length; i += 1) {
+    const p = pulses[i];
     if (!p || p.webRef !== webRef) continue;
     const progress = clamp(p.age / Math.max(0.1, p.duration), 0, 1);
     const waveRadius = progress * 230;
@@ -585,15 +590,17 @@ function drawHunterWebs(ctx, webs, state, activeWeb, spinnerPos, time, env = {})
   flushHunterWebBatch(ctx);
 
   if (state === 'weave' && activeWeb && activeWeb.progress < 1 && spinnerPos) {
-    const wp = activeWeb.waypoints[activeWeb.waypointIndex] || { x: activeWeb.centerX, y: activeWeb.centerY };
+    const wp = activeWeb.waypoints[activeWeb.waypointIndex];
+    const wpX = wp ? wp.x : activeWeb.centerX;
+    const wpY = wp ? wp.y : activeWeb.centerY;
     ctx.strokeStyle = 'rgba(248, 250, 255, 0.78)';
     ctx.lineWidth = 0.75;
-    ctx.setLineDash([3, 2]);
+    ctx.setLineDash(WEAVE_DASH_ACTIVE);
     ctx.beginPath();
     ctx.moveTo(spinnerPos.x, spinnerPos.y);
-    ctx.lineTo(wp.x, wp.y);
+    ctx.lineTo(wpX, wpY);
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.setLineDash(WEAVE_DASH_CLEAR);
   }
 
   ctx.restore();

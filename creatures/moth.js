@@ -11,6 +11,8 @@ const {
 
 let nextMothUid = 1;
 const TWO_PI = Math.PI * 2;
+const RESPAWN_MIN_SEC = 60;
+const RESPAWN_MAX_SEC = 90;
 const MOTH_SEG_Y_RATIOS = [-0.14, -0.34, -0.54, -0.74, -0.92];
 const MOTH_SEG_W_RATIOS = [0.24, 0.25, 0.22, 0.17, 0.10];
 const _mothFBase = [0, 0, 0];
@@ -73,6 +75,12 @@ const MOTH_MORPHS = [
     band: 'rgba(166, 96, 66, 0.34)'
   }
 ];
+const MOTH_MORPH_CRYSTAL_TONES = {
+  violet_blue: { hue: 262, sat: 58, lit: 30 },
+  gray_black: { hue: 224, sat: 22, lit: 22 },
+  dark_burgundy: { hue: 344, sat: 64, lit: 28 },
+  dark_terracotta: { hue: 18, sat: 60, lit: 32 }
+};
 let mothAuraSprite = null;
 
 function getMothAuraSprite() {
@@ -173,6 +181,17 @@ class Moth {
     this.gustVx = 0;
     this.gustVy = 0;
     this.pollen = [];
+    this.mantisConduct = null;
+
+    // Сценарий 4: «Тихий привал у друзи» (посадка на друзу Кристала)
+    this.crystalPerch = null;
+    this.crystalPerchCheckTimer = randomBetween(3.5, 5.0);
+    this.crystalPerchCooldown = randomBetween(22, 42);
+
+    // Таймер ожидания возвращения на экран после ликвидации (60–90 сек)
+    this.respawnTimer = 0;
+    this._pendingBoundsW = w;
+    this._pendingBoundsH = h;
 
     // Состояния плавного вылета и ухода через правую грань
     this.isEntering = false;
@@ -240,9 +259,27 @@ class Moth {
     const h = Math.max(220, boundsHeight || 720);
     const safeH = Math.max(this.margin + 20, h - this.margin);
 
+    this.mantisConduct = null;
+    this.crystalPerch = null;
     this.clearEntanglement();
     if (Array.isArray(damageMarks)) {
       this.clearOwnedMarks(damageMarks);
+    }
+
+    // Если моль уже скрыта в ожидании респавна — завершаем выход сразу
+    if (this.isHidden || this.state === 'eliminated') {
+      this.respawnTimer = 0;
+      this.state = 'flutter';
+      this.cocoonProgress = 0;
+      this.opacity = 1;
+      this.wingFold = 0;
+      this.fearTimer = 0;
+      this.pauseTimer = 0;
+      this.pollen.length = 0;
+      this.isEntering = false;
+      this.isExiting = false;
+      this.exitComplete = true;
+      return;
     }
 
     this.state = 'flutter';
@@ -256,6 +293,45 @@ class Moth {
     this.exitComplete = false;
     this.exitTargetX = w + 52;
     this.exitTargetY = clamp(this.y + randomBetween(-65, 65), this.margin, safeH);
+  }
+
+  get isHidden() {
+    return this.respawnTimer > 0;
+  }
+
+  beginRespawnHide(boundsWidth = 1280, boundsHeight = 720, damageMarks = null) {
+    if (this.isHidden || this.isExiting || this.exitComplete) return;
+    const w = Math.max(220, boundsWidth || this._pendingBoundsW || 1280);
+    const h = Math.max(220, boundsHeight || this._pendingBoundsH || 720);
+
+    this.mantisConduct = null;
+    this.crystalPerch = null;
+    this.clearEntanglement();
+    if (Array.isArray(damageMarks)) {
+      this.clearOwnedMarks(damageMarks);
+    }
+
+    this.isCaught = false;
+    this.eatProgress = 0;
+    this.isEntering = false;
+    this.isExiting = false;
+    this.exitComplete = false;
+    this.state = 'flutter';
+    this.cocoonProgress = 0;
+    this.opacity = 1;
+    this.wingFold = 0;
+    this.fearTimer = 0;
+    this.pauseTimer = 0;
+    this.tumbleTimer = 0;
+    this.gustTimer = 0;
+    this.fleeBoostTimer = 0;
+    this.pollen.length = 0;
+
+    this._pendingBoundsW = w;
+    this._pendingBoundsH = h;
+    this.respawnTimer = randomBetween(RESPAWN_MIN_SEC, RESPAWN_MAX_SEC);
+    this.x = -9999;
+    this.y = -9999;
   }
 
   clearEntanglement() {
@@ -275,6 +351,10 @@ class Moth {
     const h = Math.max(220, height || 720);
     const safeW = Math.max(this.margin + 10, w - this.margin);
     const safeH = Math.max(this.margin + 10, h - this.margin);
+    this._pendingBoundsW = w;
+    this._pendingBoundsH = h;
+
+    if (this.isHidden) return;
 
     if (this.isExiting) {
       this.exitTargetX = w + 52;
@@ -297,9 +377,11 @@ class Moth {
     }
   }
 fleeFromPoint(px, py) {
-    const ang = Math.atan2(this.y - py, this.x - px) + (Math.random() - 0.5) * 0.5;
-    this.fleeAngle = ang;
-    this.fleeBoostTimer = 1.25;
+    this.mantisConduct = null;
+    this.crystalPerch = null;
+  const ang = Math.atan2(this.y - py, this.x - px) + (Math.random() - 0.5) * 0.5;
+  this.fleeAngle = ang;
+  this.fleeBoostTimer = 1.25;
     if (this.state === 'piercing') {
       this.state = 'flutter';
       this.pauseTimer = 0;
@@ -311,7 +393,7 @@ fleeFromPoint(px, py) {
     if (typeof this.vy === 'number') this.vy = Math.sin(ang) * 145;
   }
   isPointNear(px, py) {
-    if (this.isEntering || this.isExiting || this.exitComplete || this.isCaught) return false;
+    if (this.isHidden || this.isEntering || this.isExiting || this.exitComplete || this.isCaught) return false;
     if (this.state === 'cocooned' || this.state === 'eliminated') return false;
     return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
   }
@@ -376,6 +458,7 @@ fleeFromPoint(px, py) {
       this.gustVx = (nx * 0.78 + bCos * 0.22) * pushSpeed;
       this.gustVy = (ny * 0.78 + bSin * 0.22) * pushSpeed;
       this.gustTimer = Math.max(this.gustTimer, 0.45 + 0.35 * strength);
+      this.crystalPerch = null;
       this.fearTimer = Math.max(this.fearTimer, 0.7);
       if (this.state === 'piercing') {
         this.state = 'flutter';
@@ -390,8 +473,10 @@ fleeFromPoint(px, py) {
   }
 
   toggleClicked() {
-    if (this.isEntering || this.isExiting || this.exitComplete) return;
+    if (this.isHidden || this.isEntering || this.isExiting || this.exitComplete) return;
     if (this.state === 'cocooned' || this.state === 'eliminated') return;
+    this.mantisConduct = null;
+    this.crystalPerch = null;
 
     // Если моль запуталась в паутине — 2 клика помогают ей вырваться самой
     if (this.tangledInWeb) {
@@ -429,8 +514,10 @@ fleeFromPoint(px, py) {
   }
 
   markTargeted() {
-    if (this.isEntering || this.isExiting || this.exitComplete) return;
+    if (this.isHidden || this.isEntering || this.isExiting || this.exitComplete) return;
     if (this.state !== 'cocooned' && this.state !== 'eliminated') {
+      this.mantisConduct = null;
+      this.crystalPerch = null;
       this.state = 'targeted';
       this.pauseTimer = 0;
       this.fearTimer = 0;
@@ -566,6 +653,8 @@ fleeFromPoint(px, py) {
   }
 
   startCocoon(damageMarks = null) {
+    this.mantisConduct = null;
+    this.crystalPerch = null;
     this.state = 'cocooned';
     this.cocoonProgress = 0;
     this.fearTimer = 0;
@@ -815,14 +904,441 @@ fleeFromPoint(px, py) {
     return false;
   }
 
+  updateMantisConductBehavior(dt, safeW, safeH, context = {}) {
+    const mc = this.mantisConduct;
+    if (!mc) return false;
+
+    if (
+      this.isCaught ||
+      this.tangledInWeb ||
+      this.state === 'targeted' ||
+      this.state === 'cocooned' ||
+      this.state === 'eliminated' ||
+      this.isEntering ||
+      this.isExiting ||
+      this.exitComplete
+    ) {
+      this.mantisConduct = null;
+      return false;
+    }
+
+    mc.timeout = (mc.timeout ?? 0) - dt;
+    if (mc.timeout <= 0) {
+      this.mantisConduct = null;
+      return false;
+    }
+
+    if (this.state === 'piercing') {
+      this.state = 'flutter';
+      this.pauseTimer = 0;
+    }
+    this.wingFold = Math.max(0, this.wingFold - dt * 6.0);
+    this.fearTimer = 0;
+
+    if (mc.phase === 'gather') {
+      const mantis = mc.mantis;
+      const mantisActive = Boolean(
+        mantis &&
+        context.mantis === mantis &&
+        !mantis.exitComplete &&
+        !mantis.isEntering &&
+        !mantis.isExiting &&
+        (mantis.state === 'conduct_moths_gather' || mantis.state === 'conduct_moths_dispatch')
+      );
+      if (!mantisActive) {
+        this.mantisConduct = null;
+        return false;
+      }
+
+      const center = typeof mantis.getMothConductOrbitCenter === 'function'
+        ? mantis.getMothConductOrbitCenter()
+        : { x: mantis.x, y: mantis.y };
+      const rMul = mantis.state === 'conduct_moths_dispatch' ? 0.72 : 1.0;
+      const orbitR = (mc.orbitRadius || 42) * rMul;
+      mc.orbitAngle = normalizeAngle((mc.orbitAngle || 0) + (mc.orbitDir || 1) * (mc.orbitSpeed || 2.2) * dt);
+
+      const goalX = clamp(center.x + Math.cos(mc.orbitAngle) * orbitR, this.margin, safeW);
+      const goalY = clamp(center.y + Math.sin(mc.orbitAngle) * orbitR, this.margin, safeH);
+
+      const dx = goalX - this.x;
+      const dy = goalY - this.y;
+      const dist = Math.hypot(dx, dy);
+      const desiredAngle = Math.atan2(dy, dx);
+      const turnRate = dist > 55 ? 4.8 : 6.8;
+      this.angle = normalizeAngle(
+        this.angle + normalizeAngle(desiredAngle - this.angle) * Math.min(1, dt * turnRate)
+      );
+
+      const targetSpeed = dist > 60 ? this.baseSpeed * 1.95 : this.baseSpeed * 1.25;
+      this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 6.5);
+      this.wingPhase += dt * (dist > 60 ? 28 : 24);
+
+      const flutterOffset = Math.sin(this.wingPhase * 0.45) * 0.14;
+      this.x = clamp(this.x + Math.cos(this.angle + flutterOffset) * this.speed * dt, this.margin, safeW);
+      this.y = clamp(this.y + Math.sin(this.angle + flutterOffset) * this.speed * dt, this.margin, safeH);
+
+      mc.pollenTimer = (mc.pollenTimer ?? 0.6) - dt;
+      if (mc.pollenTimer <= 0) {
+        mc.pollenTimer = randomBetween(0.55, 1.15);
+        this.spawnPollenCloud(3, 0.85);
+      }
+      return true;
+    }
+
+    if (mc.phase === 'dispatch') {
+      const hunter = context.acidSpider;
+      const web = mc.targetWeb;
+      const webOk = Boolean(
+        hunter &&
+        !hunter.exitComplete &&
+        hunter.state !== 'exiting' &&
+        hunter.state !== 'brush_cleanup' &&
+        web &&
+        Array.isArray(hunter.webs) &&
+        hunter.webs.includes(web) &&
+        (web.progress ?? 0) > 0.35 &&
+        typeof web.centerX === 'number' &&
+        typeof web.centerY === 'number'
+      );
+      if (!webOk) {
+        this.mantisConduct = null;
+        return false;
+      }
+
+      const webR = web.radius ?? 98;
+      let tx = typeof mc.goalX === 'number' ? mc.goalX : web.centerX;
+      let ty = typeof mc.goalY === 'number' ? mc.goalY : web.centerY;
+      // Если окно изменило размер и сеть сместилась — подтягиваем точку к новому центру сети
+      if (Math.hypot(tx - web.centerX, ty - web.centerY) > webR) {
+        tx = web.centerX;
+        ty = web.centerY;
+        mc.goalX = tx;
+        mc.goalY = ty;
+      }
+      tx = clamp(tx, this.margin, safeW);
+      ty = clamp(ty, this.margin, safeH);
+
+      const dx = tx - this.x;
+      const dy = ty - this.y;
+      const dist = Math.hypot(dx, dy);
+      const desiredAngle = Math.atan2(dy, dx);
+      this.angle = normalizeAngle(
+        this.angle + normalizeAngle(desiredAngle - this.angle) * Math.min(1, dt * 6.2)
+      );
+
+      const dispatchSpeed = this.baseSpeed * 1.85;
+      this.speed += (dispatchSpeed - this.speed) * Math.min(1, dt * 7.0);
+      this.wingPhase += dt * 30;
+
+      const flutterOffset = Math.sin(this.wingPhase * 0.45) * 0.12;
+      this.x = clamp(this.x + Math.cos(this.angle + flutterOffset) * this.speed * dt, this.margin, safeW);
+      this.y = clamp(this.y + Math.sin(this.angle + flutterOffset) * this.speed * dt, this.margin, safeH);
+
+      if (this.checkCreatedWebsEntanglement(context.createdWebs, dt)) {
+        this.mantisConduct = null;
+        return true;
+      }
+
+      if (dist <= 20) {
+        this.mantisConduct = null;
+        this.damageTimer = randomBetween(4.5, 7.2);
+        this.spawnPollenCloud(4, 0.9);
+      }
+      return true;
+    }
+
+    this.mantisConduct = null;
+    return false;
+  }
+
+  getCrystalMorphTone() {
+    const morphName = this.morph && this.morph.name ? this.morph.name : 'violet_blue';
+    return MOTH_MORPH_CRYSTAL_TONES[morphName] || MOTH_MORPH_CRYSTAL_TONES.violet_blue;
+  }
+
+  abortCrystalPerch(scared = false, withPollen = true, awayFromX = null, awayFromY = null) {
+    const wasPerched = Boolean(this.crystalPerch && this.crystalPerch.phase === 'perch');
+    this.crystalPerch = null;
+    this.crystalPerchCooldown = randomBetween(90, 160);
+    this.wingFold = 0;
+    this.damageTimer = Math.max(this.damageTimer || 0, randomBetween(5.2, 8.0));
+
+    if (withPollen && (wasPerched || scared)) {
+      this.spawnPollenCloud(scared ? 7 : 6, scared ? 1.1 : 0.85);
+    }
+    if (scared) {
+      this.fearTimer = Math.max(this.fearTimer, 0.75);
+      if (typeof awayFromX === 'number' && typeof awayFromY === 'number') {
+        this.angle = normalizeAngle(Math.atan2(this.y - awayFromY, this.x - awayFromX) + randomBetween(-0.3, 0.3));
+      } else {
+        this.angle = normalizeAngle(this.angle + randomBetween(-1.2, 1.2));
+      }
+    } else if (wasPerched) {
+      this.angle = normalizeAngle(this.angle + randomBetween(-1.0, 1.0));
+    }
+  }
+
+  updateCrystalPerchBehavior(dt, cursorX, cursorY, safeW, safeH, context = {}) {
+    if (this.crystalPerchCooldown > 0) {
+      this.crystalPerchCooldown = Math.max(0, this.crystalPerchCooldown - dt);
+    }
+
+    const watcherBusy = Boolean(context.watcherEvent && context.watcherEvent.phase !== 'idle');
+    const mEv = context.mothLightEvent;
+    const inLightDance = Boolean(mEv && mEv.phase === 'orbiting' && mEv.targetMoth === this);
+    const hunter = context.acidSpider;
+    const hunterActive = Boolean(
+      hunter &&
+      !hunter.exitComplete &&
+      hunter.state !== 'exiting' &&
+      hunter.state !== 'brush_cleanup' &&
+      typeof hunter.x === 'number' &&
+      typeof hunter.y === 'number'
+    );
+
+    if (this.crystalPerch) {
+      const cp = this.crystalPerch;
+      const st = cp.stick;
+
+      // Прерывания от приоритетных событий или потери Кристала
+      if (
+        this.isCaught ||
+        this.tangledInWeb ||
+        this.state !== 'flutter' ||
+        this.isEntering ||
+        this.isExiting ||
+        this.exitComplete ||
+        this.mantisConduct ||
+        watcherBusy ||
+        inLightDance ||
+        !st ||
+        st.exitComplete ||
+        st.isEntering ||
+        st.isExiting ||
+        (Array.isArray(context.stickInsects) && !context.stickInsects.includes(st))
+      ) {
+        this.abortCrystalPerch(false, false);
+        return false;
+      }
+
+      // Прерывание при движении Кристала
+      const stickCalm = st.state === 'idle' || (st.state === 'deep_hide' && !st.deepHideAligning);
+      if (!stickCalm) {
+        const spooked = st.state === 'walk_fast';
+        this.abortCrystalPerch(spooked, true, st.x, st.y);
+        return false;
+      }
+
+      // Прерывание от курсора
+      const hasValidCursor = cursorX > -5000 && cursorY > -5000;
+      if (hasValidCursor && Math.hypot(cursorX - this.x, cursorY - this.y) <= this.fearRadius) {
+        this.abortCrystalPerch(true, true, cursorX, cursorY);
+        return false;
+      }
+
+      // Прерывание при приближении Мисливця
+      if (hunterActive && Math.hypot(hunter.x - this.x, hunter.y - this.y) <= 260) {
+        this.abortCrystalPerch(true, true, hunter.x, hunter.y);
+        return false;
+      }
+
+      cp.timeout -= dt;
+      if (cp.timeout <= 0) {
+        this.abortCrystalPerch(false, true);
+        return false;
+      }
+
+      const clPos = typeof st.getCrystalClusterWorldCenter === 'function'
+        ? st.getCrystalClusterWorldCenter()
+        : { x: st.x, y: st.y };
+
+      if (cp.phase === 'orbit') {
+        cp.timer -= dt;
+        cp.orbitAngle = normalizeAngle(cp.orbitAngle + cp.orbitDir * cp.orbitSpeed * dt);
+        const prog = clamp(1 - cp.timer / Math.max(0.5, cp.orbitDuration), 0, 1);
+        const orbitR = lerp(cp.orbitRadius, 12, prog);
+
+        const goalX = clamp(clPos.x + Math.cos(cp.orbitAngle) * orbitR, this.margin, safeW);
+        const goalY = clamp(clPos.y + Math.sin(cp.orbitAngle) * orbitR, this.margin, safeH);
+        const dx = goalX - this.x;
+        const dy = goalY - this.y;
+        const dist = Math.hypot(dx, dy);
+        const desiredAngle = Math.atan2(dy, dx);
+        this.angle = normalizeAngle(
+          this.angle + normalizeAngle(desiredAngle - this.angle) * Math.min(1, dt * (dist > 50 ? 4.2 : 5.8))
+        );
+
+        const targetSpeed = dist > 55 ? this.baseSpeed * 1.15 : this.baseSpeed * 0.72;
+        this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 5.5);
+        this.wingFold = Math.max(0, this.wingFold - dt * 6.0);
+        this.wingPhase += dt * (dist > 55 ? 24 : 18);
+
+        const flutterOffset = Math.sin(this.wingPhase * 0.45) * 0.18;
+        this.x = clamp(this.x + Math.cos(this.angle + flutterOffset) * this.speed * dt, this.margin, safeW);
+        this.y = clamp(this.y + Math.sin(this.angle + flutterOffset) * this.speed * dt, this.margin, safeH);
+
+        if (cp.timer <= 0 && Math.hypot(clPos.x - this.x, clPos.y - this.y) <= 56) {
+          cp.phase = 'perch';
+          cp.timer = randomBetween(4.0, 6.0);
+          cp.offX = randomBetween(-12, 12);
+          cp.offY = randomBetween(-11, 10);
+          cp.perchAngle = normalizeAngle(Math.atan2(clPos.y - this.y, clPos.x - this.x));
+          cp.tinted = false;
+        }
+        return true;
+      }
+
+      // Фаза 'perch': спокойный привал на друзе со сложенными крыльями
+      cp.timer -= dt;
+      const perchX = clamp(clPos.x + cp.offX, this.margin, safeW);
+      const perchY = clamp(clPos.y + cp.offY, this.margin, safeH);
+      const dx = perchX - this.x;
+      const dy = perchY - this.y;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > 2.2) {
+        const step = Math.min(dist, 44 * dt);
+        this.x += (dx / dist) * step;
+        this.y += (dy / dist) * step;
+        this.angle = normalizeAngle(this.angle + normalizeAngle(Math.atan2(dy, dx) - this.angle) * Math.min(1, dt * 5.5));
+        this.wingFold = Math.min(1, this.wingFold + dt * 3.8);
+        this.wingPhase += dt * 14;
+      } else {
+        this.x = perchX;
+        this.y = perchY;
+        this.angle = normalizeAngle(this.angle + normalizeAngle(cp.perchAngle - this.angle) * Math.min(1, dt * 4.0));
+        this.wingFold = Math.min(1, this.wingFold + dt * 5.4);
+        this.wingPhase += dt * 4;
+      }
+
+      if (dist <= 10 && !cp.tinted) {
+        cp.tinted = true;
+        if (typeof st.applyResonanceTone === 'function') {
+          const tone = this.getCrystalMorphTone();
+          st.applyResonanceTone(tone.hue, tone.sat, tone.lit, randomBetween(10, 15), {
+            mode: 'moth_perch',
+            maxGlow: 0.48,
+            spreadDeg: 10,
+            partialCount: 2
+          });
+        }
+      }
+
+      if (cp.timer <= 0) {
+        this.abortCrystalPerch(false, true);
+        return false;
+      }
+      return true;
+    }
+
+    // Проверка запуска нового привала (по редкому таймеру)
+    if (
+      this.crystalPerchCooldown > 0 ||
+      this.state !== 'flutter' ||
+      this.fearTimer > 0 ||
+      this.tumbleTimer > 0 ||
+      this.gustTimer > 0 ||
+      this.fleeBoostTimer > 0 ||
+      this.isCaught ||
+      this.tangledInWeb ||
+      this.mantisConduct ||
+      watcherBusy ||
+      inLightDance
+    ) {
+      return false;
+    }
+
+    this.crystalPerchCheckTimer -= dt;
+    if (this.crystalPerchCheckTimer > 0) return false;
+    this.crystalPerchCheckTimer = randomBetween(4.0, 5.2);
+
+    if (Math.random() >= 0.42) return false;
+
+    const sticks = context.stickInsects;
+    if (!Array.isArray(sticks) || sticks.length === 0) return false;
+
+    if (hunterActive && Math.hypot(hunter.x - this.x, hunter.y - this.y) <= 260) {
+      return false;
+    }
+
+    const moths = context.moths;
+    let bestStick = null;
+    let bestDist = 520;
+    let bestPosX = 0;
+    let bestPosY = 0;
+
+    for (let i = 0; i < sticks.length; i += 1) {
+      const st = sticks[i];
+      if (!st || st.exitComplete || st.isEntering || st.isExiting) continue;
+      const stickCalm = st.state === 'idle' || (st.state === 'deep_hide' && !st.deepHideAligning);
+      if (!stickCalm) continue;
+
+      // Не больше 1 моли на один Кристал
+      let occupied = false;
+      if (Array.isArray(moths)) {
+        for (let j = 0; j < moths.length; j += 1) {
+          const other = moths[j];
+          if (other && other !== this && other.crystalPerch && other.crystalPerch.stick === st) {
+            occupied = true;
+            break;
+          }
+        }
+      }
+      if (occupied) continue;
+
+      const clPos = typeof st.getCrystalClusterWorldCenter === 'function'
+        ? st.getCrystalClusterWorldCenter()
+        : { x: st.x, y: st.y };
+      if (hunterActive && Math.hypot(hunter.x - clPos.x, hunter.y - clPos.y) <= 260) continue;
+
+      const d = Math.hypot(clPos.x - this.x, clPos.y - this.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestStick = st;
+        bestPosX = clPos.x;
+        bestPosY = clPos.y;
+      }
+    }
+
+    if (!bestStick) return false;
+
+    const orbitDur = randomBetween(2.5, 4.0);
+    this.crystalPerch = {
+      stick: bestStick,
+      phase: 'orbit',
+      timer: orbitDur,
+      orbitDuration: orbitDur,
+      timeout: 14.0,
+      orbitAngle: Math.atan2(this.y - bestPosY, this.x - bestPosX),
+      orbitDir: Math.random() < 0.5 ? -1 : 1,
+      orbitRadius: randomBetween(28, 38),
+      orbitSpeed: randomBetween(1.45, 2.05),
+      offX: 0,
+      offY: 0,
+      perchAngle: this.angle,
+      tinted: false
+    };
+    return true;
+  }
+
   update(dt, cursorX, cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
+    if (this.respawnTimer > 0) {
+      this._pendingBoundsW = Math.max(220, boundsWidth || context.boundsWidth || this._pendingBoundsW || 1280);
+      this._pendingBoundsH = Math.max(220, boundsHeight || context.boundsHeight || this._pendingBoundsH || 720);
+      this.respawnTimer = Math.max(0, this.respawnTimer - dt);
+      if (this.respawnTimer <= 0) {
+        this.enterFromEdge(this._pendingBoundsW, this._pendingBoundsH);
+      }
+      return;
+    }
     this.idleBlend = context.idleBlend || 0;
 // Сценарий 2: Плавный перелив крылышек в хороводе светлячков
     const mEv = context && context.mothLightEvent;
     const inLightDance = Boolean(mEv && mEv.phase === 'orbiting' && mEv.targetMoth === this);
-    if (inLightDance) {
-      this.lightDanceBlend = Math.min(1, this.lightDanceBlend + dt * 2.2);
+  if (inLightDance) {
+    this.crystalPerch = null;
+    this.lightDanceBlend = Math.min(1, this.lightDanceBlend + dt * 2.2);
       this.lightDancePhase += dt * 4.6;
     } else if (this.lightDanceBlend > 0) {
       this.lightDanceBlend = Math.max(0, this.lightDanceBlend - dt * 1.8);
@@ -924,15 +1440,14 @@ this.updatePollen(dt);
     }
 
     if (this.state === 'eliminated') {
-      if (activeDamageMarks) {
-        this.clearOwnedMarks(activeDamageMarks);
-      }
-      this.enterFromEdge(w, h);
+      this.beginRespawnHide(w, h, activeDamageMarks);
       return;
     }
 
     // Поймана Регентом: слабое трепетание, плавное уменьшение и исчезновение в лапах
     if (this.isCaught) {
+      this.mantisConduct = null;
+      this.crystalPerch = null;
       const prog = clamp(this.eatProgress || 0, 0, 1);
       this.wingPhase += dt * lerp(26, 8, prog);
       this.wingFold = lerp(0.25, 0.85, prog);
@@ -995,6 +1510,16 @@ this.updatePollen(dt);
     }
 
     if (this.updateWatcherBehavior(dt, safeW, safeH, context.watcherEvent)) {
+      this.crystalPerch = null;
+      return;
+    }
+
+    if (this.updateMantisConductBehavior(dt, safeW, safeH, context)) {
+      this.crystalPerch = null;
+      return;
+    }
+
+    if (this.updateCrystalPerchBehavior(dt, cursorX, cursorY, safeW, safeH, context)) {
       return;
     }
 
@@ -1086,7 +1611,7 @@ this.updatePollen(dt);
   }
 
   draw(ctx, _options = {}) {
-    if (this.exitComplete || this.opacity <= 0.01) return;
+    if (this.isHidden || this.exitComplete || this.opacity <= 0.01) return;
 
     // Облачко пыльцы (в мировых координатах)
     if (this.pollen && this.pollen.length > 0) {

@@ -32,6 +32,60 @@ const _spiderLegPts = Array.from({ length: 8 }, () => ({
 const TWO_PI = Math.PI * 2;
 const TIME_WRAP = TWO_PI * 10000;
 
+const _paletteOut = {
+  rate: 2.2,
+  bodyH: 240, bodyS: 10, bodyL: 11,
+  legH: 240, legS: 13, legL: 19,
+  bootH: 235, bootS: 18, bootL: 42,
+  hiH: 220, hiS: 20, hiL: 85, hiA: 0.18,
+  eyeH: 240, eyeS: 18, eyeL: 95
+};
+
+function setPaletteOut(
+  rate,
+  bodyH, bodyS, bodyL,
+  legH, legS, legL,
+  bootH, bootS, bootL,
+  hiH, hiS, hiL, hiA,
+  eyeH, eyeS, eyeL
+) {
+  _paletteOut.rate = rate;
+  _paletteOut.bodyH = bodyH;
+  _paletteOut.bodyS = bodyS;
+  _paletteOut.bodyL = bodyL;
+  _paletteOut.legH = legH;
+  _paletteOut.legS = legS;
+  _paletteOut.legL = legL;
+  _paletteOut.bootH = bootH;
+  _paletteOut.bootS = bootS;
+  _paletteOut.bootL = bootL;
+  _paletteOut.hiH = hiH;
+  _paletteOut.hiS = hiS;
+  _paletteOut.hiL = hiL;
+  _paletteOut.hiA = hiA;
+  _paletteOut.eyeH = eyeH;
+  _paletteOut.eyeS = eyeS;
+  _paletteOut.eyeL = eyeL;
+  return _paletteOut;
+}
+
+const _repelAccum = { pushX: 0, pushY: 0, maxOverlap: 0 };
+
+function accumSpiderRepel(out, x, y, heading, ox, oy, minR, weight = 1) {
+  const rdx = x - ox;
+  const rdy = y - oy;
+  const rDist = Math.hypot(rdx, rdy);
+  const overlap = minR - rDist;
+  if (overlap > 2) {
+    const nx = rDist > 0.001 ? rdx / rDist : Math.cos(heading + Math.PI * 0.5);
+    const ny = rDist > 0.001 ? rdy / rDist : Math.sin(heading + Math.PI * 0.5);
+    const k = clamp((overlap - 2) / 24, 0, 1) * weight;
+    out.pushX += nx * k;
+    out.pushY += ny * k;
+    if (overlap > out.maxOverlap) out.maxOverlap = overlap;
+  }
+}
+
 class Spider {
   constructor(options = {}) {
     this.id = 'spider';
@@ -1903,163 +1957,154 @@ class Spider {
   }
 
   computeTargetPalette(boundsWidth, boundsHeight) {
-    const t = this.temperament;if (this.imitateAcidTimer > 0 && this.state !== 'scared') {
+    const t = this.temperament;
+    if (this.imitateAcidTimer > 0 && this.state !== 'scared') {
       const pulse = 0.5 + 0.5 * Math.sin(this.imitatePulsePhase);
-      return {
-        rate: 3.4,
-        bodyH: lerp(88, 118, pulse), bodyS: 78, bodyL: lerp(20, 30, pulse),
-        legH: lerp(78, 108, pulse), legS: 86, legL: lerp(32, 46, pulse),
-        bootH: lerp(56, 74, pulse), bootS: 96, bootL: 60,
-        hiH: lerp(64, 82, pulse), hiS: 98, hiL: 74, hiA: 0.30,
-        eyeH: 56, eyeS: 100, eyeL: 88
-      };
+      return setPaletteOut(
+        3.4,
+        lerp(88, 118, pulse), 78, lerp(20, 30, pulse),
+        lerp(78, 108, pulse), 86, lerp(32, 46, pulse),
+        lerp(56, 74, pulse), 96, 60,
+        lerp(64, 82, pulse), 98, 74, 0.30,
+        56, 100, 88
+      );
     }
 
     if (this.predatorMode && this.state !== 'scared') {
       const stateBoost = this.state === 'weave' || this.state === 'explore' ? 8 : 0;
-      return {
-        rate: 6.5,
-        bodyH: 356, bodyS: clamp(68 + stateBoost, 55, 82), bodyL: clamp(22 + stateBoost * 0.4, 18, 28),
-        legH: 358, legS: clamp(64 + stateBoost, 52, 78), legL: clamp(32 + stateBoost * 0.5, 28, 38),
-        bootH: 6, bootS: 82, bootL: 58,
-        hiH: 12, hiS: 92, hiL: 74, hiA: 0.28,
-        eyeH: 25, eyeS: 90, eyeL: 92
-      };
+      return setPaletteOut(
+        6.5,
+        356, clamp(68 + stateBoost, 55, 82), clamp(22 + stateBoost * 0.4, 18, 28),
+        358, clamp(64 + stateBoost, 52, 78), clamp(32 + stateBoost * 0.5, 28, 38),
+        6, 82, 58,
+        12, 92, 74, 0.28,
+        25, 90, 92
+      );
     }
 
     if (this.state === 'scared') {
       const rate = 6.5 + t.fearfulness * 4.5 + t.activity * 2.0;
 
       if (this.frightSubstate === 'freeze_brace') {
-        return {
+        return setPaletteOut(
           rate,
-          bodyH: 21, bodyS: 76 + t.fearfulness * 12, bodyL: 24 - t.caution * 3,
-          legH: 24, legS: 72, legL: 36,
-          bootH: 30, bootS: 88, bootL: 64,
-          hiH: 30, hiS: 95, hiL: 72, hiA: 0.26,
-          eyeH: 38, eyeS: 95, eyeL: 86
-        };
+          21, 76 + t.fearfulness * 12, 24 - t.caution * 3,
+          24, 72, 36,
+          30, 88, 64,
+          30, 95, 72, 0.26,
+          38, 95, 86
+        );
       }
 
       if (this.frightSubstate === 'retreat_home') {
         const distHome = Math.hypot(this.x - this.homeX, this.y - this.homeY);
         const homeBlend = clamp(1 - distHome / 180, 0, 0.65);
-        return {
-          rate: rate * 0.85,
-          bodyH: lerp(22, 235, homeBlend), bodyS: lerp(62 + t.fearfulness * 12, 12, homeBlend), bodyL: lerp(28, 13, homeBlend),
-          legH: lerp(25, 235, homeBlend), legS: lerp(58, 14, homeBlend), legL: lerp(41, 21, homeBlend),
-          bootH: lerp(30, 235, homeBlend), bootS: lerp(78, 22, homeBlend), bootL: lerp(66, 44, homeBlend),
-          hiH: 28, hiS: 85, hiL: 76, hiA: 0.22,
-          eyeH: 34, eyeS: 85, eyeL: 88
-        };
+        return setPaletteOut(
+          rate * 0.85,
+          lerp(22, 235, homeBlend), lerp(62 + t.fearfulness * 12, 12, homeBlend), lerp(28, 13, homeBlend),
+          lerp(25, 235, homeBlend), lerp(58, 14, homeBlend), lerp(41, 21, homeBlend),
+          lerp(30, 235, homeBlend), lerp(78, 22, homeBlend), lerp(66, 44, homeBlend),
+          28, 85, 76, 0.22,
+          34, 85, 88
+        );
       }
 
       if (this.frightSubstate === 'hide_offscreen') {
         const edgeDist = Math.min(this.x, this.y, Math.max(0, boundsWidth - this.x), Math.max(0, boundsHeight - this.y));
         const edgeFade = clamp(1 - edgeDist / 70, 0, 0.55);
-        return {
-          rate: rate * 1.15,
-          bodyH: 13, bodyS: clamp(82 - edgeFade * 35, 25, 92), bodyL: clamp(27 - edgeFade * 9, 12, 34),
-          legH: 15, legS: clamp(76 - edgeFade * 30, 25, 88), legL: clamp(41 - edgeFade * 12, 22, 48),
-          bootH: 20, bootS: clamp(88 - edgeFade * 30, 30, 95), bootL: clamp(66 - edgeFade * 12, 46, 74),
-          hiH: 18, hiS: 95, hiL: 74, hiA: 0.25 * (1 - edgeFade * 0.5),
-          eyeH: 24, eyeS: 90, eyeL: 88
-        };
+        return setPaletteOut(
+          rate * 1.15,
+          13, clamp(82 - edgeFade * 35, 25, 92), clamp(27 - edgeFade * 9, 12, 34),
+          15, clamp(76 - edgeFade * 30, 25, 88), clamp(41 - edgeFade * 12, 22, 48),
+          20, clamp(88 - edgeFade * 30, 30, 95), clamp(66 - edgeFade * 12, 46, 74),
+          18, 95, 74, 0.25 * (1 - edgeFade * 0.5),
+          24, 90, 88
+        );
       }
 
       if (this.frightSubstate === 'flee_then_probe') {
         if (this.probeReady) {
-          return {
-            rate: 3.4 + t.curiosity * 2.0,
-            bodyH: 30, bodyS: 48 + t.curiosity * 14, bodyL: 27,
-            legH: 33, legS: 46, legL: 40,
-            bootH: 38, bootS: 68, bootL: 66,
-            hiH: 38, hiS: 80, hiL: 76, hiA: 0.22,
-            eyeH: 46, eyeS: 85 + t.curiosity * 12, eyeL: 92 + t.curiosity * 4
-          };
+          return setPaletteOut(
+            3.4 + t.curiosity * 2.0,
+            30, 48 + t.curiosity * 14, 27,
+            33, 46, 40,
+            38, 68, 66,
+            38, 80, 76, 0.22,
+            46, 85 + t.curiosity * 12, 92 + t.curiosity * 4
+          );
         }
-        return {
+        return setPaletteOut(
           rate,
-          bodyH: 21, bodyS: 78 + t.fearfulness * 12, bodyL: 29,
-          legH: 23, legS: 74, legL: 43,
-          bootH: 28, bootS: 88, bootL: 68,
-          hiH: 28, hiS: 95, hiL: 76, hiA: 0.25,
-          eyeH: 34, eyeS: 92, eyeL: 90
-        };
+          21, 78 + t.fearfulness * 12, 29,
+          23, 74, 43,
+          28, 88, 68,
+          28, 95, 76, 0.25,
+          34, 92, 90
+        );
       }
 
-      return {
-        rate: rate * 1.1,
-        bodyH: 19, bodyS: clamp(86 + t.fearfulness * 10 - t.caution * 8, 55, 96), bodyL: 29,
-        legH: 21, legS: 82, legL: 44,
-        bootH: 26, bootS: 92, bootL: 69,
-        hiH: 24, hiS: 98, hiL: 76, hiA: 0.27,
-        eyeH: 32, eyeS: 95, eyeL: 90
-      };
+      return setPaletteOut(
+        rate * 1.1,
+        19, clamp(86 + t.fearfulness * 10 - t.caution * 8, 55, 96), 29,
+        21, 82, 44,
+        26, 92, 69,
+        24, 98, 76, 0.27,
+        32, 95, 90
+      );
     }
 
     if (this.state === 'weave' || (this.state === 'explore' && this.autonomyMode === 'roam_explore')) {
-      return {
-        rate: 2.4 + t.activity * 1.4,
-        bodyH: 214, bodyS: 34 + t.curiosity * 10, bodyL: 16,
-        legH: 216, legS: 38, legL: 28,
-        bootH: 208, bootS: 62, bootL: 58,
-        hiH: 205, hiS: 85, hiL: 82, hiA: 0.24,
-        eyeH: 202, eyeS: 78 + t.curiosity * 14, eyeL: 94
-      };
+      return setPaletteOut(
+        2.4 + t.activity * 1.4,
+        214, 34 + t.curiosity * 10, 16,
+        216, 38, 28,
+        208, 62, 58,
+        205, 85, 82, 0.24,
+        202, 78 + t.curiosity * 14, 94
+      );
     }
 
     if (this.state === 'home' && (this.autonomyMode === 'inspect_home_web' || this.autonomyMode === 'prowl_home')) {
-      return {
-        rate: 2.2 + t.activity * 1.1,
-        bodyH: 36, bodyS: 20 + t.caution * 8, bodyL: 14,
-        legH: 38, legS: 22, legL: 24,
-        bootH: 40, bootS: 44, bootL: 52,
-        hiH: 42, hiS: 55, hiL: 78, hiA: 0.20,
-        eyeH: 40, eyeS: 45, eyeL: 91
-      };
+      return setPaletteOut(
+        2.2 + t.activity * 1.1,
+        36, 20 + t.caution * 8, 14,
+        38, 22, 24,
+        40, 44, 52,
+        42, 55, 78, 0.20,
+        40, 45, 91
+      );
     }
+
     if (this.state === 'home' && this.autonomyMode === 'free_time') {
-      return {
-        rate: 1.55 + t.patience * 0.45,
-        bodyH: 146,
-        bodyS: 28 + t.patience * 8,
-        bodyL: 12.5,
-        legH: 148,
-        legS: 30 + t.activity * 6,
-        legL: 20,
-        bootH: 142,
-        bootS: 38,
-        bootL: 38,
-        hiH: 138,
-        hiS: 44,
-        hiL: 64,
-        hiA: 0.16,
-        eyeH: 136,
-        eyeS: 42,
-        eyeL: 78
-      };
+      return setPaletteOut(
+        1.55 + t.patience * 0.45,
+        146, 28 + t.patience * 8, 12.5,
+        148, 30 + t.activity * 6, 20,
+        142, 38, 38,
+        138, 44, 64, 0.16,
+        136, 42, 78
+      );
     }
 
     if (this.state === 'home' && this.autonomyMode === 'long_idle') {
-      return {
-        rate: 1.3 + t.patience * 0.6,
-        bodyH: 235, bodyS: 8, bodyL: 8.5,
-        legH: 235, legS: 10, legL: 15,
-        bootH: 230, bootS: 14, bootL: 34,
-        hiH: 220, hiS: 14, hiL: 75, hiA: 0.11,
-        eyeH: 220, eyeS: 15, eyeL: 84
-      };
+      return setPaletteOut(
+        1.3 + t.patience * 0.6,
+        235, 8, 8.5,
+        235, 10, 15,
+        230, 14, 34,
+        220, 14, 75, 0.11,
+        220, 15, 84
+      );
     }
 
-    return {
-      rate: 2.2 + t.activity * 1.0,
-      bodyH: 240, bodyS: 10, bodyL: 11,
-      legH: 240, legS: 13, legL: 19,
-      bootH: 235, bootS: 18, bootL: 42,
-      hiH: 220, hiS: 20, hiL: 85, hiA: 0.18,
-      eyeH: 240, eyeS: 18, eyeL: 95
-    };
+    return setPaletteOut(
+      2.2 + t.activity * 1.0,
+      240, 10, 11,
+      240, 13, 19,
+      235, 18, 42,
+      220, 20, 85, 0.18,
+      240, 18, 95
+    );
   }
 
   updateColorTransition(dt, boundsWidth, boundsHeight) {
@@ -2347,44 +2392,30 @@ class Spider {
     }
 
     if (canAvoid && !isRescuingOrHunting) {
-      let pushX = 0;
-      let pushY = 0;
-      let maxOverlap = 0;
-
-      const addRepel = (ox, oy, minR, weight = 1) => {
-        const rdx = this.x - ox;
-        const rdy = this.y - oy;
-        const rDist = Math.hypot(rdx, rdy);
-        const overlap = minR - rDist;
-        if (overlap > 2) {
-          const nx = rDist > 0.001 ? rdx / rDist : Math.cos(this.heading + Math.PI * 0.5);
-          const ny = rDist > 0.001 ? rdy / rDist : Math.sin(this.heading + Math.PI * 0.5);
-          const k = clamp((overlap - 2) / 24, 0, 1) * weight;
-          pushX += nx * k;
-          pushY += ny * k;
-          if (overlap > maxOverlap) maxOverlap = overlap;
-        }
-      };
+      _repelAccum.pushX = 0;
+      _repelAccum.pushY = 0;
+      _repelAccum.maxOverlap = 0;
 
       if (acidSpider && !acidSpider.exitComplete && typeof acidSpider.x === 'number' && typeof acidSpider.y === 'number') {
-        addRepel(acidSpider.x, acidSpider.y, this.hunterClearanceRadius, 1.0);
+        accumSpiderRepel(_repelAccum, this.x, this.y, this.heading, acidSpider.x, acidSpider.y, this.hunterClearanceRadius, 1.0);
       }
       if (Array.isArray(this.activeStickInsects)) {
-        for (const s of this.activeStickInsects) {
+        for (let i = 0; i < this.activeStickInsects.length; i += 1) {
+          const s = this.activeStickInsects[i];
           if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
-          addRepel(s.x, s.y, this.stickClearanceRadius, 0.9);
+          accumSpiderRepel(_repelAccum, this.x, this.y, this.heading, s.x, s.y, this.stickClearanceRadius, 0.9);
         }
       }
       if (mantisActive) {
-        addRepel(mantis.x, mantis.y, this.mantisClearanceRadius, 1.0);
+        accumSpiderRepel(_repelAccum, this.x, this.y, this.heading, mantis.x, mantis.y, this.mantisClearanceRadius, 1.0);
       }
 
-      const pushMag = Math.hypot(pushX, pushY);
+      const pushMag = Math.hypot(_repelAccum.pushX, _repelAccum.pushY);
       if (pushMag > 0.05) {
-        const maxStep = Math.min(maxOverlap, 78 * dt);
-        const stepOut = Math.min(maxStep, maxOverlap * Math.min(1, dt * 6.0)) * clamp(pushMag, 0, 1);
-        this.x = clamp(this.x + (pushX / pushMag) * stepOut, minX, maxX);
-        this.y = clamp(this.y + (pushY / pushMag) * stepOut, minY, maxY);
+        const maxStep = Math.min(_repelAccum.maxOverlap, 78 * dt);
+        const stepOut = Math.min(maxStep, _repelAccum.maxOverlap * Math.min(1, dt * 6.0)) * clamp(pushMag, 0, 1);
+        this.x = clamp(this.x + (_repelAccum.pushX / pushMag) * stepOut, minX, maxX);
+        this.y = clamp(this.y + (_repelAccum.pushY / pushMag) * stepOut, minY, maxY);
       }
     }
 
@@ -3011,14 +3042,20 @@ if (this.refusedFireflies.size > 0) {
         this.updateLegPhysics(dt, 0, false);
         this.updateColorTransition(dt, w, h);
         return;
-      } else if (this.stagReactCooldown <= 0 && Array.isArray(context.stagBeetles)) {
-        const threateningBeetle = context.stagBeetles.find(
-          (b) =>
+      } else if (this.stagReactCooldown <= 0 && Array.isArray(context.stagBeetles) && context.stagBeetles.length > 0) {
+        let threateningBeetle = null;
+        for (let i = 0; i < context.stagBeetles.length; i += 1) {
+          const b = context.stagBeetles[i];
+          if (
             b &&
             !b.exitComplete &&
             b.state === 'threat_display' &&
             (b.threatTargetSpider === this || Math.hypot(b.x - this.x, b.y - this.y) <= 175)
-        );
+          ) {
+            threateningBeetle = b;
+            break;
+          }
+        }
         if (threateningBeetle) {
           this.stagThreatSource = threateningBeetle;
           this.stagLookTimer = randomBetween(0.45, 0.75);
@@ -3031,14 +3068,22 @@ if (this.refusedFireflies.size > 0) {
 
 // Реакция на 3 взмаха по своей паутине — подбегаем проверить сеть
  if (
-   !this.isEnteringFromEdge &&
-   !this.predatorMode &&
-   this.state !== 'scared' &&
-   this.state !== 'weave' &&
-   Array.isArray(context.webPulses)
- ) {
-   const myPulse = context.webPulses.find((p) => p && !p.handledBySpider && p.owner === 'gentle_spider');
-   if (myPulse) {
+      !this.isEnteringFromEdge &&
+      !this.predatorMode &&
+      this.state !== 'scared' &&
+      this.state !== 'weave' &&
+      Array.isArray(context.webPulses) &&
+      context.webPulses.length > 0
+    ) {
+      let myPulse = null;
+      for (let i = 0; i < context.webPulses.length; i += 1) {
+        const p = context.webPulses[i];
+        if (p && !p.handledBySpider && p.owner === 'gentle_spider') {
+          myPulse = p;
+          break;
+        }
+      }
+      if (myPulse) {
      myPulse.handledBySpider = true;
      this.enterState('explore', w, h, {
        mode: 'prowl_home',

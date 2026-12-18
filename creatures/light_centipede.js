@@ -41,6 +41,12 @@ const ARCHETYPE_PROFILES = {
 const ARCHETYPE_KEYS = Object.keys(ARCHETYPE_PROFILES);
 const TWO_PI = Math.PI * 2;
 const _feelerOut = { x: 0, y: 0 };
+const REST_PALETTE = [165, 205, 38, 282, 335, 142];
+const MOTH_SAMPLE_PALETTE = [
+  { hue: 274, sat: 58, lit: 22 },
+  { hue: 228, sat: 64, lit: 19 },
+  { hue: 255, sat: 14, lit: 8 }
+];
 
 class LightCentipede {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
@@ -101,12 +107,15 @@ class LightCentipede {
     this.freeingTimer = 0;
     this.transferTimer = 0;
     this.transferCooldown = 0;
+    this.beaconChargeCooldown = randomBetween(18, 36);
 
     this.targetFirefly = null;
     this.targetStickInsect = null;
     this.targetCrystal = null;
     this.targetCrystalsQueue = [];
+    this.targetStagBeacon = null;
     this.sourceCrystalRef = null;
+    this.mantisConduct = null;
     this.lastCrystalSideSign = Math.random() < 0.5 ? -1 : 1;
 
     // Прокатывание маленьких сгустков цвета по закрученным усикам при передаче
@@ -228,6 +237,14 @@ class LightCentipede {
       this.exitTargetY = null;
       this.exitAlpha = 1.0;
       this.enterAlpha = 1.0;
+      this.mantisConduct = null;
+      this.targetFirefly = null;
+      this.targetStickInsect = null;
+      this.targetCrystal = null;
+      this.targetCrystalsQueue.length = 0;
+      this.targetStagBeacon = null;
+      this.sourceCrystalRef = null;
+      this.rollBeads.length = 0;
       this.state = 'patrol';
       this.stateTimer = randomBetween(3.0, 5.4);
       this.pickPatrolTarget(w, h, false);
@@ -244,10 +261,14 @@ class LightCentipede {
     this.enterAlpha = 0.0;
     this.coilBlend = 0;
     this.postCoilBoostTimer = 0;
+    this.mantisConduct = null;
     this.targetFirefly = null;
     this.targetStickInsect = null;
     this.targetCrystal = null;
-    this.targetCrystalsQueue = [];
+    this.targetCrystalsQueue.length = 0;
+    this.targetStagBeacon = null;
+    this.sourceCrystalRef = null;
+    this.rollBeads.length = 0;
     this.state = 'patrol';
     this.stateTimer = randomBetween(3.8, 6.2);
 
@@ -270,10 +291,18 @@ class LightCentipede {
       this.isExiting = true;
       this.exitComplete = false;
       this.exitAlpha = startAlpha;
-      this.exitTargetX = -84;
-      this.exitTargetY = clamp(this.y, 44, Math.max(68, h - 44));
-      this.state = 'patrol';
-    }
+    this.mantisConduct = null;
+    this.targetFirefly = null;
+    this.targetStickInsect = null;
+    this.targetCrystal = null;
+    this.targetCrystalsQueue.length = 0;
+    this.targetStagBeacon = null;
+    this.sourceCrystalRef = null;
+    this.rollBeads.length = 0;
+    this.exitTargetX = -84;
+    this.exitTargetY = clamp(this.y, 44, Math.max(68, h - 44));
+    this.state = 'patrol';
+  }
 
   // Мягкая отмена отзыва: остаётся на текущих координатах без телепортации в угол
   cancelExitAndResume(boundsWidth = 1280, boundsHeight = 720) {
@@ -356,6 +385,7 @@ class LightCentipede {
 
   toggleClicked(boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.isEntering || this.isExiting || this.exitComplete) return;
+    this.targetStagBeacon = null;
     const w = Math.max(240, boundsWidth || 1280);
     const h = Math.max(240, boundsHeight || 720);
 
@@ -407,21 +437,38 @@ class LightCentipede {
 
   collectWebZones(context = {}) {
     const zones = this._webZones;
-    zones.length = 0;
+    let count = 0;
     const gs = context.gentleSpider;
     if (gs && !gs.exitComplete && gs.cornerWeb && (gs.cornerWeb.progress ?? 0) > 0.15) {
       const cw = gs.cornerWeb;
       const activeReach = (cw.reach ?? 215) * (0.2 + 0.8 * clamp(cw.progress ?? 1, 0, 1));
-      zones.push({ x: cw.x ?? 0, y: cw.y ?? 0, radius: activeReach });
+      let slot = zones[count];
+      if (!slot) {
+        slot = { x: 0, y: 0, radius: 0 };
+        zones[count] = slot;
+      }
+      slot.x = cw.x ?? 0;
+      slot.y = cw.y ?? 0;
+      slot.radius = activeReach;
+      count += 1;
     }
     if (Array.isArray(context.createdWebs)) {
       for (let i = 0; i < context.createdWebs.length; i += 1) {
         const w = context.createdWebs[i];
         if (w && typeof w.x === 'number' && typeof w.y === 'number') {
-          zones.push({ x: w.x, y: w.y, radius: w.radius ?? 90 });
+          let slot = zones[count];
+          if (!slot) {
+            slot = { x: 0, y: 0, radius: 0 };
+            zones[count] = slot;
+          }
+          slot.x = w.x;
+          slot.y = w.y;
+          slot.radius = w.radius ?? 90;
+          count += 1;
         }
       }
     }
+    zones.length = count;
     return zones;
   }
 
@@ -474,21 +521,59 @@ class LightCentipede {
     return best;
   }
 
+  findHiddenStagBeacon(stagBeetles, otherCentipedes = null) {
+    if (!Array.isArray(stagBeetles) || stagBeetles.length === 0) return null;
+
+    let best = null;
+    let bestDist = Infinity;
+
+    for (let i = 0; i < stagBeetles.length; i += 1) {
+      const b = stagBeetles[i];
+      if (
+        !b ||
+        b.exitComplete ||
+        b.isEntering ||
+        b.isExiting ||
+        b.state !== 'edge_hide' ||
+        (b.hideBlend ?? 0) < 0.35
+      ) {
+        continue;
+      }
+      // Не заряжаем повторно, пока свежий маяковый заряд ещё активен
+      if (b.hornOverrideSource === 'beacon' && (b.hornOverrideTimer || 0) > 12) {
+        continue;
+      }
+      // Проверяем, не летит ли к этому жуку уже другой Провідник
+      let alreadyClaimed = false;
+      if (Array.isArray(otherCentipedes)) {
+        for (let j = 0; j < otherCentipedes.length; j += 1) {
+          const other = otherCentipedes[j];
+          if (other && other !== this && !other.exitComplete && other.targetStagBeacon === b) {
+            alreadyClaimed = true;
+            break;
+          }
+        }
+      }
+      if (alreadyClaimed) continue;
+
+      const hornPos = typeof b.getHornWorldPos === 'function'
+        ? b.getHornWorldPos()
+        : { x: b.x, y: b.y - 36 };
+      const d = Math.hypot(hornPos.x - this.x, hornPos.y - this.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = b;
+      }
+    }
+
+    return best;
+  }
+
   sampleMothColor(moth) {
     if (!moth) return null;
-    const mothPalette = [
-      { hue: 274, sat: 58, lit: 22 },
-      { hue: 228, sat: 64, lit: 19 },
-      { hue: 255, sat: 14, lit: 8 }
-    ];
     const phase = typeof moth.colorPhase === 'number' ? moth.colorPhase : 0;
-    const idx = Math.abs(Math.floor(Math.sin(phase) * mothPalette.length)) % mothPalette.length;
-    const tone = mothPalette[idx] || mothPalette[0];
-    return {
-      hue: tone.hue,
-      sat: tone.sat,
-      lit: tone.lit
-    };
+    const idx = Math.abs(Math.floor(Math.sin(phase) * MOTH_SAMPLE_PALETTE.length)) % MOTH_SAMPLE_PALETTE.length;
+    return MOTH_SAMPLE_PALETTE[idx] || MOTH_SAMPLE_PALETTE[0];
   }
 
   // Подбираем 1..3 кристалла из друзы с балансом левой/правой стороны, учётом свежести свечения и занятости другими Провідниками
@@ -786,6 +871,22 @@ class LightCentipede {
       return;
     }
 
+    // «Підживлення маяка»: если есть Ліквідатор в маскировке и заряд у Провідника — подзаряжаем его рога
+    if (this.beaconChargeCooldown <= 0 && this.carriedCharge >= 0.25) {
+      const beaconStag = this.findHiddenStagBeacon(context.stagBeetles, context.centipedes);
+      if (beaconStag) {
+        const beaconChance = recipient
+          ? clamp(0.55 * p.transferBias, 0.35, 0.80)
+          : clamp(0.88 * p.transferBias, 0.55, 0.95);
+        if (Math.random() < beaconChance) {
+          this.targetStagBeacon = beaconStag;
+          this.state = 'carry_to_beacon';
+          this.stateTimer = 11.0;
+          return;
+        }
+      }
+    }
+
     if (recipient && this.carriedCharge >= 0.22 && Math.random() < clamp(0.88 * p.transferBias, 0.5, 0.98)) {
       this.targetStickInsect = recipient.insect;
       this.targetCrystal = recipient.crystal;
@@ -880,7 +981,7 @@ class LightCentipede {
     const coilRate = this.state === 'coiling' ? 1.6 : this.state === 'uncoiling' ? 3.2 : 2.2;
     this.coilBlend = lerp(this.coilBlend, targetCoil, Math.min(1, dt * coilRate));
 
-    const waveFreq = this.postCoilBoostTimer > 0 ? 8.4 : this.state === 'freeing' || this.state === 'transfer_light' ? 6.8 : 4.8;
+    const waveFreq = this.postCoilBoostTimer > 0 ? 8.4 : this.state === 'freeing' || this.state === 'transfer_light' || this.state === 'charge_beacon' ? 6.8 : 4.8;
     this.wavePhase += dt * waveFreq;
     this.legWavePhase += dt * (speedMag > 2 ? 7.2 : 3.2);
 
@@ -950,10 +1051,13 @@ class LightCentipede {
     if (this.transferCooldown > 0) {
       this.transferCooldown = Math.max(0, this.transferCooldown - dt);
     }
+    if (this.beaconChargeCooldown > 0) {
+      this.beaconChargeCooldown = Math.max(0, this.beaconChargeCooldown - dt);
+    }
 
     if (this.scanCooldown > 0) {
       this.scanCooldown = Math.max(0, this.scanCooldown - dt);
-    } else {
+    } else if (!this.mantisConduct) {
       this.scanCooldown = 0.35;
       const nearMoth = this.findNearestMoth(context.moths, 180);
       if (nearMoth && this.mothSampleCooldown <= 0) {
@@ -985,16 +1089,22 @@ class LightCentipede {
     if ((this.state === 'coiling' || this.state === 'coiled') && this.timeWithoutColorSource > 1.5) {
       // Во время отдыха в спирали накапливаем заряд (хватит до 3 кристаллов друзы) и перебираем разнообразные оттенки
       this.carriedCharge = clamp(this.carriedCharge + dt * 0.08, 0, 1.0);
-      const restPalette = [165, 205, 38, 282, 335, 142];
-      const slotIdx = Math.abs(Math.floor(this.wavePhase * 0.28)) % restPalette.length;
-      const targetRestHue = restPalette[slotIdx];
+      const slotIdx = Math.abs(Math.floor(this.wavePhase * 0.28)) % REST_PALETTE.length;
+      const targetRestHue = REST_PALETTE[slotIdx];
       this.carriedHue = lerpHue(this.carriedHue, targetRestHue, Math.min(1, dt * 0.85));
       this.lastColorSource = 'coil_rest';
-    } else if (this.carriedCharge > 0 && this.state !== 'carry_light' && this.state !== 'transfer_light') {
+    } else if (
+      !this.mantisConduct &&
+      this.carriedCharge > 0 &&
+      this.state !== 'carry_light' &&
+      this.state !== 'transfer_light' &&
+      this.state !== 'carry_to_beacon' &&
+      this.state !== 'charge_beacon'
+    ) {
       this.carriedCharge = Math.max(0, this.carriedCharge - dt * 0.012);
     }
 
-    if (this.state === 'transfer_light') {
+    if (this.state === 'transfer_light' || this.state === 'charge_beacon') {
       this.rollSpawnTimer -= dt;
       if (this.rollSpawnTimer <= 0 && this.rollBeads.length < 12) {
         this.rollSpawnTimer = 0.16;
@@ -1075,6 +1185,162 @@ class LightCentipede {
     this.transferCooldown = randomBetween(2.8, 4.5);
   }
 
+  updateMantisConduct(dt, w, h) {
+    const mc = this.mantisConduct;
+    if (!mc) return false;
+    this.targetFirefly = null;
+    this.targetStickInsect = null;
+    this.targetCrystal = null;
+    this.targetCrystalsQueue.length = 0;
+    this.targetStagBeacon = null;
+
+    if (typeof mc.timeout === 'number') {
+      mc.timeout -= dt;
+      if (mc.timeout <= 0) {
+        this.mantisConduct = null;
+        this.state = 'patrol';
+        this.stateTimer = randomBetween(2.8, 4.8);
+        this.pickPatrolTarget(w, h, false);
+        return false;
+      }
+    }
+
+    if (mc.phase === 'gather') {
+      const mantis = mc.mantis;
+      const mantisActive = Boolean(
+        mantis &&
+        !mantis.exitComplete &&
+        !mantis.isExiting &&
+        (mantis.state === 'conduct_centipedes_gather' || mantis.state === 'conduct_centipedes_dispatch')
+      );
+      if (!mantisActive) {
+        this.mantisConduct = null;
+        this.state = 'patrol';
+        this.stateTimer = randomBetween(2.8, 4.8);
+        this.pickPatrolTarget(w, h, false);
+        return false;
+      }
+
+      if (this.state === 'coiling' || this.state === 'coiled') {
+        this.state = 'patrol';
+      }
+
+      mc.orbitPhase = (mc.orbitPhase || 0) + dt * (mc.orbitSpeed || 2.1);
+      const p = mc.orbitPhase;
+      const dir = mc.orbitDir || 1;
+      const baseR = mc.orbitRadius || 78;
+      const tilt = mc.tiltAngle || 0;
+      const cosT = Math.cos(tilt);
+      const sinT = Math.sin(tilt);
+
+      let lx = 0;
+      let ly = 0;
+      if (mc.pattern === 'figure8') {
+        lx = Math.cos(p * dir) * (baseR * 1.18);
+        ly = Math.sin(p * dir * 2) * (baseR * 0.56);
+      } else if (mc.pattern === 'curl') {
+        lx = Math.cos(p * dir) * baseR + Math.cos(p * dir * 3) * 18;
+        ly = Math.sin(p * dir) * baseR + Math.sin(p * dir * 3) * 18;
+      } else {
+        // 'spiral' — дышащая спираль вокруг Регента
+        const breathR = baseR * (0.72 + 0.34 * Math.sin(p * 0.65));
+        lx = Math.cos(p * dir) * breathR;
+        ly = Math.sin(p * dir) * breathR;
+      }
+
+      const goalX = clamp(mantis.x + lx * cosT - ly * sinT, this.margin, w - this.margin);
+      const goalY = clamp(mantis.y + lx * sinT + ly * cosT, this.margin, heightSafe(h, this.margin) - 6);
+
+      const distToCenter = Math.hypot(mantis.x - this.x, mantis.y - this.y);
+      const moveSpeed = distToCenter > baseR * 1.6 ? 104 : 84 + Math.sin(p * 1.5) * 12;
+      this.moveHeadToward(goalX, goalY, moveSpeed, dt, w, h, 5.8, false, false);
+
+      if (typeof mc.sessionHue === 'number') {
+        this.carriedHue = lerpHue(this.carriedHue, mc.sessionHue, Math.min(1, dt * 1.35));
+      }
+      this.carriedCharge = clamp(this.carriedCharge + dt * 0.14, 0, 1.0);
+      this.lastColorSource = 'mantis_conduct';
+      this.timeWithoutColorSource = 0;
+      return true;
+    }
+
+    if (mc.phase === 'dispatch_crystal') {
+      const queue = Array.isArray(mc.targetSticksQueue) ? mc.targetSticksQueue : [];
+      while (queue.length > 0) {
+        const st = queue[0];
+        if (!st || st.exitComplete || st.isExiting) {
+          queue.shift();
+          mc.transferring = false;
+          mc.travelTimer = 14.0;
+        } else {
+          break;
+        }
+      }
+
+      if (queue.length === 0) {
+        this.mantisConduct = null;
+        this.targetStickInsect = null;
+        this.targetCrystal = null;
+        this.carriedCharge = clamp(this.carriedCharge - 0.35, 0.25, 1.0);
+        this.transferCooldown = randomBetween(4.0, 6.5);
+        this.state = 'patrol';
+        this.stateTimer = randomBetween(3.0, 5.2);
+        this.pickPatrolTarget(w, h, false);
+        return false;
+      }
+
+      const st = queue[0];
+      if (typeof mc.sessionHue === 'number') {
+        this.carriedHue = mc.sessionHue;
+      }
+      this.carriedCharge = Math.max(this.carriedCharge, 0.96);
+      this.timeWithoutColorSource = 0;
+
+      const cluster = Array.isArray(st.crystalCluster) ? st.crystalCluster : [];
+      const midCrystal = cluster.length > 0 ? cluster[Math.floor(cluster.length * 0.5)] : null;
+      const pos = midCrystal ? this.getCrystalWorldApprox(st, midCrystal) : { x: st.x, y: st.y };
+
+      if (mc.transferring) {
+        this.state = 'transfer_light';
+        this.heading = normalizeAngle(Math.atan2(pos.y - this.y, pos.x - this.x));
+        mc.transferTimer -= dt;
+        if (mc.transferTimer <= 0) {
+          if (typeof st.applyConductedClusterTone === 'function') {
+            st.applyConductedClusterTone(mc.sessionHue);
+          }
+          queue.shift();
+          mc.transferring = false;
+          mc.travelTimer = 14.0;
+          if (queue.length === 0) {
+            this.mantisConduct = null;
+            this.targetStickInsect = null;
+            this.targetCrystal = null;
+            this.carriedCharge = clamp(this.carriedCharge - 0.35, 0.25, 1.0);
+            this.transferCooldown = randomBetween(4.0, 6.5);
+            this.state = 'patrol';
+            this.stateTimer = randomBetween(3.0, 5.2);
+            this.pickPatrolTarget(w, h, false);
+          }
+        }
+      } else {
+        this.state = 'carry_light';
+        mc.travelTimer = (mc.travelTimer ?? 14.0) - dt;
+        const dist = this.moveHeadToward(pos.x, pos.y, 92, dt, w, h, 5.8, false, true);
+        if (dist <= 38) {
+          mc.transferring = true;
+          mc.transferTimer = 1.05;
+        } else if (mc.travelTimer <= 0) {
+          queue.shift();
+          mc.travelTimer = 14.0;
+        }
+      }
+      return true;
+    }
+
+    this.mantisConduct = null;
+    return false;
+  }
+
   update(dt, _cursorX, _cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
     if (this.wavePhase > TWO_PI * 100) this.wavePhase %= TWO_PI;
@@ -1088,7 +1354,7 @@ class LightCentipede {
 
     const oldX = this.x;
     const oldY = this.y;
-    this.feelerPhase += dt * (this.state === 'freeing' || this.state === 'transfer_light' ? 9.5 : 3.2);
+    this.feelerPhase += dt * (this.state === 'freeing' || this.state === 'transfer_light' || this.state === 'charge_beacon' ? 9.5 : 3.2);
 
     if (this.isEntering) {
       const dx = this.targetX - this.x;
@@ -1157,11 +1423,19 @@ class LightCentipede {
       return;
     }
 
+    if (this.mantisConduct && this.updateMantisConduct(dt, w, h)) {
+      const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+      this.updateSpineAndLegs(dt, speedMag);
+      this.updateColorAndSparks(dt, context);
+      return;
+    }
+
     this.stateTimer -= dt;
 
-    if (this.state !== 'freeing' && this.state !== 'transfer_light' && this.state !== 'rescue_move') {
+    if (this.state !== 'freeing' && this.state !== 'transfer_light' && this.state !== 'charge_beacon' && this.state !== 'rescue_move') {
       const urgentTangled = this.findTangledFirefly(context.fireflies);
       if (urgentTangled && Math.random() < dt * 1.6 * this.profile.rescueBias) {
+        this.targetStagBeacon = null;
         this.targetFirefly = urgentTangled;
         this.state = 'rescue_move';
         this.stateTimer = 9.0;
@@ -1252,6 +1526,69 @@ class LightCentipede {
         this.targetCrystal = null;
         this.chooseNextState(w, h, context);
       }
+    } else if (this.state === 'carry_to_beacon') {
+      const stag = this.targetStagBeacon;
+      const stagOk = Boolean(
+        stag &&
+        Array.isArray(context.stagBeetles) &&
+        context.stagBeetles.includes(stag) &&
+        !stag.exitComplete &&
+        !stag.isEntering &&
+        !stag.isExiting &&
+        stag.state === 'edge_hide'
+      );
+      if (!stagOk || this.stateTimer <= 0) {
+        this.targetStagBeacon = null;
+        this.chooseNextState(w, h, context);
+      } else {
+        const hornPos = typeof stag.getHornWorldPos === 'function'
+          ? stag.getHornWorldPos()
+          : { x: stag.x, y: stag.y - 36 };
+        // Зависаем прямо над торчащими рогами, не упираясь в нижнюю границу
+        const hoverY = Math.min(hornPos.y - 16, Math.max(this.margin + 10, heightSafe(h, this.margin) - 8));
+        const dist = this.moveHeadToward(hornPos.x, hoverY, 78, dt, w, h, 5.6, false, true);
+        if (dist <= 28) {
+          this.state = 'charge_beacon';
+          this.transferTimer = 1.1;
+        }
+      }
+    } else if (this.state === 'charge_beacon') {
+      this.transferTimer -= dt;
+      const stag = this.targetStagBeacon;
+      const stagOk = Boolean(
+        stag &&
+        Array.isArray(context.stagBeetles) &&
+        context.stagBeetles.includes(stag) &&
+        !stag.exitComplete &&
+        !stag.isExiting &&
+        stag.state === 'edge_hide'
+      );
+      if (!stagOk) {
+        this.targetStagBeacon = null;
+        this.chooseNextState(w, h, context);
+      } else {
+        const hornPos = typeof stag.getHornWorldPos === 'function'
+          ? stag.getHornWorldPos()
+          : { x: stag.x, y: stag.y - 36 };
+        this.heading = normalizeAngle(Math.atan2(hornPos.y - this.y, hornPos.x - this.x));
+        if (this.transferTimer <= 0) {
+          if (typeof stag.applyHornColorOverride === 'function') {
+            stag.applyHornColorOverride(this.carriedHue, randomBetween(35, 50), {
+              source: 'beacon',
+              sat: 82,
+              lit: 52
+            });
+          }
+          this.carriedCharge = clamp(this.carriedCharge - 0.40, 0, 1);
+          if (this.carriedCharge <= 0.12) {
+            this.carriedCharge = 0;
+            this.lastColorSource = 'none';
+          }
+          this.beaconChargeCooldown = randomBetween(50, 90);
+          this.targetStagBeacon = null;
+          this.chooseNextState(w, h, context);
+        }
+      }
     } else if (this.state === 'social_firefly') {
       const ff = this.targetFirefly;
       if (!ff || ff.isHidden || ff.isConsumed) {
@@ -1313,7 +1650,7 @@ class LightCentipede {
     const sinR = Math.sin(rot);
 
     const isFreeing = this.state === 'freeing' || (this.state === 'rescue_move' && this.targetFirefly && Math.hypot(this.targetFirefly.x - this.x, this.targetFirefly.y - this.y) < 24);
-    const isTransferring = this.state === 'transfer_light';
+    const isTransferring = this.state === 'transfer_light' || this.state === 'charge_beacon';
 
     let curlAmount = 1.0;
     let twitch = 0;
