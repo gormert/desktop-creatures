@@ -31,6 +31,8 @@ const _spiderLegPts = Array.from({ length: 8 }, () => ({
 }));
 const TWO_PI = Math.PI * 2;
 const TIME_WRAP = TWO_PI * 10000;
+const _spiderPtA = { x: 0, y: 0 };
+const _spiderPtB = { x: 0, y: 0 };
 
 const _paletteOut = {
   rate: 2.2,
@@ -432,7 +434,7 @@ class Spider {
 
   snapLegsToCurrentPose() {
     for (let i = 0; i < this.legConfigs.length; i += 1) {
-      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0, 0);
+      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0, 0, _spiderPtA);
       this.legs[i].footX = ideal.x;
       this.legs[i].footY = ideal.y;
       this.legs[i].startX = ideal.x;
@@ -1544,20 +1546,24 @@ class Spider {
     };
   }
 
-  localToWorld(lx, ly, cx, cy, heading) {
+  localToWorld(lx, ly, cx, cy, heading, out = null) {
     const rot = heading - Math.PI * 0.5;
     const cosR = Math.cos(rot);
     const sinR = Math.sin(rot);
-    return {
-      x: cx + lx * cosR - ly * sinR,
-      y: cy + lx * sinR + ly * cosR
-    };
+    const x = cx + lx * cosR - ly * sinR;
+    const y = cy + lx * sinR + ly * cosR;
+    if (out) {
+      out.x = x;
+      out.y = y;
+      return out;
+    }
+    return { x, y };
   }
 
-  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0, individualOffset = 0) {
+  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0, individualOffset = 0, out = null) {
     const lx = cfg.hipX + cfg.side * cfg.spreadOut + individualOffset;
     const ly = cfg.hipY + cfg.forwardPull + stridePush + individualOffset * 0.6;
-    return this.localToWorld(lx, ly, cx, cy, heading);
+    return this.localToWorld(lx, ly, cx, cy, heading, out);
   }
 
   clearWebs(moths = null, fireflies = null, boundsWidth = 1280, boundsHeight = 720) {
@@ -2462,7 +2468,8 @@ class Spider {
           cfg.hipY + cfg.forwardPull + 10,
           this.x,
           this.y,
-          this.heading
+          this.heading,
+          _spiderPtB
         );
         leg.goalX = brushGoal.x;
         leg.goalY = brushGoal.y;
@@ -2473,7 +2480,7 @@ class Spider {
         leg.stepProgress = 0;
         leg.startX = leg.footX;
         leg.startY = leg.footY;
-        const reach = this.localToWorld(cfg.hipX + cfg.side * 18, cfg.hipY + 26, this.x, this.y, this.heading);
+        const reach = this.localToWorld(cfg.hipX + cfg.side * 18, cfg.hipY + 26, this.x, this.y, this.heading, _spiderPtB);
         leg.goalX = reach.x;
         leg.goalY = reach.y;
         leg.arcSide = cfg.side * 5;
@@ -2484,7 +2491,7 @@ class Spider {
         leg.startX = leg.footX;
         leg.startY = leg.footY;
         const sway = Math.sin(this.time * 4.5 + i * 1.6) * 4.5;
-        const holdPoint = this.localToWorld(cfg.hipX + cfg.side * 10 + sway, cfg.hipY + 17, this.x, this.y, this.heading);
+        const holdPoint = this.localToWorld(cfg.hipX + cfg.side * 10 + sway, cfg.hipY + 17, this.x, this.y, this.heading, _spiderPtB);
         leg.goalX = holdPoint.x;
         leg.goalY = holdPoint.y;
         leg.arcSide = cfg.side * 2.2;
@@ -2497,7 +2504,7 @@ class Spider {
         Math.cos(this.time * (cfg.freq * 0.65) + cfg.phase * 1.5) * (isCalmIdle ? 0.6 : 2.0);
 
       const stridePush = speedMag > 2.5 ? (cfg.forwardPull >= 0 ? 15.0 : -7.5) : 0;
-      const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush, individualDrift);
+      const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush, individualDrift, _spiderPtA);
 
       if (leg.stepping) {
         const frontRate = releasingFrontLegs && i < 2
@@ -3206,7 +3213,7 @@ if (this.refusedFireflies.size > 0) {
     for (let i = 0; i < legCount; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
-      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading);
+      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading, _spiderPtA);
       let liftedFootX = leg.footX;
       let liftedFootY = leg.footY - leg.liftHeight;
 
@@ -3227,7 +3234,8 @@ if (this.refusedFireflies.size > 0) {
             cfg.hipY + cfg.forwardPull * 1.12 + waveY,
             bodyX,
             bodyY,
-            this.heading
+            this.heading,
+            _spiderPtB
           );
           liftedFootX = lerp(liftedFootX, targetPt.x, waveAmt);
           liftedFootY = lerp(liftedFootY, targetPt.y - lift, waveAmt);

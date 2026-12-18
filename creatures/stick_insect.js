@@ -11,8 +11,16 @@ const {
 
 const TWO_PI = Math.PI * 2;
 const TIME_WRAP = TWO_PI * 10000;
+const _stickPtA = { x: 0, y: 0 };
+const _stickPtB = { x: 0, y: 0 };
+const _stickPtC = { x: 0, y: 0 };
 const MAX_CRYSTAL_HALO_CACHE = 160;
 const crystalHaloCache = new Map();
+const MOTH_DARK_PALETTE = [
+  { hue: 274, sat: 58, lit: 22 }, // тёмно-фиолетовый
+  { hue: 228, sat: 64, lit: 19 }, // тёмно-синий
+  { hue: 255, sat: 14, lit: 8 }   // чёрный (обсидиан)
+];
 
 function getCrystalHaloSprite(hue, sat, lit) {
   if (typeof document === 'undefined') return null;
@@ -143,7 +151,9 @@ class StickInsect {
     this.driftTimer = 18; // «Дрейф граней» через 18 сек
     this.ambientPulsePhase = randomBetween(0, Math.PI * 2);
     this._webZones = [];
+    this._webZonePool = [];
     this._avoidZones = [];
+    this._peerAvoidPool = [];
     this._clusterCenterOut = { x: 0, y: 0 };
 
     this.pickNextTarget(w, h);
@@ -272,30 +282,34 @@ class StickInsect {
     }
   }
 
-  localToWorld(lx, ly, cx, cy, heading) {
+  localToWorld(lx, ly, cx, cy, heading, out = null) {
     const rot = heading - Math.PI * 0.5;
     const cosR = Math.cos(rot);
     const sinR = Math.sin(rot);
     const sc = this.scale || 1;
     const sx = lx * sc;
     const sy = ly * sc;
-    return {
-      x: cx + sx * cosR - sy * sinR,
-      y: cy + sx * sinR + sy * cosR
-    };
+    const x = cx + sx * cosR - sy * sinR;
+    const y = cy + sx * sinR + sy * cosR;
+    if (out) {
+      out.x = x;
+      out.y = y;
+      return out;
+    }
+    return { x, y };
   }
 
-  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0, individualOffset = 0, hideBlend = 0) {
+  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0, individualOffset = 0, hideBlend = 0, out = null) {
     const spread = lerp(cfg.spreadOut, cfg.hideSpread, hideBlend);
     const fwd = lerp(cfg.forwardPull, cfg.hideForward, hideBlend);
     const lx = cfg.hipX + cfg.side * spread + individualOffset * (1 - hideBlend * 0.8);
     const ly = cfg.hipY + fwd + stridePush * (1 - hideBlend) + individualOffset * 0.4 * (1 - hideBlend);
-    return this.localToWorld(lx, ly, cx, cy, heading);
+    return this.localToWorld(lx, ly, cx, cy, heading, out);
   }
 
   snapLegsToCurrentPose() {
     for (let i = 0; i < this.legConfigs.length; i += 1) {
-      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0, 0, this.deepHideBlend);
+      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0, 0, this.deepHideBlend, _stickPtA);
       this.legs[i].footX = ideal.x;
       this.legs[i].footY = ideal.y;
       this.legs[i].startX = ideal.x;
@@ -376,21 +390,41 @@ class StickInsect {
 
   collectWebZones(context = {}) {
     const zones = this._webZones;
-    zones.length = 0;
+    const pool = this._webZonePool;
+    let count = 0;
     const gs = context.gentleSpider;
     if (gs && !gs.exitComplete && gs.cornerWeb && (gs.cornerWeb.progress ?? 0) > 0.15) {
       const cw = gs.cornerWeb;
       const activeReach = (cw.reach ?? 215) * (0.2 + 0.8 * clamp(cw.progress ?? 1, 0, 1));
-      zones.push({ x: cw.x ?? 0, y: cw.y ?? 0, radius: activeReach });
+      let slot = pool[count];
+      if (!slot) {
+        slot = { x: 0, y: 0, radius: 0 };
+        pool[count] = slot;
+      }
+      slot.x = cw.x ?? 0;
+      slot.y = cw.y ?? 0;
+      slot.radius = activeReach;
+      zones[count] = slot;
+      count += 1;
     }
     if (Array.isArray(context.createdWebs)) {
       for (let i = 0; i < context.createdWebs.length; i += 1) {
         const w = context.createdWebs[i];
         if (w && typeof w.x === 'number' && typeof w.y === 'number') {
-          zones.push({ x: w.x, y: w.y, radius: w.radius ?? 90 });
+          let slot = pool[count];
+          if (!slot) {
+            slot = { x: 0, y: 0, radius: 0 };
+            pool[count] = slot;
+          }
+          slot.x = w.x;
+          slot.y = w.y;
+          slot.radius = w.radius ?? 90;
+          zones[count] = slot;
+          count += 1;
         }
       }
     }
+    zones.length = count;
     return zones;
   }
 
@@ -822,48 +856,51 @@ class StickInsect {
     }
 
     // Светлячки: яркие цвета (высший приоритет, перезаписывают одиночные эффекты)
-    if (Array.isArray(fireflies) && this.lightAbsorbCooldown <= 0) {
-      const nearby = fireflies
-        .filter((f) => f && !f.isHidden && !f.isConsumed && Math.hypot(f.x - this.x, f.y - this.y) <= 155)
-        .slice(0, 3);
-
-      if (nearby.length > 0) {
-        this.lightAbsorbCooldown = randomBetween(0.7, 1.3);
-        const startOffset = Math.floor(Math.random() * this.crystalCluster.length);
-        nearby.forEach((f, idx) => {
-          const crystal = this.crystalCluster[(startOffset + idx) % this.crystalCluster.length];
-          if (crystal && typeof f.hue === 'number') {
-            crystal.absorbedHue = f.hue;
-            crystal.absorbedSat = 78;
-            crystal.absorbedLit = 56;
-            crystal.absorbHoldTimer = randomBetween(3.2, 5.6);
-            crystal.targetGlow = clamp(0.65 + randomBetween(0.08, 0.28), 0.58, 0.95);
-            crystal.colorSource = 'encounter';
-            crystal.ambientMode = 'none';
-            crystal.hueDriftSpeed = 0;
-          }
-        });
+    if (Array.isArray(fireflies) && this.lightAbsorbCooldown <= 0 && this.crystalCluster.length > 0) {
+      const clusterLen = this.crystalCluster.length;
+      let matched = 0;
+      let startOffset = 0;
+      for (let i = 0; i < fireflies.length && matched < 3; i += 1) {
+        const f = fireflies[i];
+        if (!f || f.isHidden || f.isConsumed) continue;
+        if (Math.hypot(f.x - this.x, f.y - this.y) > 155) continue;
+        if (matched === 0) {
+          this.lightAbsorbCooldown = randomBetween(0.7, 1.3);
+          startOffset = Math.floor(Math.random() * clusterLen);
+        }
+        const crystal = this.crystalCluster[(startOffset + matched) % clusterLen];
+        if (crystal && typeof f.hue === 'number') {
+          crystal.absorbedHue = f.hue;
+          crystal.absorbedSat = 78;
+          crystal.absorbedLit = 56;
+          crystal.absorbHoldTimer = randomBetween(3.2, 5.6);
+          crystal.targetGlow = clamp(0.65 + randomBetween(0.08, 0.28), 0.58, 0.95);
+          crystal.colorSource = 'encounter';
+          crystal.ambientMode = 'none';
+          crystal.hueDriftSpeed = 0;
+        }
+        matched += 1;
       }
     }
 
     // Моль: тёмные оттенки (высший приоритет, перезаписывают одиночные эффекты)
     if (Array.isArray(moths) && this.mothTintCooldown <= 0) {
-      const nearbyMoths = moths.filter(
-        (m) => m && !m.isHidden && !m.exitComplete && Math.hypot(m.x - this.x, m.y - this.y) <= 145
-      );
+      let hasNearbyMoth = false;
+      for (let i = 0; i < moths.length; i += 1) {
+        const m = moths[i];
+        if (m && !m.isHidden && !m.exitComplete && Math.hypot(m.x - this.x, m.y - this.y) <= 145) {
+          hasNearbyMoth = true;
+          break;
+        }
+      }
 
-      if (nearbyMoths.length > 0) {
+      if (hasNearbyMoth) {
         this.mothTintCooldown = randomBetween(2.2, 4.0);
         if (Math.random() < 0.35) {
-          const darkPalette = [
-            { hue: 274, sat: 58, lit: 22 }, // тёмно-фиолетовый
-            { hue: 228, sat: 64, lit: 19 }, // тёмно-синий
-            { hue: 255, sat: 14, lit: 8 }   // чёрный (обсидиан)
-          ];
           const count = Math.random() < 0.6 ? 1 : 2;
           for (let k = 0; k < count; k += 1) {
             const crystal = this.crystalCluster[Math.floor(Math.random() * this.crystalCluster.length)];
-            const tone = darkPalette[Math.floor(Math.random() * darkPalette.length)];
+            const tone = MOTH_DARK_PALETTE[Math.floor(Math.random() * MOTH_DARK_PALETTE.length)];
             if (crystal && tone) {
               crystal.absorbedHue = tone.hue;
               crystal.absorbedSat = tone.sat;
@@ -1122,7 +1159,7 @@ class StickInsect {
       for (let i = 0; i < this.legConfigs.length; i += 1) {
         const cfg = this.legConfigs[i];
         const leg = this.legs[i];
-        const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, 0, 0, this.deepHideBlend);
+        const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, 0, 0, this.deepHideBlend, _stickPtA);
         leg.stepping = false;
         leg.urgent = false;
         leg.liftHeight = lerp(leg.liftHeight, 0, Math.min(1, dt * 6));
@@ -1155,7 +1192,7 @@ class StickInsect {
     for (let i = 0; i < this.legConfigs.length; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
-      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
+      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading, _stickPtA);
       const segSum = (cfg.seg1 + cfg.seg2) * sc;
       const maxReach = segSum * 0.96;
       const hardMaxReach = segSum * 1.04;
@@ -1167,9 +1204,9 @@ class StickInsect {
         Math.cos(this.time * (cfg.freq * 0.6) + cfg.phase * 1.4) * (isMoving ? 1.4 : 0.4);
 
       const stridePush = isMoving ? (isFast ? 22 : isWary ? 15 : 17) * fwdLead : 0;
-      const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush, individualDrift, this.deepHideBlend);
+      const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush, individualDrift, this.deepHideBlend, _stickPtB);
       const goalIdeal = isTurning
-        ? this.computeIdealFoot(cfg, this.x, this.y, leadHeading, stridePush, individualDrift, this.deepHideBlend)
+        ? this.computeIdealFoot(cfg, this.x, this.y, leadHeading, stridePush, individualDrift, this.deepHideBlend, _stickPtC)
         : ideal;
 
       // Ограничиваем целевую точку шага комфортным радиусом от бедра
@@ -1299,18 +1336,32 @@ class StickInsect {
     this.idleBlend = context.idleBlend || 0;
     const webZones = this.collectWebZones(context);
     const avoidZones = this._avoidZones;
-    avoidZones.length = 0;
+    let avoidCount = 0;
     for (let i = 0; i < webZones.length; i += 1) {
-      avoidZones.push(webZones[i]);
+      avoidZones[avoidCount] = webZones[i];
+      avoidCount += 1;
     }
     if (Array.isArray(context.stickInsects)) {
+      const peerPool = this._peerAvoidPool;
+      let peerIdx = 0;
       for (let i = 0; i < context.stickInsects.length; i += 1) {
         const s = context.stickInsects[i];
         if (s && s !== this && !s.exitComplete && !s.isEntering && !s.isExiting) {
-          avoidZones.push({ x: s.x, y: s.y, radius: 58 });
+          let slot = peerPool[peerIdx];
+          if (!slot) {
+            slot = { x: 0, y: 0, radius: 58 };
+            peerPool[peerIdx] = slot;
+          }
+          slot.x = s.x;
+          slot.y = s.y;
+          slot.radius = 58;
+          avoidZones[avoidCount] = slot;
+          avoidCount += 1;
+          peerIdx += 1;
         }
       }
     }
+    avoidZones.length = avoidCount;
     const oldX = this.x;
     const oldY = this.y;
 
@@ -1574,7 +1625,7 @@ class StickInsect {
     for (let i = 0; i < this.legConfigs.length; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
-      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading);
+      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading, _stickPtA);
       const footX = leg.footX;
       const footY = leg.footY - leg.liftHeight;
 

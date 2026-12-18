@@ -38,6 +38,8 @@ const _stagLegPts = Array.from({ length: 6 }, () => ({
 }));
 const TWO_PI = Math.PI * 2;
 const TIME_WRAP = TWO_PI * 10000;
+const _stagPtA = { x: 0, y: 0 };
+const _stagPtB = { x: 0, y: 0 };
 const BACK_SEG_YS = [-2.0, -5.8, -9.6, -13.4, -16.8];
 const BACK_SEG_WS = [8.2, 7.6, 6.3, 4.6, 2.8];
 const BACK_SEG_HUES = [42, 148, 194, 245, 292];
@@ -159,8 +161,13 @@ class StagBeetle {
     this.bodyPullOffset = 0;
     this.bodySwayOffset = 0;
     this.stepStaggerTimer = 0;
+    this._hornPosOut = { x: 0, y: 0 };
     this._legCandidates = [];
+    this._legCandPool = Array.from({ length: 6 }, () => ({
+      index: 0, cfg: null, leg: null, idealX: 0, idealY: 0, ratio: 0
+    }));
     this._tmpWebs = [];
+    this._webSlotPool = [];
 
     // 6 лап с отдельной физикой:
     // bendDir: -1 = сустав смотрит назад (передняя пара), 1 = сустав смотрит вперёд (средняя и задняя пары)
@@ -212,27 +219,31 @@ class StagBeetle {
     }
   }
 
-  localToWorld(lx, ly, cx, cy, heading) {
+  localToWorld(lx, ly, cx, cy, heading, out = null) {
     const rot = heading - Math.PI * 0.5;
     const cosR = Math.cos(rot);
     const sinR = Math.sin(rot);
     const sx = lx * this.scale;
     const sy = ly * this.scale;
-    return {
-      x: cx + sx * cosR - sy * sinR,
-      y: cy + sx * sinR + sy * cosR
-    };
+    const x = cx + sx * cosR - sy * sinR;
+    const y = cy + sx * sinR + sy * cosR;
+    if (out) {
+      out.x = x;
+      out.y = y;
+      return out;
+    }
+    return { x, y };
   }
 
-  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0) {
+  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0, out = null) {
     const lx = cfg.hipX + cfg.side * cfg.spreadOut;
     const ly = cfg.hipY + cfg.forwardPull + stridePush;
-    return this.localToWorld(lx, ly, cx, cy, heading);
+    return this.localToWorld(lx, ly, cx, cy, heading, out);
   }
 
   snapLegs() {
     for (let i = 0; i < this.legConfigs.length; i += 1) {
-      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0);
+      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0, _stagPtA);
       const leg = this.legs[i];
       leg.footX = ideal.x;
       leg.footY = ideal.y;
@@ -367,8 +378,8 @@ class StagBeetle {
   }
 
   // Координаты центра рогов в мировых координатах (нужны для клика и для светлячков на Этапе 6)
-  getHornWorldPos() {
-    return this.localToWorld(0, 26, this.x, this.y, this.heading);
+  getHornWorldPos(out = this._hornPosOut) {
+    return this.localToWorld(0, 26, this.x, this.y, this.heading, out);
   }
 
   isPointNear(px, py) {
@@ -382,16 +393,43 @@ class StagBeetle {
       return true;
     }
     if (this.state === 'edge_hide' || this.state === 'entering_hide' || this.state === 'exiting_hide') {
-      const tipPos = this.localToWorld(0, 38, this.x, this.y, this.heading);
+      const tipPos = this.localToWorld(0, 38, this.x, this.y, this.heading, _stagPtB);
       return Math.hypot(px - tipPos.x, py - tipPos.y) <= Math.max(42, 28 * sc);
     }
     return false;
   }
 
-// Сбор всех активных паутин в экосистеме (кроме домашней угловой паутины Домовика и паутин внутри неё)
+cloneWebEntry(w) {
+    return {
+      x: w.x,
+      y: w.y,
+      radius: w.radius,
+      type: w.type,
+      ref: w.ref,
+      owner: w.owner
+    };
+  }
+
+  pushWebSlot(webs, count, x, y, radius, type, ref, owner) {
+    let slot = this._webSlotPool[count];
+    if (!slot) {
+      slot = { x: 0, y: 0, radius: 0, type: '', ref: null, owner: null };
+      this._webSlotPool[count] = slot;
+    }
+    slot.x = x;
+    slot.y = y;
+    slot.radius = radius;
+    slot.type = type;
+    slot.ref = ref;
+    slot.owner = owner;
+    webs[count] = slot;
+    return count + 1;
+  }
+
+  // Сбор всех активных паутин в экосистеме (кроме домашней угловой паутины Домовика и паутин внутри неё)
   collectActiveWebs(context = {}, options = {}) {
     const webs = this._tmpWebs;
-    webs.length = 0;
+    let count = 0;
 
     const gs = context.gentleSpider;
     const as = context.acidSpider;
@@ -399,6 +437,7 @@ class StagBeetle {
     const hasHunter = Boolean(as && !as.exitComplete && Array.isArray(as.webs) && as.webs.length > 0);
     const hasCreated = Boolean(Array.isArray(context.createdWebs) && context.createdWebs.length > 0);
     if (!hasCustom && !hasHunter && !hasCreated) {
+      webs.length = 0;
       return webs;
     }
 
@@ -414,14 +453,7 @@ class StagBeetle {
       const wx = w.centerX ?? w.x;
       const wy = w.centerY ?? w.y;
       if (!checkCorner || Math.hypot(wx - cornerOx, wy - cornerOy) >= cornerLimit) {
-        webs.push({
-          x: wx,
-          y: wy,
-          radius: w.radius ?? 85,
-          type: 'custom',
-          ref: w,
-          owner: gs
-        });
+        count = this.pushWebSlot(webs, count, wx, wy, w.radius ?? 85, 'custom', w, gs);
       }
     }
 
@@ -432,14 +464,7 @@ class StagBeetle {
         const wx = w.centerX ?? w.x;
         const wy = w.centerY ?? w.y;
         if (!checkCorner || Math.hypot(wx - cornerOx, wy - cornerOy) >= cornerLimit) {
-          webs.push({
-            x: wx,
-            y: wy,
-            radius: w.radius ?? 90,
-            type: 'hunter',
-            ref: w,
-            owner: as
-          });
+          count = this.pushWebSlot(webs, count, wx, wy, w.radius ?? 90, 'hunter', w, as);
         }
       }
     }
@@ -452,25 +477,19 @@ class StagBeetle {
         if (checkCorner && Math.hypot(w.x - cornerOx, w.y - cornerOy) < cornerLimit) continue;
         const rawRef = w.ref || w;
         let alreadyAdded = false;
-        for (let j = 0; j < webs.length; j += 1) {
+        for (let j = 0; j < count; j += 1) {
           if (webs[j].ref === rawRef) {
             alreadyAdded = true;
             break;
           }
         }
         if (!alreadyAdded) {
-          webs.push({
-            x: w.x,
-            y: w.y,
-            radius: w.radius ?? 85,
-            type: 'generic',
-            ref: rawRef,
-            owner: null
-          });
+          count = this.pushWebSlot(webs, count, w.x, w.y, w.radius ?? 85, 'generic', rawRef, null);
         }
       }
     }
 
+    webs.length = count;
     return webs;
   }
 
@@ -480,14 +499,15 @@ class StagBeetle {
 
     let best = null;
     let bestDist = Infinity;
-    for (const web of webs) {
+    for (let i = 0; i < webs.length; i += 1) {
+      const web = webs[i];
       const d = Math.hypot(web.x - this.x, web.y - this.y);
       if (d < bestDist) {
         bestDist = d;
         best = web;
       }
     }
-    return best;
+    return best ? this.cloneWebEntry(best) : null;
   }
 
   // Разрушение паутины и освобождение всех запутавшихся существ
@@ -597,13 +617,13 @@ class StagBeetle {
 
   // Клик по жуку: раскрывает крылья, рога пульсируют, летит сквозь паутину и возвращается вниз
   toggleClicked(boundsWidth = 1280, boundsHeight = 720, context = {}) {
-    if (this.isEntering || this.isExiting || this.exitComplete) return;
+    if (this.isEntering || this.isExiting || this.exitComplete || this.exitAfterCleanup) return;
     const w = Math.max(240, boundsWidth || 1280);
     const h = Math.max(240, boundsHeight || 720);
 
     this.brightenTarget = 1.0;
     this.webClearedInFlight = false;
-    this.flightWebQueue = [];
+    this.flightWebQueue.length = 0;
 
     // Собираем все активные паутины и строим цепочку «ближайшая -> следующая»
     const remaining = this.collectActiveWebs(context).slice();
@@ -619,7 +639,7 @@ class StagBeetle {
           bestIdx = i;
         }
       }
-      const picked = remaining.splice(bestIdx, 1)[0];
+      const picked = this.cloneWebEntry(remaining.splice(bestIdx, 1)[0]);
       this.flightWebQueue.push(picked);
       curX = picked.x;
       curY = picked.y;
@@ -716,7 +736,7 @@ class StagBeetle {
           bestIdx = i;
         }
       }
-      const picked = pool.splice(bestIdx, 1)[0];
+      const picked = this.cloneWebEntry(pool.splice(bestIdx, 1)[0]);
       this.flightWebQueue.push(picked);
       curX = picked.x;
       curY = picked.y;
@@ -969,7 +989,7 @@ class StagBeetle {
           flyY = cfg.hipY + cfg.forwardPull * 0.42;
         }
 
-        const pose = this.localToWorld(flyX, flyY, this.x, this.y, this.heading);
+        const pose = this.localToWorld(flyX, flyY, this.x, this.y, this.heading, _stagPtA);
         leg.footX = lerp(leg.footX, pose.x, Math.min(1, dt * 10));
         leg.footY = lerp(leg.footY, pose.y, Math.min(1, dt * 10));
         leg.stepping = false;
@@ -984,8 +1004,8 @@ class StagBeetle {
         Math.abs(normalizeAngle(-Math.PI * 0.5 - this.heading)) < 0.2;
       const strideDir = isBackingUp ? -1 : 1;
       const stridePush = speedMag > 1.2 ? (cfg.forwardPull >= 0 ? 3.8 : 4.2) * strideDir : 0;
-      const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
-      const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush);
+      const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading, _stagPtA);
+      const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush, _stagPtB);
       const scaledThreshold = cfg.stepThreshold * this.scale;
       const legLen = (cfg.seg1 + cfg.seg2) * this.scale;
       const idealLimit = legLen * 0.88;
@@ -1043,7 +1063,14 @@ class StagBeetle {
         } else {
           const drift = Math.hypot(ideal.x - leg.footX, ideal.y - leg.footY);
           if (drift > scaledThreshold) {
-            candidates.push({ index: i, cfg, leg, ideal, ratio: drift / scaledThreshold });
+            const slot = this._legCandPool[candidates.length];
+            slot.index = i;
+            slot.cfg = cfg;
+            slot.leg = leg;
+            slot.idealX = ideal.x;
+            slot.idealY = ideal.y;
+            slot.ratio = drift / scaledThreshold;
+            candidates.push(slot);
           }
         }
       }
@@ -1066,15 +1093,16 @@ class StagBeetle {
       if (isAccelerated) {
         // Синхронный шаг тройкой (трипод): поднимаем лапы одной группы вместе
         const targetGroup = airborneGroup !== null ? airborneGroup : candidates[0].cfg.tripodGroup;
-        for (const c of candidates) {
+        for (let k = 0; k < candidates.length; k += 1) {
+          const c = candidates[k];
           if (airborneCount >= maxAirborne) break;
           if (c.cfg.tripodGroup !== targetGroup) continue;
           c.leg.stepping = true;
           c.leg.stepProgress = 0;
           c.leg.startX = c.leg.footX;
           c.leg.startY = c.leg.footY;
-          c.leg.goalX = c.ideal.x;
-          c.leg.goalY = c.ideal.y;
+          c.leg.goalX = c.idealX;
+          c.leg.goalY = c.idealY;
           airborneCount += 1;
         }
       } else if (this.stepStaggerTimer <= 0) {
@@ -1084,8 +1112,8 @@ class StagBeetle {
         best.leg.stepProgress = 0;
         best.leg.startX = best.leg.footX;
         best.leg.startY = best.leg.footY;
-        best.leg.goalX = best.ideal.x;
-        best.leg.goalY = best.ideal.y;
+        best.leg.goalX = best.idealX;
+        best.leg.goalY = best.idealY;
         this.stepStaggerTimer = randomBetween(0.08, 0.16);
       }
     }
@@ -1342,6 +1370,30 @@ class StagBeetle {
     }
   }
 
+  beginCleanupExitFlight(w, h) {
+    this.flightTargetWeb = null;
+    const dLeft = this.x;
+    const dRight = w - this.x;
+    const dTop = this.y;
+    const dBottom = h - this.y;
+    const minEdge = Math.min(dLeft, dRight, dTop, dBottom);
+    if (minEdge === dLeft) {
+      this.exitTargetX = -120;
+      this.exitTargetY = clamp(this.y, 40, h - 40);
+    } else if (minEdge === dRight) {
+      this.exitTargetX = w + 120;
+      this.exitTargetY = clamp(this.y, 40, h - 40);
+    } else if (minEdge === dTop) {
+      this.exitTargetX = clamp(this.x, 40, w - 40);
+      this.exitTargetY = -100;
+    } else {
+      this.exitTargetX = clamp(this.x, 40, w - 40);
+      this.exitTargetY = h + 100;
+    }
+    this.state = 'cleanup_exit_fly';
+    this.stateTimer = 12.0;
+  }
+
   update(dt, _cursorX, _cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
     if (this.time > TIME_WRAP) this.time %= TIME_WRAP;
@@ -1563,37 +1615,13 @@ class StagBeetle {
         ? (this.webClearedInFlight && dist <= passDist) || dist <= hitDist
         : dist <= (this.exitAfterCleanup ? 56 : 34);
 
-      const startExitFlight = () => {
-        this.flightTargetWeb = null;
-        const dLeft = this.x;
-        const dRight = w - this.x;
-        const dTop = this.y;
-        const dBottom = h - this.y;
-        const minEdge = Math.min(dLeft, dRight, dTop, dBottom);
-        if (minEdge === dLeft) {
-          this.exitTargetX = -120;
-          this.exitTargetY = clamp(this.y, 40, h - 40);
-        } else if (minEdge === dRight) {
-          this.exitTargetX = w + 120;
-          this.exitTargetY = clamp(this.y, 40, h - 40);
-        } else if (minEdge === dTop) {
-          this.exitTargetX = clamp(this.x, 40, w - 40);
-          this.exitTargetY = -100;
-        } else {
-          this.exitTargetX = clamp(this.x, 40, w - 40);
-          this.exitTargetY = h + 100;
-        }
-        this.state = 'cleanup_exit_fly';
-        this.stateTimer = 12.0;
-      };
-
       if (finishedCurrent) {
         if (this.flightWebQueue.length > 0) {
           const nextWeb = this.flightWebQueue.shift();
           this.setFlightTargetWeb(nextWeb, w, h);
           this.stateTimer = Math.max(this.stateTimer, 5.5);
         } else if (this.exitAfterCleanup) {
-          startExitFlight();
+          this.beginCleanupExitFlight(w, h);
         } else {
           this.flightTargetWeb = null;
           this.pickBottomTarget(w, h);
@@ -1601,9 +1629,9 @@ class StagBeetle {
           this.stateTimer = 8.0;
         }
       } else if (this.stateTimer <= 0) {
-        this.flightWebQueue = [];
+        this.flightWebQueue.length = 0;
         if (this.exitAfterCleanup) {
-          startExitFlight();
+          this.beginCleanupExitFlight(w, h);
         } else {
           this.flightTargetWeb = null;
           this.pickBottomTarget(w, h);
@@ -1797,7 +1825,7 @@ class StagBeetle {
     for (let i = 0; i < legCount; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
-      const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
+      const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading, _stagPtA);
       const fx = leg.footX;
       const fy = leg.footY - leg.liftHeight;
 

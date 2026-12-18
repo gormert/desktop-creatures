@@ -17,12 +17,56 @@ let isScreenLocked = false;
 let isSleeping = false;
 let isHiddenByUser = false;
 let isUserPaused = false;
+let isQuitting = false;
 let resumeTimer = null;
 let recreateTimer = null;
 let savedCreaturesState = null;
 
+const RECOVERY_WINDOW_MS = 60000;
+const MAX_RECOVERY_ATTEMPTS = 3;
+let recoveryTimestamps = [];
+
+function clearPendingTimers() {
+  if (resumeTimer) {
+    clearTimeout(resumeTimer);
+    resumeTimer = null;
+  }
+  if (recreateTimer) {
+    clearTimeout(recreateTimer);
+    recreateTimer = null;
+  }
+  isRecreating = false;
+}
+
+function fitWindowToPrimaryDisplay() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const { x, y, width, height } = screen.getPrimaryDisplay().workArea;
+  mainWindow.setBounds({ x, y, width, height });
+  ensureAlwaysOnTop();
+}
+
+function scheduleRecreate(delayMs) {
+  if (isQuitting || isScreenLocked || isSleeping || isHiddenByUser) return;
+  if (resumeTimer) clearTimeout(resumeTimer);
+  resumeTimer = setTimeout(() => {
+    resumeTimer = null;
+    if (!isQuitting && !isScreenLocked && !isSleeping && !isHiddenByUser) {
+      recreateWindow();
+    }
+  }, delayMs);
+}
+
+function scheduleRecoveryRecreate(delayMs = 450) {
+  if (isQuitting || isScreenLocked || isSleeping || isHiddenByUser) return;
+  const now = Date.now();
+  recoveryTimestamps = recoveryTimestamps.filter((ts) => now - ts < RECOVERY_WINDOW_MS);
+  if (recoveryTimestamps.length >= MAX_RECOVERY_ATTEMPTS) return;
+  recoveryTimestamps.push(now);
+  scheduleRecreate(delayMs);
+}
+
 function recreateWindow() {
-  if (isRecreating) return;
+  if (isQuitting || isRecreating) return;
   isRecreating = true;
   if (mainWindow && !mainWindow.isDestroyed()) {
     const oldWin = mainWindow;
@@ -32,7 +76,7 @@ function recreateWindow() {
   }
   recreateTimer = setTimeout(() => {
     recreateTimer = null;
-    if (!isScreenLocked && !isSleeping && !isHiddenByUser) {
+    if (!isQuitting && !isScreenLocked && !isSleeping && !isHiddenByUser) {
       createWindow();
     }
     isRecreating = false;
@@ -46,9 +90,10 @@ function ensureAlwaysOnTop() {
 }
 
 function createWindow() {
+  if (isQuitting) return;
   const { x, y, width, height } = screen.getPrimaryDisplay().workArea;
 
-  mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width,
     height,
     x,
@@ -70,22 +115,32 @@ function createWindow() {
       devTools: process.env.DEBUG_CREATURES === '1'
     }
   });
+  mainWindow = win;
 
-  mainWindow.loadFile('src/index.html');
-  mainWindow.webContents.once('did-finish-load', () => {
+  win.loadFile('src/index.html');
+  win.webContents.once('did-finish-load', () => {
+    if (win !== mainWindow) return;
     if (isUserPaused || isHiddenByUser) {
       sendUserPause(true);
     }
   });
-  mainWindow.setIgnoreMouseEvents(true, { forward: true });
-  mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (win !== mainWindow) return;
+    if (details && details.reason !== 'clean-exit' && details.reason !== 'killed') {
+      scheduleRecoveryRecreate(450);
+    }
+  });
+  win.setIgnoreMouseEvents(true, { forward: true });
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   ensureAlwaysOnTop();
 
-  mainWindow.on('show', ensureAlwaysOnTop);
-  mainWindow.on('restore', ensureAlwaysOnTop);
+  win.on('show', ensureAlwaysOnTop);
+  win.on('restore', ensureAlwaysOnTop);
 
-  mainWindow.on('closed', () => {
-    mainWindow = null;
+  win.on('closed', () => {
+    if (mainWindow === win) {
+      mainWindow = null;
+    }
   });
 }
 
@@ -168,15 +223,7 @@ function updateTrayMenu() {
 function toggleWindowVisibility() {
   isHiddenByUser = !isHiddenByUser;
   if (isHiddenByUser) {
-    if (resumeTimer) {
-      clearTimeout(resumeTimer);
-      resumeTimer = null;
-    }
-    if (recreateTimer) {
-      clearTimeout(recreateTimer);
-      recreateTimer = null;
-      isRecreating = false;
-    }
+    clearPendingTimers();
     if (mainWindow && !mainWindow.isDestroyed()) {
       const oldWin = mainWindow;
       mainWindow = null;
@@ -187,7 +234,9 @@ function toggleWindowVisibility() {
     if (!mainWindow || mainWindow.isDestroyed()) {
       createWindow();
     } else {
-      recreateWindow();
+      fitWindowToPrimaryDisplay();
+      if (!mainWindow.isVisible()) mainWindow.show();
+      sendUserPause(isUserPaused);
     }
   }
   updateTrayMenu();
@@ -208,7 +257,7 @@ if (!gotTheLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (!isSleeping && !isScreenLocked) {
+    if (!isQuitting && !isSleeping && !isScreenLocked) {
       if (isHiddenByUser) {
         toggleWindowVisibility();
       } else if (mainWindow && !mainWindow.isDestroyed()) {
@@ -219,43 +268,38 @@ if (!gotTheLock) {
   });
 
   app.whenReady().then(() => {
+    app.on('child-process-gone', (_event, details) => {
+      if (
+        details &&
+        details.type === 'GPU' &&
+        details.reason !== 'clean-exit' &&
+        details.reason !== 'killed'
+      ) {
+        scheduleRecoveryRecreate(500);
+      }
+    });
+
     createWindow();
     createTray();
 
-  const scheduleRecreate = (delayMs) => {
-    if (resumeTimer) clearTimeout(resumeTimer);
-    resumeTimer = setTimeout(() => {
-      resumeTimer = null;
-      recreateWindow();
-    }, delayMs);
-  };
+    const hideBeforeSleep = () => {
+      isSleeping = true;
+      clearPendingTimers();
+      sendPowerPause(true);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setIgnoreMouseEvents(true, { forward: true });
+        mainWindow.hide();
+      }
+    };
 
-  const hideBeforeSleep = () => {
-    isSleeping = true;
-    if (resumeTimer) {
-      clearTimeout(resumeTimer);
-      resumeTimer = null;
-    }
-    if (recreateTimer) {
-      clearTimeout(recreateTimer);
-      recreateTimer = null;
-      isRecreating = false;
-    }
-    sendPowerPause(true);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setIgnoreMouseEvents(true, { forward: true });
-      mainWindow.hide();
-    }
-  };
+    powerMonitor.on('suspend', hideBeforeSleep);
 
-  powerMonitor.on('suspend', hideBeforeSleep);
+    powerMonitor.on('lock-screen', () => {
+      isScreenLocked = true;
+      hideBeforeSleep();
+    });
 
-  powerMonitor.on('lock-screen', () => {
-    isScreenLocked = true;
-    hideBeforeSleep();
-  });
-
-  powerMonitor.on('resume', () => {
+    powerMonitor.on('resume', () => {
       isSleeping = false;
       // Если экран ещё заблокирован — ждём unlock-screen, чтобы не создавать окно на экране блокировки
       if (!isScreenLocked && !isHiddenByUser) {
@@ -271,15 +315,15 @@ if (!gotTheLock) {
       }
     });
 
-  screen.on('display-metrics-changed', () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      const { x, y, width, height } = screen.getPrimaryDisplay().workArea;
-      mainWindow.setBounds({ x, y, width, height });
-    });
+    screen.on('display-metrics-changed', fitWindowToPrimaryDisplay);
+    screen.on('display-added', fitWindowToPrimaryDisplay);
+    screen.on('display-removed', fitWindowToPrimaryDisplay);
   });
 }
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  clearPendingTimers();
   if (tray) {
     tray.destroy();
     tray = null;

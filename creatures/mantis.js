@@ -154,6 +154,31 @@ const ORCHID_PETAL_VEIN_OFFSETS = [-0.28, 0, 0.28];
 const TWO_PI = Math.PI * 2;
 const TIME_WRAP = TWO_PI * 10000;
 const MAX_DUST_PARTICLES = 28;
+const _armStepL = { reach: 0, spread: 0, pull: 0 };
+const _armStepR = { reach: 0, spread: 0, pull: 0 };
+const _mantisPtA = { x: 0, y: 0 };
+const _mantisPtB = { x: 0, y: 0 };
+
+function calcArmStepOut(c, out) {
+  if (c < 0.38) {
+    const f = c / 0.38;
+    out.reach = lerp(-0.12, 0.72, f);
+    out.spread = lerp(-0.08, 0.26, f);
+    out.pull = 0;
+    return out;
+  }
+  if (c < 0.82) {
+    const f = (c - 0.38) / 0.44;
+    out.reach = lerp(0.72, -0.12, f);
+    out.spread = lerp(0.26, -0.08, f);
+    out.pull = Math.sin(f * Math.PI);
+    return out;
+  }
+  out.reach = -0.12;
+  out.spread = -0.08;
+  out.pull = 0;
+  return out;
+}
 
 let darkAuraSprite = null;
 
@@ -330,7 +355,9 @@ class RegentMantis {
     this.absorbedSpotHue = this.morph.spotHue;
     this.absorbedSpotBlend = 0;
     this.avoidWebDir = 0;
+    this._vortexOut = { x: 0, y: 0 };
     this._webZones = [];
+    this._webZonePool = [];
     this.magicParticles = []; // золотистые споры, сиреневый шлейф, лунные искры
     this.manifestBlend = 1.0; // 0..1 плавное проявление корпуса при входе на экран
     this.eyeGlintBlend = 0;   // 0..1 цветной отблеск в глазах при слежении за целью
@@ -493,27 +520,31 @@ class RegentMantis {
     this.rebuildMorphGeometry();
   }
 
-  localToWorld(lx, ly, cx, cy, heading) {
+  localToWorld(lx, ly, cx, cy, heading, out = null) {
     const rot = heading - Math.PI * 0.5;
     const cosR = Math.cos(rot);
     const sinR = Math.sin(rot);
     const sx = lx * this.scale;
     const sy = ly * this.scale;
-    return {
-      x: cx + sx * cosR - sy * sinR,
-      y: cy + sx * sinR + sy * cosR
-    };
+    const x = cx + sx * cosR - sy * sinR;
+    const y = cy + sx * sinR + sy * cosR;
+    if (out) {
+      out.x = x;
+      out.y = y;
+      return out;
+    }
+    return { x, y };
   }
 
-  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0) {
+  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0, out = null) {
     const lx = cfg.hipX + cfg.side * cfg.spreadOut;
     const ly = cfg.hipY + cfg.forwardPull + stridePush;
-    return this.localToWorld(lx, ly, cx, cy, heading);
+    return this.localToWorld(lx, ly, cx, cy, heading, out);
   }
 
   snapLegs() {
     for (let i = 0; i < this.legConfigs.length; i += 1) {
-      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0);
+      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0, _mantisPtA);
       const leg = this.legs[i];
       leg.footX = ideal.x;
       leg.footY = ideal.y;
@@ -797,7 +828,15 @@ class RegentMantis {
     }
     this.lastClickMs = nowMs;
 
-    if (this.isHunting()) return;
+    if (
+      this.isHunting() ||
+      this.state === 'conduct_centipedes_gather' ||
+      this.state === 'conduct_centipedes_dispatch' ||
+      this.state === 'conduct_moths_gather' ||
+      this.state === 'conduct_moths_dispatch'
+    ) {
+      return;
+    }
 
     const freeFireflies = this.findFreeFireflies(context.fireflies, 980);
     if (freeFireflies.length > 0) {
@@ -1176,9 +1215,9 @@ class RegentMantis {
     return out;
   }
 
-  getMothConductOrbitCenter() {
+  getMothConductOrbitCenter(out = this._vortexOut) {
     // Центр круга прямо перед передними хватательными лапами Регента
-    return this.localToWorld(0, 56, this.x, this.y, this.heading);
+    return this.localToWorld(0, 56, this.x, this.y, this.heading, out);
   }
 
   tryStartMothConducting(context = {}, _boundsWidth = 1280, _boundsHeight = 720, options = {}) {
@@ -1760,20 +1799,33 @@ class RegentMantis {
     }
   }
 
+  pushWebZoneSlot(zones, count, x, y, radius) {
+    let slot = this._webZonePool[count];
+    if (!slot) {
+      slot = { x: 0, y: 0, radius: 0 };
+      this._webZonePool[count] = slot;
+    }
+    slot.x = x;
+    slot.y = y;
+    slot.radius = radius;
+    zones[count] = slot;
+    return count + 1;
+  }
+
   collectWebZones(context = {}) {
     const zones = this._webZones;
-    zones.length = 0;
+    let count = 0;
     const gs = context.gentleSpider;
     if (gs && !gs.exitComplete && gs.cornerWeb && (gs.cornerWeb.progress ?? 0) > 0.15) {
       const cw = gs.cornerWeb;
       const activeReach = (cw.reach ?? 215) * (0.2 + 0.8 * clamp(cw.progress ?? 1, 0, 1));
-      zones.push({ x: cw.x ?? 0, y: cw.y ?? 0, radius: activeReach });
+      count = this.pushWebZoneSlot(zones, count, cw.x ?? 0, cw.y ?? 0, activeReach);
     }
     if (Array.isArray(context.createdWebs)) {
       for (let i = 0; i < context.createdWebs.length; i += 1) {
         const w = context.createdWebs[i];
         if (w && typeof w.x === 'number' && typeof w.y === 'number') {
-          zones.push({ x: w.x, y: w.y, radius: w.radius ?? 90 });
+          count = this.pushWebZoneSlot(zones, count, w.x, w.y, w.radius ?? 90);
         }
       }
     }
@@ -1782,10 +1834,11 @@ class RegentMantis {
         const st = context.stickInsects[i];
         if (!st || st.exitComplete || st.isEntering || st.isExiting) continue;
         if (typeof st.x === 'number' && typeof st.y === 'number') {
-          zones.push({ x: st.x, y: st.y, radius: 75 });
+          count = this.pushWebZoneSlot(zones, count, st.x, st.y, 75);
         }
       }
     }
+    zones.length = count;
     return zones;
   }
 
@@ -1891,13 +1944,13 @@ class RegentMantis {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
       const stridePush = speedMag > 1.5 && !planted ? (cfg.forwardPull >= 0 ? 9.5 : -7.5) : 0;
-      const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush);
+      const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush, _mantisPtA);
 
       // Если эту опорную лапку сейчас чистит — плавно подтягиваем её точно ко рту
       if (i === this.groomLegIndex && this.groomLegBlend > 0.02) {
         const nibbleX = Math.sin(this.gesturePhase * 2.2) * 1.1;
         const nibbleY = Math.cos(this.gesturePhase * 2.6) * 1.4;
-        const mouthPt = this.localToWorld(cfg.side * 2.2 + nibbleX, 24.4 + nibbleY, this.x, this.y, this.heading);
+        const mouthPt = this.localToWorld(cfg.side * 2.2 + nibbleX, 24.4 + nibbleY, this.x, this.y, this.heading, _mantisPtB);
         leg.stepping = false;
         leg.stepProgress = 0;
         leg.footX = lerp(ideal.x, mouthPt.x, this.groomLegBlend);
@@ -2091,20 +2144,20 @@ class RegentMantis {
     } else if (morphId === 'emerald_leaf') {
       const rate = (isMagicAction || this.state === 'social_crystal' || this.wingStretchActive > 0) ? 5.5 : 0;
       if (rate > 0 && Math.random() < dt * rate) {
-        const pt = this.localToWorld(randomBetween(-6, 6), randomBetween(-14, 14), this.x, this.y, this.heading);
+        const pt = this.localToWorld(randomBetween(-6, 6), randomBetween(-14, 14), this.x, this.y, this.heading, _mantisPtA);
         this.spawnMagicParticle(pt.x, pt.y, 'spore');
       }
     } else if (morphId === 'orchid_petal') {
       const rate = this.state === 'strike_moth' ? 28.0 : (isMagicAction ? 9.5 : 0);
       if (rate > 0 && Math.random() < dt * rate) {
         const side = Math.random() < 0.5 ? -1 : 1;
-        const pt = this.localToWorld(side * randomBetween(8, 16), randomBetween(18, 32), this.x, this.y, this.heading);
+        const pt = this.localToWorld(side * randomBetween(8, 16), randomBetween(18, 32), this.x, this.y, this.heading, _mantisPtA);
         this.spawnMagicParticle(pt.x, pt.y, 'slash');
       }
     } else if (morphId === 'dusk_bark') {
       const rate = (isMagicAction || this.state === 'aim_moth') ? 5.0 : 0;
       if (rate > 0 && Math.random() < dt * rate) {
-        const pt = this.localToWorld(randomBetween(-7, 7), randomBetween(-8, 20), this.x, this.y, this.heading);
+        const pt = this.localToWorld(randomBetween(-7, 7), randomBetween(-8, 20), this.x, this.y, this.heading, _mantisPtA);
         this.spawnMagicParticle(pt.x, pt.y, 'lunar');
       }
     }
@@ -2573,7 +2626,7 @@ class RegentMantis {
       targetRightReach = 0.24 + Math.cos(this.chewPhase) * 0.07;
 
       const chewBob = Math.sin(this.chewPhase) * 1.1;
-      const mouthPos = this.localToWorld(0, 30.5 + chewBob, this.x, this.y, this.heading);
+      const mouthPos = this.localToWorld(0, 30.5 + chewBob, this.x, this.y, this.heading, _mantisPtA);
       if (this.caughtMoth) {
         this.caughtMoth.x = mouthPos.x;
         this.caughtMoth.y = mouthPos.y;
@@ -2853,20 +2906,8 @@ class RegentMantis {
         const leftCycle = (this.walkPhase / (Math.PI * 2)) % 1;
         const rightCycle = ((this.walkPhase + Math.PI) / (Math.PI * 2)) % 1;
 
-        const calcArmStep = (c) => {
-          if (c < 0.38) {
-            const f = c / 0.38;
-            return { reach: lerp(-0.12, 0.72, f), spread: lerp(-0.08, 0.26, f), pull: 0 };
-          }
-          if (c < 0.82) {
-            const f = (c - 0.38) / 0.44;
-            return { reach: lerp(0.72, -0.12, f), spread: lerp(0.26, -0.08, f), pull: Math.sin(f * Math.PI) };
-          }
-          return { reach: -0.12, spread: -0.08, pull: 0 };
-        };
-
-        const leftStep = calcArmStep(leftCycle);
-        const rightStep = calcArmStep(rightCycle);
+        const leftStep = calcArmStepOut(leftCycle, _armStepL);
+        const rightStep = calcArmStepOut(rightCycle, _armStepR);
         const stepPullPower = Math.max(leftStep.pull, rightStep.pull);
 
         this.armPullSurge = lerp(this.armPullSurge, stepPullPower * 2.4, Math.min(1, dt * 10));
@@ -3503,8 +3544,8 @@ class RegentMantis {
       for (let side = -1; side <= 1; side += 2) {
         const sp = side < 0 ? this.leftArmSpread : this.rightArmSpread;
         const rc = side < 0 ? this.leftArmReach : this.rightArmReach;
-        const tip = this.localToWorld(side * (14 + sp * 13), 36 + rc * 11, bodyX, bodyY, this.heading);
-        const ctrl = this.localToWorld(side * (22 + sp * 10), 48 + Math.sin(this.conductWavePhase * 2 + side) * 6, bodyX, bodyY, this.heading);
+        const tip = this.localToWorld(side * (14 + sp * 13), 36 + rc * 11, bodyX, bodyY, this.heading, _mantisPtA);
+        const ctrl = this.localToWorld(side * (22 + sp * 10), 48 + Math.sin(this.conductWavePhase * 2 + side) * 6, bodyX, bodyY, this.heading, _mantisPtB);
         ctx.moveTo(tip.x, tip.y);
         ctx.quadraticCurveTo(ctrl.x, ctrl.y, vortex.x, vortex.y);
       }
@@ -3519,7 +3560,7 @@ class RegentMantis {
     for (let i = 0; i < this.legConfigs.length; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
-      const hip = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading);
+      const hip = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading, _mantisPtA);
       const fx = leg.footX;
       const fy = leg.footY - leg.liftHeight;
 
@@ -3949,18 +3990,18 @@ class RegentMantis {
           ctx.ellipse(spotX, spotY, fanW * 0.07, fanLen * 0.05, side * 0.2, 0, Math.PI * 2);
           ctx.fill();
 
-          // Радиальные жилки веера
+          // Радиальные жилки веера (1 общий path вместо 6 stroke)
           ctx.strokeStyle = hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 14, 30, 74), 0.38 * hOpen);
           ctx.lineWidth = 0.55;
+          ctx.beginPath();
           for (let r = 0; r < 6; r += 1) {
             const frac = r / 5;
             const rx = lerp(side * fanW * 0.14, -side * fanW * 0.44, frac);
             const ry = lerp(-fanLen * 0.96, -fanLen * 0.34, frac);
-            ctx.beginPath();
             ctx.moveTo(0, 0);
             ctx.lineTo(rx, ry);
-            ctx.stroke();
           }
+          ctx.stroke();
         }
         ctx.restore();
       }
@@ -4298,7 +4339,8 @@ class RegentMantis {
           36 + rc * 11 + Math.cos(this.conductWavePhase * 2.1 + side) * 3,
           bodyX,
           bodyY,
-          this.heading
+          this.heading,
+          _mantisPtA
         );
         const sparkR = (1.2 + 0.35 * pulse + darkSpark * 0.35) * this.scale;
 

@@ -81,28 +81,6 @@ const MOTH_MORPH_CRYSTAL_TONES = {
   dark_burgundy: { hue: 344, sat: 64, lit: 28 },
   dark_terracotta: { hue: 18, sat: 60, lit: 32 }
 };
-let mothAuraSprite = null;
-
-function getMothAuraSprite() {
-  if (mothAuraSprite || typeof document === 'undefined') return mothAuraSprite;
-  const size = 48;
-  const half = size * 0.5;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const sctx = canvas.getContext('2d');
-  const r = half - 4;
-  const aura = sctx.createRadialGradient(half, half, 1, half, half, r);
-  aura.addColorStop(0, 'rgba(8, 8, 12, 0.2)');
-  aura.addColorStop(0.6, 'rgba(8, 8, 12, 0.05)');
-  aura.addColorStop(1, 'rgba(8, 8, 12, 0)');
-  sctx.fillStyle = aura;
-  sctx.beginPath();
-  sctx.arc(half, half, r, 0, Math.PI * 2);
-  sctx.fill();
-  mothAuraSprite = canvas;
-  return mothAuraSprite;
-}
 
 class Moth {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
@@ -114,13 +92,7 @@ class Moth {
     this.hitRadius = options.hitRadius ?? 24;
     this.fearRadius = 95;
     this.hunterFearRadius = 112;
-    this.reset(boundsWidth, boundsHeight, true);// Сценарий 2: Перелив крыльев в хороводе светлячков
-    this.lightDanceBlend = 0;
-    this.lightDancePhase = 0;
-
-    // Сценарий 3: Короткий импульс испуга от Домовика-имитатора
-    this.fleeBoostTimer = 0;
-    this.fleeAngle = 0;
+    this.reset(boundsWidth, boundsHeight, true);
   }
 
   buildCocoonPattern() {
@@ -182,6 +154,14 @@ class Moth {
     this.gustVy = 0;
     this.pollen = [];
     this.mantisConduct = null;
+
+    // Сценарий 2: Перелив крыльев в хороводе светлячков
+    this.lightDanceBlend = 0;
+    this.lightDancePhase = 0;
+
+    // Сценарий 3: Короткий импульс испуга от Домовика-имитатора
+    this.fleeBoostTimer = 0;
+    this.fleeAngle = 0;
 
     // Сценарий 4: «Тихий привал у друзи» (посадка на друзу Кристала)
     this.crystalPerch = null;

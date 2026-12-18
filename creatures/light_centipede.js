@@ -228,15 +228,18 @@ class LightCentipede {
     const slotLanes = [0.46, 0.25, 0.68, 0.36, 0.57];
     const laneFrac = clamp(slotLanes[slotIdx % slotLanes.length] + randomBetween(-0.03, 0.03), 0.20, 0.78);
 
-    // Все последующие появления после первого входа работают от текущего места на экране
+    // Все последующие появления после первого входа работают от текущего места на экране,
+    // а если Провідник уже полностью ушёл или у левого края — плавно заплывает обратно
     if (this.hasEnteredOnce) {
-      this.isEntering = false;
+      const wasFullyExited = this.exitComplete;
+      const needsSmoothEnter = wasFullyExited || this.x < this.margin + 18;
+      this.isEntering = needsSmoothEnter;
       this.isExiting = false;
       this.exitComplete = false;
       this.exitTargetX = null;
       this.exitTargetY = null;
       this.exitAlpha = 1.0;
-      this.enterAlpha = 1.0;
+      this.enterAlpha = needsSmoothEnter ? 0.0 : 1.0;
       this.mantisConduct = null;
       this.targetFirefly = null;
       this.targetStickInsect = null;
@@ -248,6 +251,20 @@ class LightCentipede {
       this.state = 'patrol';
       this.stateTimer = randomBetween(3.0, 5.4);
       this.pickPatrolTarget(w, h, false);
+
+      if (wasFullyExited) {
+        this.coilBlend = 0;
+        this.postCoilBoostTimer = 0;
+        this.x = -84 - slotIdx * 28;
+        this.y = clamp(h * laneFrac, this.margin + 28, Math.max(this.margin + 48, h - this.margin - 28));
+        this.targetX = clamp(w * (0.25 + slotIdx * 0.075 + randomBetween(-0.02, 0.03)), this.margin + 54, Math.max(this.margin + 78, w - this.margin - 48));
+        this.targetY = clamp(h * laneFrac, this.margin + 40, Math.max(this.margin + 60, h - this.margin - 40));
+        this.heading = Math.atan2(this.targetY - this.y, this.targetX - this.x);
+        this.turnRateActual = 0;
+        this.snapSegmentsAndLegs();
+      } else if (needsSmoothEnter) {
+        this.enterAlpha = clamp((this.x + 76) / 104, 0, 1);
+      }
       return;
     }
 

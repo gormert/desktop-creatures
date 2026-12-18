@@ -109,6 +109,8 @@ const SIX_RED_EYES = [
 ];
 const TWO_PI = Math.PI * 2;
 const TIME_WRAP = TWO_PI * 10000;
+const _hunterPtA = { x: 0, y: 0 };
+const _hunterPtB = { x: 0, y: 0 };
 const _hunterRepelAccum = { pushX: 0, pushY: 0, maxOverlap: 0 };
 
 function accumHunterRepel(out, x, y, ox, oy, minR, weight, fallbackAng) {
@@ -412,7 +414,7 @@ class RealisticSpider {
 
   snapLegsToCurrentPose() {
     for (let i = 0; i < this.legConfigs.length; i += 1) {
-      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0, 0, 0);
+      const ideal = this.computeIdealFoot(this.legConfigs[i], this.x, this.y, this.heading, 0, 0, 0, 0, _hunterPtA);
       this.legs[i].footX = ideal.x;
       this.legs[i].footY = ideal.y;
       this.legs[i].startX = ideal.x;
@@ -1165,21 +1167,25 @@ class RealisticSpider {
     this.enterState('prowl', w, h, null, null, context);
   }
 
-  localToWorld(lx, ly, cx, cy, heading) {
+  localToWorld(lx, ly, cx, cy, heading, out = null) {
     const rot = heading - Math.PI * 0.5;
     const cosR = Math.cos(rot);
     const sinR = Math.sin(rot);
-    return {
-      x: cx + lx * cosR - ly * sinR,
-      y: cy + lx * sinR + ly * cosR
-    };
+    const x = cx + lx * cosR - ly * sinR;
+    const y = cy + lx * sinR + ly * cosR;
+    if (out) {
+      out.x = x;
+      out.y = y;
+      return out;
+    }
+    return { x, y };
   }
 
-  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0, shiftAmount = 0, individualOffset = 0, spreadAdd = 0) {
+  computeIdealFoot(cfg, cx, cy, heading, stridePush = 0, shiftAmount = 0, individualOffset = 0, spreadAdd = 0, out = null) {
     const sideShift = cfg.side === 1 ? -shiftAmount * 3.2 : shiftAmount * 3.2;
     const lx = cfg.hipX + cfg.side * (cfg.spreadOut + spreadAdd + sideShift) + individualOffset;
     const ly = cfg.hipY + cfg.forwardPull + stridePush + individualOffset * 0.65;
-    return this.localToWorld(lx, ly, cx, cy, heading);
+    return this.localToWorld(lx, ly, cx, cy, heading, out);
   }
 
   attackMoth(moth, activeStyle = false, activeMoths = null) {
@@ -1675,7 +1681,7 @@ class RealisticSpider {
         leg.urgent = false;
         leg.stepProgress = 0;
         leg.liftHeight = 0;
-        const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
+        const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading, _hunterPtA);
         const hardMaxReach = (cfg.seg1 + cfg.seg2) * 1.06;
         const fdx = leg.footX - hip.x;
         const fdy = leg.footY - hip.y;
@@ -1715,7 +1721,8 @@ class RealisticSpider {
           cfg.hipY + cfg.forwardPull + 12,
           this.x,
           this.y,
-          this.heading
+          this.heading,
+          _hunterPtB
         );
         leg.goalX = brushGoal.x;
         leg.goalY = brushGoal.y;
@@ -1738,7 +1745,7 @@ class RealisticSpider {
             : lerp(6.0, 14.5, runBlend))
         : 0;
       const spreadAdd = runBlend * (cfg.isFront ? 2.5 : isRearPair ? 4.5 : 3.5);
-      const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading);
+      const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading, _hunterPtA);
       const ideal = this.computeIdealFoot(
         cfg,
         this.x,
@@ -1747,7 +1754,8 @@ class RealisticSpider {
         stridePush,
         this.weightShift,
         individualDrift,
-        spreadAdd
+        spreadAdd,
+        _hunterPtB
       );
 
       const overstretchDist = (cfg.seg1 + cfg.seg2) * 0.96;
@@ -2409,7 +2417,7 @@ class RealisticSpider {
         this.weightShift = Math.sin(this.time * (5.5 + tr.impulsivity * 2.5)) * 0.26;
         if (distToMoth <= 26) {
           this.runLungeTimer = 0;
-          const frontSpot = this.localToWorld(0, 18, this.x, this.y, this.heading);
+          const frontSpot = this.localToWorld(0, 18, this.x, this.y, this.heading, _hunterPtA);
           if (typeof this.preyMoth.clearEntanglement === 'function') {
             this.preyMoth.clearEntanglement();
           } else {
@@ -2442,7 +2450,7 @@ class RealisticSpider {
       isGrabStance = true;
       this.weightShift = Math.sin(this.time * 5.5) * 0.45;
       if (this.activeCocoon && this.activeCocoon.wrapping) {
-        const frontSpot = this.localToWorld(0, 18, this.x, this.y, this.heading);
+        const frontSpot = this.localToWorld(0, 18, this.x, this.y, this.heading, _hunterPtA);
         this.activeCocoon.x = frontSpot.x;
         this.activeCocoon.y = frontSpot.y;
         this.turnTowardAngle(
@@ -2901,7 +2909,7 @@ class RealisticSpider {
 
   drawWeb(ctx, webEnv = {}) {
     if (this.state === 'exiting' || this.exitComplete) return;
-    const spinnerPos = this.localToWorld(0, -14, this.x, this.y, this.heading);
+    const spinnerPos = this.localToWorld(0, -14, this.x, this.y, this.heading, _hunterPtA);
     drawHunterWebs(ctx, this.webs, this.state, this.activeWeb, spinnerPos, this.time, webEnv);
   }
 
@@ -3006,7 +3014,7 @@ class RealisticSpider {
     const bodyY = this.y + this.eventBodyOffsetY;
     const waveAmt = this.eventFrontWaveAmount || 0;
 
-    const auraCenter = this.localToWorld(this.weightShift * 4, -2, bodyX, bodyY, this.heading);
+    const auraCenter = this.localToWorld(this.weightShift * 4, -2, bodyX, bodyY, this.heading, _hunterPtA);
     const auraRadius = 26;
     const auraSprite = getHunterAuraSprite();
     if (auraSprite) {
@@ -3021,7 +3029,7 @@ class RealisticSpider {
     for (let i = 0; i < legCount; i += 1) {
       const cfg = this.legConfigs[i];
       const leg = this.legs[i];
-      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading);
+      const hipWorld = this.localToWorld(cfg.hipX, cfg.hipY, bodyX, bodyY, this.heading, _hunterPtA);
 
       let targetFootX = leg.footX;
       let targetFootY = leg.footY - leg.liftHeight;
@@ -3034,7 +3042,8 @@ class RealisticSpider {
           cfg.forwardPull + (isLunge ? 11 : 7) + reachPulse * 4.5,
           bodyX,
           bodyY,
-          this.heading
+          this.heading,
+          _hunterPtB
         );
         const grabLift = Math.max(0, Math.cos(this.time * 7.5 + cfg.phase)) * (isLunge ? 7.5 : 5.5) * threatScale;
         targetFootX = grabForward.x;
@@ -3050,7 +3059,8 @@ class RealisticSpider {
           cfg.hipY + cfg.forwardPull + reachOffset,
           bodyX,
           bodyY,
-          this.heading
+          this.heading,
+          _hunterPtB
         );
         const blend = clamp(runLungeCurve * 1.15, 0, 1);
         targetFootX = lerp(targetFootX, lungePt.x, blend);
@@ -3065,7 +3075,8 @@ class RealisticSpider {
             12.8 + Math.cos(this.groomPhase * 2.4) * 2.4,
             bodyX,
             bodyY,
-            this.heading
+            this.heading,
+            _hunterPtB
           );
           targetFootX = mouthPt.x;
           targetFootY = mouthPt.y - 3.0;
@@ -3094,7 +3105,8 @@ class RealisticSpider {
           cfg.hipY + cfg.forwardPull + 3.0 + reach,
           bodyX,
           bodyY,
-          this.heading
+          this.heading,
+          _hunterPtB
         );
         targetFootX = tugPt.x;
         targetFootY = tugPt.y - lift;
@@ -3110,7 +3122,8 @@ class RealisticSpider {
             cfg.hipY + cfg.forwardPull + 2.0 + extend * 11.5,
             bodyX,
             bodyY,
-            this.heading
+            this.heading,
+            _hunterPtB
           );
           targetFootX = probePt.x;
           targetFootY = probePt.y - extend * 5.2;
@@ -3131,7 +3144,8 @@ class RealisticSpider {
             cfg.hipY + cfg.forwardPull * 1.15 + waveY,
             bodyX,
             bodyY,
-            this.heading
+            this.heading,
+            _hunterPtB
           );
           targetFootX = lerp(targetFootX, targetPt.x, waveAmt);
           targetFootY = lerp(targetFootY, targetPt.y - lift, waveAmt);
@@ -3219,7 +3233,7 @@ class RealisticSpider {
 
     ctx.save();
     const lungeForwardShift = (isProvocationLunge ? 3.5 : runLungeCurve * 6.5) + (this.runSurge || 0);
-    const swayBody = this.localToWorld(this.weightShift * 3.0, lungeForwardShift, bodyX, bodyY, this.heading);
+    const swayBody = this.localToWorld(this.weightShift * 3.0, lungeForwardShift, bodyX, bodyY, this.heading, _hunterPtA);
     ctx.translate(swayBody.x, swayBody.y);
     const flashRoll = this.archetypeFlashTimer > 0.001
       ? Math.sin((this.archetypeFlashTimer / 0.75) * Math.PI * 3) * 0.14

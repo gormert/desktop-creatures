@@ -1003,11 +1003,12 @@ function areOnlyFirefliesActive() {
 
 function areOnlySpidersActive() {
   const anySmallLeaving = activeCreatures.some(
-    (c) => c && (c.id === 'moth' || c.id === 'firefly' || c.id === 'stick_insect' || c.id === 'light_centipede' || c.id === 'stag_beetle') && isCreatureLeaving(c)
+    (c) => c && (c.id === 'moth' || c.id === 'firefly' || c.id === 'stick_insect' || c.id === 'light_centipede' || c.id === 'stag_beetle' || c.id === 'mantis') && isCreatureLeaving(c)
   );
   return Boolean(
     chkGentleSpider.checked &&
     chkAcidSpider.checked &&
+    (!chkMantis || !chkMantis.checked) &&
     !chkMoth.checked &&
     !chkFirefly.checked &&
     !chkStickInsect.checked &&
@@ -1941,9 +1942,14 @@ function updateDamageMarks(dt) {
     if (mark.healProgress >= doneLimit) {
       const ownerUid = mark.mothUid ?? mark.ownerId;
       if (ownerUid !== undefined && Array.isArray(mothsPool)) {
-        const ownerMoth = mothsPool.find((m) => m && m.uid === ownerUid);
-        if (ownerMoth && typeof ownerMoth.holesMade === 'number') {
-          ownerMoth.holesMade = Math.max(0, ownerMoth.holesMade - 1);
+        for (let mIdx = 0; mIdx < mothsPool.length; mIdx += 1) {
+          const ownerMoth = mothsPool[mIdx];
+          if (ownerMoth && ownerMoth.uid === ownerUid) {
+            if (typeof ownerMoth.holesMade === 'number') {
+              ownerMoth.holesMade = Math.max(0, ownerMoth.holesMade - 1);
+            }
+            break;
+          }
         }
       }
       damageMarks.splice(i, 1);
@@ -2402,6 +2408,8 @@ function removeCocoonsForMoths(allowedMothsSet) {
 function cleanupInactivePools() {
   const activeFirefliesSet = new Set(chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : []);
   const activeMothsSet = new Set(chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : []);
+  const activeSticksSet = new Set(chkStickInsect.checked ? stickInsectsPool.slice(0, desiredStickCount) : []);
+  const activeCentipedesSet = new Set(chkCentipede.checked ? centipedesPool.slice(0, desiredCentipedeCount) : []);
 
   for (const f of firefliesPool) {
     if (!activeFirefliesSet.has(f) && !isCreatureLeaving(f)) {
@@ -2533,6 +2541,66 @@ function cleanupInactivePools() {
       }
     }
   }
+
+  // Защита от зависших ссылок при дирижировании Провідниками
+  if (Array.isArray(regentMantis.conductedCentipedes) && regentMantis.conductedCentipedes.length > 0) {
+    for (let i = regentMantis.conductedCentipedes.length - 1; i >= 0; i -= 1) {
+      const cc = regentMantis.conductedCentipedes[i];
+      if (!cc || !activeCentipedesSet.has(cc)) {
+        if (cc && cc.mantisConduct && cc.mantisConduct.mantis === regentMantis) {
+          cc.mantisConduct = null;
+        }
+        regentMantis.conductedCentipedes.splice(i, 1);
+      }
+    }
+  }
+
+  for (let i = 0; i < centipedesPool.length; i += 1) {
+    const p = centipedesPool[i];
+    if (p && p.mantisConduct && (mantisDisabled || !activeCentipedesSet.has(p))) {
+      p.mantisConduct = null;
+    }
+  }
+
+  if (
+    (regentMantis.state === 'conduct_centipedes_gather' || regentMantis.state === 'conduct_centipedes_dispatch') &&
+    (mantisDisabled || activeCentipedesSet.size === 0 || regentMantis.conductedCentipedes.length === 0)
+  ) {
+    if (typeof regentMantis.releaseConductedCentipedes === 'function') {
+      regentMantis.releaseConductedCentipedes();
+    }
+    regentMantis.wingSpreadTarget = 0;
+    if (!mantisDisabled) {
+      regentMantis.state = 'corner_watch';
+      regentMantis.stateTimer = 2.5;
+    }
+  }
+
+  // Защита от зависшего партнёра Регента (Кристал или пауки)
+  if (regentMantis.socialPartner) {
+    const sp = regentMantis.socialPartner;
+    const spInvalid =
+      (sp.id === 'stick_insect' && !activeSticksSet.has(sp)) ||
+      (sp.id === 'spider' && !chkGentleSpider.checked) ||
+      (sp.id === 'realistic_spider' && !chkAcidSpider.checked);
+    if (spInvalid) {
+      regentMantis.socialPartner = null;
+      if (regentMantis.state === 'social_crystal' || regentMantis.state === 'social_spider') {
+        regentMantis.wingSpreadTarget = 0;
+        regentMantis.state = 'corner_watch';
+        regentMantis.stateTimer = 2.2;
+      }
+    }
+  }
+
+  // Сброс привала моли, если выбранный Кристал выключили
+  for (let i = 0; i < mothsPool.length; i += 1) {
+    const m = mothsPool[i];
+    if (m && m.crystalPerch && m.crystalPerch.stick && !activeSticksSet.has(m.crystalPerch.stick)) {
+      m.crystalPerch = null;
+      m.wingFold = 0;
+    }
+  }
 }
 
 function syncSteppers() {
@@ -2574,21 +2642,32 @@ function syncMenuCountBadges() {
   else btnCreaturesMenu.removeAttribute('data-count');
 }
 
-function collectCreatedWebs(activeGentleSpider, activeAcidSpider, out = []) {
-  const createdWebs = out;
-  createdWebs.length = 0;
+const _createdWebSlotPool = [];
+
+function pushCreatedWebSlot(out, count, x, y, radius, owner, ref) {
+  let slot = _createdWebSlotPool[count];
+  if (!slot) {
+    slot = { x: 0, y: 0, radius: 0, isHomeCornerWeb: false, owner: '', ref: null };
+    _createdWebSlotPool[count] = slot;
+  }
+  slot.x = x;
+  slot.y = y;
+  slot.radius = radius;
+  slot.isHomeCornerWeb = false;
+  slot.owner = owner;
+  slot.ref = ref;
+  out[count] = slot;
+  return count + 1;
+}
+
+function collectCreatedWebs(activeGentleSpider, activeAcidSpider, out = frameCreatedWebs) {
+  let count = 0;
 
   if (activeAcidSpider && Array.isArray(activeAcidSpider.webs)) {
-    for (const w of activeAcidSpider.webs) {
+    for (let i = 0; i < activeAcidSpider.webs.length; i += 1) {
+      const w = activeAcidSpider.webs[i];
       if (w && w.progress > 0.35 && typeof w.centerX === 'number' && typeof w.centerY === 'number') {
-        createdWebs.push({
-          x: w.centerX,
-          y: w.centerY,
-          radius: w.radius ?? 98,
-          isHomeCornerWeb: false,
-          owner: 'realistic_spider',
-          ref: w
-        });
+        count = pushCreatedWebSlot(out, count, w.centerX, w.centerY, w.radius ?? 98, 'realistic_spider', w);
       }
     }
   }
@@ -2599,35 +2678,24 @@ function collectCreatedWebs(activeGentleSpider, activeAcidSpider, out = []) {
       typeof activeGentleSpider.getCustomWebRadius === 'function'
         ? activeGentleSpider.getCustomWebRadius()
         : (cw.baseRadius ?? GENTLE_CUSTOM_WEB_BASE_RADIUS) * (cw.scale ?? 1);
-    createdWebs.push({
-      x: cw.centerX,
-      y: cw.centerY,
-      radius: customRadius,
-      isHomeCornerWeb: false,
-      owner: 'gentle_spider',
-      ref: cw
-    });
+    count = pushCreatedWebSlot(out, count, cw.centerX, cw.centerY, customRadius, 'gentle_spider', cw);
   }
 
   if (activeGentleSpider && Array.isArray(activeGentleSpider.createdWebs)) {
-    for (const gw of activeGentleSpider.createdWebs) {
+    for (let i = 0; i < activeGentleSpider.createdWebs.length; i += 1) {
+      const gw = activeGentleSpider.createdWebs[i];
       if (!gw || gw === activeGentleSpider.cornerWeb || gw === cw || gw.isHomeCornerWeb) continue;
       const wx = gw.x ?? gw.centerX;
       const wy = gw.y ?? gw.centerY;
       if (typeof wx === 'number' && typeof wy === 'number') {
-        createdWebs.push({
-          x: wx,
-          y: wy,
-          radius: gw.radius ?? (gw.baseRadius ?? GENTLE_CUSTOM_WEB_BASE_RADIUS) * (gw.scale ?? 1),
-          isHomeCornerWeb: false,
-          owner: 'gentle_spider',
-          ref: gw
-        });
+        const r = gw.radius ?? (gw.baseRadius ?? GENTLE_CUSTOM_WEB_BASE_RADIUS) * (gw.scale ?? 1);
+        count = pushCreatedWebSlot(out, count, wx, wy, r, 'gentle_spider', gw);
       }
     }
   }
 
-  return createdWebs;
+  out.length = count;
+  return out;
 }
 
 function pollEcosystemEvent(now, activeMoths, activeAcidSpider) {
@@ -3084,6 +3152,36 @@ function resizeCanvas() {
   refreshPanelRectsCache();
 }
 
+function traceWatcherJaggedPath(targetCtx, mark, scaleMul) {
+  targetCtx.beginPath();
+  const pts = mark.points;
+  for (let idx = 0; idx < pts.length; idx += 1) {
+    const pt = pts[idx];
+    let vScale = scaleMul;
+    if (mark.isHealing) {
+      const h = clampVal(pt.healAmount ?? 0, 0, 1);
+      const smoothH = h * h * (3 - 2 * h);
+      vScale *= (1 - smoothH);
+    }
+    const px = pt.x * vScale;
+    const py = pt.y * vScale;
+    if (idx === 0) {
+      targetCtx.moveTo(px, py);
+    } else {
+      targetCtx.lineTo(px, py);
+    }
+  }
+  targetCtx.closePath();
+}
+
+function traceAlmondPath(targetCtx, rx, ry) {
+  targetCtx.beginPath();
+  targetCtx.moveTo(-rx, 0);
+  targetCtx.quadraticCurveTo(0, -ry * 1.42, rx, 0);
+  targetCtx.quadraticCurveTo(0, ry * 1.42, -rx, 0);
+  targetCtx.closePath();
+}
+
 function drawWatcherHole(mark) {
   const open = clampVal(mark.openProgress ?? 0, 0, 1);
   if (open <= 0.01 || !Array.isArray(mark.points) || mark.points.length < 3) return;
@@ -3094,32 +3192,13 @@ function drawWatcherHole(mark) {
   ctx.translate(mark.x, mark.y);
   ctx.rotate(mark.angle || 0);
 
-  const traceJaggedPath = (scaleMul) => {
-    ctx.beginPath();
-    mark.points.forEach((pt, idx) => {
-      let vScale = scaleMul;
-      if (mark.isHealing) {
-        const h = clampVal(pt.healAmount ?? 0, 0, 1);
-        const smoothH = h * h * (3 - 2 * h);
-        vScale *= (1 - smoothH);
-      }
-      const px = pt.x * vScale;
-      const py = pt.y * vScale;
-      if (idx === 0) {
-        ctx.moveTo(px, py);
-      } else {
-        ctx.lineTo(px, py);
-      }
-    });
-    ctx.closePath();
-  };
-
   const tearFactor = mark.isHealing
     ? clampVal(1 - (mark.healElapsed || 0) * 2.4, 0, 1)
     : 1;
   if (Array.isArray(mark.tears) && smoothOpen > 0.3 && tearFactor > 0.02) {
     ctx.strokeStyle = `rgba(12, 12, 18, ${0.85 * tearFactor})`;
-    for (const t of mark.tears) {
+    for (let i = 0; i < mark.tears.length; i += 1) {
+      const t = mark.tears[i];
       const tx2 = t.x1 + (t.x2 - t.x1) * tearFactor;
       const ty2 = t.y1 + (t.y2 - t.y1) * tearFactor;
       ctx.lineWidth = t.width;
@@ -3130,7 +3209,7 @@ function drawWatcherHole(mark) {
     }
   }
 
-  traceJaggedPath(smoothOpen);
+  traceWatcherJaggedPath(ctx, mark, smoothOpen);
   ctx.fillStyle = 'rgba(6, 6, 8, 0.96)';
   ctx.fill();
   ctx.strokeStyle = 'rgba(28, 28, 36, 0.95)';
@@ -3140,10 +3219,11 @@ function drawWatcherHole(mark) {
   const reveal = clampVal(mark.eyeReveal ?? 0, 0, 1);
   if (reveal > 0.01 && !mark.isHealing && Array.isArray(mark.eyes) && mark.eyes.length > 0) {
     ctx.save();
-    traceJaggedPath(smoothOpen * 0.95);
+    traceWatcherJaggedPath(ctx, mark, smoothOpen * 0.95);
     ctx.clip();
 
-    for (const eye of mark.eyes) {
+    for (let eIdx = 0; eIdx < mark.eyes.length; eIdx += 1) {
+      const eye = mark.eyes[eIdx];
       const localReveal = clampVal((reveal - eye.appearDelay) / Math.max(0.15, 1 - eye.appearDelay), 0, 1);
       const closeFactor = 1 - clampVal(eye.closeAmount ?? 0, 0, 1);
       const effectiveReveal = localReveal * closeFactor;
@@ -3178,33 +3258,30 @@ function drawWatcherHole(mark) {
         ctx.globalAlpha = prevAlpha;
       }
 
-      const traceAlmond = () => {
-        ctx.beginPath();
-        ctx.moveTo(-rx, 0);
-        ctx.quadraticCurveTo(0, -ry * 1.42, rx, 0);
-        ctx.quadraticCurveTo(0, ry * 1.42, -rx, 0);
-        ctx.closePath();
-      };
-
-      traceAlmond();
-      const irisGrad = ctx.createRadialGradient(
-        eye.lookX * rx * 0.24,
-        eye.lookY * ry * 0.22,
-        0.8,
-        0,
-        0,
-        rx * 1.06
-      );
-      irisGrad.addColorStop(0, `hsla(${56 + eye.hueShift}, 100%, 78%, ${0.99 * smoothReveal})`);
-      irisGrad.addColorStop(0.52, `hsla(${48 + eye.hueShift}, 98%, 56%, ${0.98 * smoothReveal})`);
-      irisGrad.addColorStop(0.86, `hsla(${37 + eye.hueShift}, 90%, 35%, ${0.95 * smoothReveal})`);
-      irisGrad.addColorStop(1, `hsla(${28 + eye.hueShift}, 76%, 16%, ${0.94 * smoothReveal})`);
-      ctx.fillStyle = irisGrad;
+      traceAlmondPath(ctx, rx, ry);
+      const irisKey = `${Math.round(eye.lookX * 16)}_${Math.round(eye.lookY * 16)}_${Math.round(rx * 4)}_${Math.round(ry * 4)}_${Math.round(smoothReveal * 20)}`;
+      if (eye._irisGradKey !== irisKey || !eye._irisGrad) {
+        const irisGrad = ctx.createRadialGradient(
+          eye.lookX * rx * 0.24,
+          eye.lookY * ry * 0.22,
+          0.8,
+          0,
+          0,
+          rx * 1.06
+        );
+        irisGrad.addColorStop(0, `hsla(${56 + eye.hueShift}, 100%, 78%, ${0.99 * smoothReveal})`);
+        irisGrad.addColorStop(0.52, `hsla(${48 + eye.hueShift}, 98%, 56%, ${0.98 * smoothReveal})`);
+        irisGrad.addColorStop(0.86, `hsla(${37 + eye.hueShift}, 90%, 35%, ${0.95 * smoothReveal})`);
+        irisGrad.addColorStop(1, `hsla(${28 + eye.hueShift}, 76%, 16%, ${0.94 * smoothReveal})`);
+        eye._irisGrad = irisGrad;
+        eye._irisGradKey = irisKey;
+      }
+      ctx.fillStyle = eye._irisGrad;
       ctx.fill();
 
       if (openness > 0.14) {
         ctx.save();
-        traceAlmond();
+        traceAlmondPath(ctx, rx, ry);
         ctx.clip();
 
         const px = eye.lookX * rx * 0.42;
@@ -3236,7 +3313,7 @@ function drawWatcherHole(mark) {
         ctx.restore();
       }
 
-      traceAlmond();
+      traceAlmondPath(ctx, rx, ry);
       ctx.strokeStyle = `rgba(6, 5, 10, ${0.96 * smoothReveal})`;
       ctx.lineWidth = 1.45;
       ctx.stroke();
@@ -3296,7 +3373,9 @@ function drawSingleDamageMark(targetCtx, mark) {
     targetCtx.strokeStyle = 'rgba(28, 28, 36, 0.95)';
     targetCtx.lineWidth = 1.2;
     targetCtx.beginPath();
-    mark.points.forEach((pt, idx) => {
+    const pts = mark.points;
+    for (let idx = 0; idx < pts.length; idx += 1) {
+      const pt = pts[idx];
       let vScale = 1;
       if (mark.healing) {
         const localH = clampVal(
@@ -3314,7 +3393,7 @@ function drawSingleDamageMark(targetCtx, mark) {
       } else {
         targetCtx.lineTo(px, py);
       }
-    });
+    }
     targetCtx.closePath();
     targetCtx.fill();
     targetCtx.stroke();
@@ -3853,6 +3932,37 @@ window.addEventListener('mousemove', (e) => {
   }
 });
 
+function fillPoolSlice(pool, enabled, count, out) {
+  out.length = 0;
+  if (!enabled) return out;
+  const limit = Math.min(count, pool.length);
+  for (let i = 0; i < limit; i += 1) {
+    out.push(pool[i]);
+  }
+  return out;
+}
+
+const _clickContext = {
+  fireflies: frameFireflies,
+  moths: frameMoths,
+  stickInsects: frameStickInsects,
+  centipedes: frameCentipedes,
+  gentleSpider: null,
+  acidSpider: null,
+  createdWebs: frameCreatedWebs
+};
+
+const _cleanupContext = {
+  gentleSpider: null,
+  acidSpider: null,
+  createdWebs: frameCreatedWebs,
+  fireflies: frameFireflies,
+  moths: frameMoths
+};
+
+const _conductCentipedesCtx = { centipedes: frameCentipedes };
+const _cleanupBuckets = Array.from({ length: MAX_STAG_BEETLES }, () => []);
+
 canvas.addEventListener('click', (e) => {
   const clickX = typeof e.clientX === 'number' ? e.clientX : cursorX;
   const clickY = typeof e.clientY === 'number' ? e.clientY : cursorY;
@@ -3866,7 +3976,7 @@ canvas.addEventListener('click', (e) => {
     syncUI();
   }
 
-  const activeMoths = chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : [];
+  const activeMoths = fillPoolSlice(mothsPool, chkMoth.checked, desiredMothCount, frameMoths);
   let nearestCreature = null;
   let nearestDist = Infinity;
 
@@ -3916,7 +4026,8 @@ canvas.addEventListener('click', (e) => {
 
   if (nearestCreature.id === 'firefly' && typeof nearestCreature.toggleClicked === 'function') {
     const isDancing = constellationEvent.participants.some((p) => p && p.firefly === nearestCreature);
-    nearestCreature.toggleClicked(firefliesPool);
+    fillPoolSlice(firefliesPool, chkFirefly.checked, desiredFireflyCount, frameFireflies);
+    nearestCreature.toggleClicked(frameFireflies);
     if (!isDancing && constellationEvent.phase !== 'idle') {
       const nextHue = nearestCreature.clickWaveHue ?? nearestCreature.hue;
       applyConstellationColorShift(nextHue);
@@ -3925,18 +4036,16 @@ canvas.addEventListener('click', (e) => {
   }
 
   if (typeof nearestCreature.toggleClicked === 'function') {
-    nearestCreature.toggleClicked(viewportWidth, viewportHeight, {
-      fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : [],
-      moths: activeMoths,
-      stickInsects: chkStickInsect.checked ? stickInsectsPool.slice(0, desiredStickCount) : [],
-      centipedes: chkCentipede.checked ? centipedesPool.slice(0, desiredCentipedeCount) : [],
-      gentleSpider: chkGentleSpider.checked ? gentleSpider : null,
-      acidSpider: chkAcidSpider.checked ? acidSpider : null,
-      createdWebs: collectCreatedWebs(
-        chkGentleSpider.checked ? gentleSpider : null,
-        chkAcidSpider.checked ? acidSpider : null
-      )
-    });
+    const gSpider = chkGentleSpider.checked ? gentleSpider : null;
+    const aSpider = chkAcidSpider.checked ? acidSpider : null;
+    fillPoolSlice(firefliesPool, chkFirefly.checked, desiredFireflyCount, frameFireflies);
+    fillPoolSlice(stickInsectsPool, chkStickInsect.checked, desiredStickCount, frameStickInsects);
+    fillPoolSlice(centipedesPool, chkCentipede.checked, desiredCentipedeCount, frameCentipedes);
+    collectCreatedWebs(gSpider, aSpider, frameCreatedWebs);
+    _clickContext.gentleSpider = gSpider;
+    _clickContext.acidSpider = aSpider;
+
+    nearestCreature.toggleClicked(viewportWidth, viewportHeight, _clickContext);
     if (gentleSpider.predatorMode || acidSpider.isClicked) {
       cancelSpiderEvent(false);
     }
@@ -4164,17 +4273,15 @@ btnClearWeb.addEventListener('click', () => {
   const activeAcid = (chkAcidSpider.checked || isAcidSpiderLeaving()) && !acidSpider.exitComplete
     ? acidSpider
     : null;
-  const cleanupContext = {
-    gentleSpider: activeGentle,
-    acidSpider: activeAcid,
-    createdWebs: collectCreatedWebs(activeGentle, activeAcid),
-    fireflies: chkFirefly.checked ? firefliesPool.slice(0, desiredFireflyCount) : [],
-    moths: chkMoth.checked ? mothsPool.slice(0, desiredMothCount) : []
-  };
+  collectCreatedWebs(activeGentle, activeAcid, frameCreatedWebs);
+  fillPoolSlice(firefliesPool, chkFirefly.checked, desiredFireflyCount, frameFireflies);
+  fillPoolSlice(mothsPool, chkMoth.checked, desiredMothCount, frameMoths);
+  _cleanupContext.gentleSpider = activeGentle;
+  _cleanupContext.acidSpider = activeAcid;
 
   const probeBeetle = stagBeetlesPool[0];
   const targetWebs = probeBeetle && typeof probeBeetle.collectActiveWebs === 'function'
-    ? probeBeetle.collectActiveWebs(cleanupContext, { includeHomeCornerZone: true })
+    ? probeBeetle.collectActiveWebs(_cleanupContext, { includeHomeCornerZone: true })
     : [];
 
   // 2.5. Если паутин нет — запускаем редкое дирижирование Провідниками (повторный клик в процессе запустит полёт активного Ліквідатора)
@@ -4187,9 +4294,9 @@ btnClearWeb.addEventListener('click', () => {
       chkCentipede.checked
     );
     if (canConductCentipedes) {
-      const activeCentipedes = centipedesPool.slice(0, desiredCentipedeCount);
+      fillPoolSlice(centipedesPool, true, desiredCentipedeCount, frameCentipedes);
       const startedConduct = regentMantis.tryStartCentipedeConducting(
-        { centipedes: activeCentipedes },
+        _conductCentipedesCtx,
         viewportWidth,
         viewportHeight,
         { force: true }
@@ -4213,20 +4320,22 @@ btnClearWeb.addEventListener('click', () => {
   const sweepCount = useActiveBeetles
     ? desiredStagCount
     : Math.min(MAX_STAG_BEETLES, Math.max(1, Math.ceil(targetWebs.length / 2)));
+  if (sweepCount <= 0) return;
 
-  const dispatchList = stagBeetlesPool.slice(0, sweepCount);
-  const buckets = Array.from({ length: dispatchList.length }, () => []);
+  for (let i = 0; i < sweepCount; i += 1) {
+    _cleanupBuckets[i].length = 0;
+  }
   for (let i = 0; i < targetWebs.length; i += 1) {
-    buckets[i % dispatchList.length].push(targetWebs[i]);
+    _cleanupBuckets[i % sweepCount].push(targetWebs[i]);
   }
 
-  for (let i = 0; i < dispatchList.length; i += 1) {
-    const beetle = dispatchList[i];
+  for (let i = 0; i < sweepCount; i += 1) {
+    const beetle = stagBeetlesPool[i];
     if (!beetle || typeof beetle.startCleanupSweep !== 'function') continue;
-    if (!useActiveBeetles && buckets[i].length === 0) continue;
+    if (!useActiveBeetles && _cleanupBuckets[i].length === 0) continue;
     const alreadyOnScreen = !beetle.exitComplete && (beetle.isExiting || beetle.cleanupSweepMode);
-    beetle.startCleanupSweep(viewportWidth, viewportHeight, cleanupContext, {
-      webs: buckets[i],
+    beetle.startCleanupSweep(viewportWidth, viewportHeight, _cleanupContext, {
+      webs: _cleanupBuckets[i],
       spawnFromEdge: !useActiveBeetles && !alreadyOnScreen,
       exitAfter: !useActiveBeetles
     });
