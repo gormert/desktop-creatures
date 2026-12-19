@@ -3619,24 +3619,55 @@ function isAnyCreatureNear(px, py) {
 }
 
 let ignoreMouseTimeout = null;
+let enterCreatureMouseTimeout = null;
+
+function setInteractiveZone(active) {
+  if (isInteractiveZone === active) return;
+  isInteractiveZone = active;
+  ipcRenderer.send('set-ignore-mouse', !active);
+}
 
 function updateMousePassthrough(px, py) {
-  const interactive = isAnyCreatureNear(px, py) || isPointInPanel(px, py);
-  if (interactive) {
+  const onPanel = isPointInPanel(px, py);
+  const onCreature = !onPanel && isAnyCreatureNear(px, py);
+
+  if (onPanel) {
     if (ignoreMouseTimeout !== null) {
       clearTimeout(ignoreMouseTimeout);
       ignoreMouseTimeout = null;
     }
-    if (!isInteractiveZone) {
-      isInteractiveZone = true;
-      ipcRenderer.send('set-ignore-mouse', false);
+    if (enterCreatureMouseTimeout !== null) {
+      clearTimeout(enterCreatureMouseTimeout);
+      enterCreatureMouseTimeout = null;
     }
-  } else if (isInteractiveZone && ignoreMouseTimeout === null) {
+    setInteractiveZone(true);
+    return;
+  }
+
+  if (onCreature) {
+    if (ignoreMouseTimeout !== null) {
+      clearTimeout(ignoreMouseTimeout);
+      ignoreMouseTimeout = null;
+    }
+    if (!isInteractiveZone && enterCreatureMouseTimeout === null) {
+      enterCreatureMouseTimeout = setTimeout(() => {
+        enterCreatureMouseTimeout = null;
+        setInteractiveZone(true);
+      }, 110);
+    }
+    return;
+  }
+
+  if (enterCreatureMouseTimeout !== null) {
+    clearTimeout(enterCreatureMouseTimeout);
+    enterCreatureMouseTimeout = null;
+  }
+
+  if (isInteractiveZone && ignoreMouseTimeout === null) {
     ignoreMouseTimeout = setTimeout(() => {
       ignoreMouseTimeout = null;
-      isInteractiveZone = false;
-      ipcRenderer.send('set-ignore-mouse', true);
-    }, 160);
+      setInteractiveZone(false);
+    }, 450);
   }
 }
 
@@ -3657,6 +3688,10 @@ function forceIgnoreMouse() {
   if (ignoreMouseTimeout !== null) {
     clearTimeout(ignoreMouseTimeout);
     ignoreMouseTimeout = null;
+  }
+  if (enterCreatureMouseTimeout !== null) {
+    clearTimeout(enterCreatureMouseTimeout);
+    enterCreatureMouseTimeout = null;
   }
   if (isInteractiveZone) {
     isInteractiveZone = false;
@@ -3918,16 +3953,20 @@ window.addEventListener('resize', () => {
 
 panelWrap.addEventListener('transitionend', refreshPanelRectsCache);
 
+let lastMouseHitTestMs = 0;
+
 window.addEventListener('mousemove', (e) => {
+  const now = performance.now();
   cursorX = e.clientX;
   cursorY = e.clientY;
-  lastUserActivityMs = performance.now();
+  lastUserActivityMs = now;
   cursorMoved = true;
   if (isPowerPaused && !isUserPaused && !document.hidden) {
     isPowerPaused = false;
     startLoop();
   }
-  if (!isInteractiveZone || rafId === null) {
+  if ((!isInteractiveZone || rafId === null) && now - lastMouseHitTestMs >= 45) {
+    lastMouseHitTestMs = now;
     updateMousePassthrough(cursorX, cursorY);
   }
 });

@@ -12,8 +12,8 @@
   ],
   "extraResources": [
     {
-      "from": "build/icon.ico",
-      "to": "icon.ico"
+      "from": "build/tray.ico",
+      "to": "tray.ico"
     }
   ],
   "win": {

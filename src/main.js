@@ -131,6 +131,7 @@ function createWindow() {
     }
   });
   win.setIgnoreMouseEvents(true, { forward: true });
+  lastIgnoreMouseState = true;
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   ensureAlwaysOnTop();
 
@@ -144,9 +145,14 @@ function createWindow() {
   });
 }
 
+let lastIgnoreMouseState = true;
+
 ipcMain.on('set-ignore-mouse', (event, ignore) => {
   if (!mainWindow || mainWindow.isDestroyed() || isHiddenByUser) return;
-  if (ignore) {
+  const nextIgnore = Boolean(ignore);
+  if (nextIgnore === lastIgnoreMouseState) return;
+  lastIgnoreMouseState = nextIgnore;
+  if (nextIgnore) {
     mainWindow.setIgnoreMouseEvents(true, { forward: true });
   } else {
     mainWindow.setIgnoreMouseEvents(false);
@@ -181,8 +187,8 @@ function sendUserPause(paused) {
 
 function getTrayIconPath() {
   return app.isPackaged
-    ? path.join(process.resourcesPath, 'icon.ico')
-    : path.join(__dirname, '..', 'build', 'icon.ico');
+    ? path.join(process.resourcesPath, 'tray.ico')
+    : path.join(__dirname, '..', 'build', 'tray.ico');
 }
 
 function updateTrayMenu() {
