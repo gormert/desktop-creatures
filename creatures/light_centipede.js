@@ -48,6 +48,12 @@ const MOTH_SAMPLE_PALETTE = [
   { hue: 228, sat: 64, lit: 19 },
   { hue: 255, sat: 14, lit: 8 }
 ];
+const IDLE_FIN_STROKE = 'hsla(215,10%,14%,0.55)';
+const IDLE_SEAM_STROKE = 'hsla(215,8%,22%,0.52)';
+const IDLE_SEG_FILL = 'hsla(215,8%,27%,0.46)';
+const IDLE_SEG_STROKE = 'hsla(215,10%,11%,0.68)';
+const IDLE_SPINE_STROKE = 'hsla(215,8%,7%,0.82)';
+const IDLE_ROOT_STROKE = 'hsla(215,8%,6%,0.84)';
 
 class LightCentipede {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
@@ -1639,10 +1645,17 @@ class LightCentipede {
       } else {
         const dist = this.moveHeadToward(ff.x, ff.y, 68, dt, w, h, 4.8, false, true);
         if (dist <= 28) {
+          const wasCharged = this.carriedCharge >= 0.25;
           if (typeof ff.hue === 'number') {
             this.carriedHue = lerpHue(this.carriedHue, ff.hue, 0.55);
             this.carriedCharge = clamp(this.carriedCharge + 0.30, 0.25, 1.0);
             this.timeWithoutColorSource = 0;
+          }
+          if (wasCharged && !ff.isTangled && (ff.blinkBurstTimer || 0) <= 0.1 && Math.random() < 0.4) {
+            ff.blinkBurstTimer = 0.75;
+            if (typeof ff.pulsePhase === 'number') {
+              ff.pulsePhase += normalizeAngle(this.wavePhase - ff.pulsePhase) * 0.5;
+            }
           }
           this.targetFirefly = null;
           this.chooseNextState(w, h, context);
@@ -1801,8 +1814,11 @@ class LightCentipede {
       const sat = lerp(10, 82, ch);
       const lit = lerp(28, 56, ch);
 
+      const isIdleCh = ch < 0.08;
       ctx.fillStyle = hslToString(bodyHue, sat, lit, finAlpha);
-      ctx.strokeStyle = hslToString(bodyHue, clamp(sat * 0.85, 10, 85), lerp(14, 28, ch), lerp(0.55, 0.85, ch));
+      ctx.strokeStyle = isIdleCh
+        ? IDLE_FIN_STROKE
+        : hslToString(bodyHue, clamp(sat * 0.85, 10, 85), lerp(14, 28, ch), lerp(0.55, 0.85, ch));
       ctx.lineWidth = 0.75;
 
       ctx.beginPath();
@@ -1820,8 +1836,9 @@ class LightCentipede {
       const seg = this.segments[i];
       const ch = clamp(seg.localCharge, 0, 1);
       const seamWidth = Math.min(prev.halfWidth, seg.halfWidth) * 0.58;
-      const seamHue = ch < 0.08 ? 215 : seg.localHue;
-      ctx.strokeStyle = hslToString(seamHue, lerp(8, 70, ch), lerp(22, 40, ch), lerp(0.52, 0.72, ch));
+      ctx.strokeStyle = ch < 0.08
+        ? IDLE_SEAM_STROKE
+        : hslToString(seg.localHue, lerp(8, 70, ch), lerp(22, 40, ch), lerp(0.52, 0.72, ch));
       ctx.lineWidth = Math.max(1.2, seamWidth);
       ctx.beginPath();
       ctx.moveTo(prev.x, prev.y);
@@ -1852,9 +1869,14 @@ class LightCentipede {
       const hl = seg.length * 0.5;
       const bend = seg.spineBend * 1.5;
 
-      const midHue = lerpHue(bodyHue, secondHue, 0.5);
-      const midLit = clamp((baseLit + tipLit) * 0.5, 16, 68);
-      ctx.fillStyle = hslToString(midHue, sat, midLit, baseBodyAlpha * 0.96);
+      const isIdleSeg = ch < 0.08;
+      if (isIdleSeg) {
+        ctx.fillStyle = IDLE_SEG_FILL;
+      } else {
+        const midHue = lerpHue(bodyHue, secondHue, 0.5);
+        const midLit = clamp((baseLit + tipLit) * 0.5, 16, 68);
+        ctx.fillStyle = hslToString(midHue, sat, midLit, baseBodyAlpha * 0.96);
+      }
       ctx.beginPath();
       if (i === 0) {
         ctx.moveTo(-hw * 0.85, -hl * 0.55);
@@ -1871,11 +1893,15 @@ class LightCentipede {
       }
       ctx.fill();
 
-      ctx.strokeStyle = hslToString(bodyHue, lerp(10, 60, ch), lerp(11, 22, ch), lerp(0.68, 0.88, ch));
+      ctx.strokeStyle = isIdleSeg
+        ? IDLE_SEG_STROKE
+        : hslToString(bodyHue, lerp(10, 60, ch), lerp(11, 22, ch), lerp(0.68, 0.88, ch));
       ctx.lineWidth = 0.85;
       ctx.stroke();
 
-      ctx.strokeStyle = hslToString(bodyHue, lerp(8, 50, ch), 7, lerp(0.82, 0.94, ch));
+      ctx.strokeStyle = isIdleSeg
+        ? IDLE_SPINE_STROKE
+        : hslToString(bodyHue, lerp(8, 50, ch), 7, lerp(0.82, 0.94, ch));
       ctx.lineWidth = 0.95;
       ctx.beginPath();
       ctx.moveTo(0, -hl * 0.84);
@@ -1883,7 +1909,9 @@ class LightCentipede {
       ctx.stroke();
 
       if (outAlpha >= 0.25 && i >= 1 && i <= 3 && seg.rootBranches.length > 0) {
-        ctx.strokeStyle = hslToString(bodyHue, lerp(8, 44, ch), 6, lerp(0.84, 0.95, ch));
+        ctx.strokeStyle = isIdleSeg
+          ? IDLE_ROOT_STROKE
+          : hslToString(bodyHue, lerp(8, 44, ch), 6, lerp(0.84, 0.95, ch));
         ctx.lineWidth = seg.rootBranches[0].width;
         ctx.beginPath();
         for (let b = 0; b < seg.rootBranches.length; b += 1) {

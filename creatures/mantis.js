@@ -1889,10 +1889,12 @@ class RegentMantis {
     const prevHeading = this.heading;
     let blocked = false;
 
-    // Мягкий обход паутин (как у Кристалла)
+    // Мягкий обход паутин и Кристалов (суммируем перекрытия без резких переключений)
     if (!allowEdge && Array.isArray(webZones) && webZones.length > 0 && dist > 2) {
       const dirX = steerX / dist;
       const dirY = steerY / dist;
+      let avoidX = 0;
+      let avoidY = 0;
       for (let i = 0; i < webZones.length; i += 1) {
         const z = webZones[i];
         const dxZ = this.x - z.x;
@@ -1910,10 +1912,13 @@ class RegentMantis {
           const tx = -ny * this.avoidWebDir;
           const ty = nx * this.avoidWebDir;
           const strength = clamp((softR - distZ) / (softR - safeR + 18), 0, 1.3);
-          steerX = dirX + (tx * 1.1 + nx * 0.85) * strength;
-          steerY = dirY + (ty * 1.1 + ny * 0.85) * strength;
-          break;
+          avoidX += (tx * 1.1 + nx * 0.85) * strength;
+          avoidY += (ty * 1.1 + ny * 0.85) * strength;
         }
+      }
+      if (blocked) {
+        steerX = dirX + avoidX;
+        steerY = dirY + avoidY;
       }
     }
     if (!blocked) this.avoidWebDir = 0;
@@ -2807,7 +2812,10 @@ class RegentMantis {
     } else if (this.state === 'corner_ambush') {
       // Засада в правом верхнем углу («Поза ветки»): замирает, но следит глазами и бьёт близкую моль
       const distToCorner = Math.hypot(this.homeCornerX - this.x, this.homeCornerY - this.y);
-      if (distToCorner > 22) {
+      const cornerBlocked =
+        distToCorner <= 165 &&
+        this.isTooCloseToCrystal(this.homeCornerX, this.homeCornerY, context.stickInsects, 105);
+      if (distToCorner > 22 && !cornerBlocked) {
         this.moveToward(this.homeCornerX, this.homeCornerY, 34, dt, w, h, 3.6, false, this.collectWebZones(context));
         targetLeftSpread = -0.16;
         targetRightSpread = -0.16;
@@ -2967,7 +2975,10 @@ class RegentMantis {
         targetRightReach = rightStep.reach;
       }
 
-      if (!this.tryTriggerThreat(context, cursorX, cursorY) && (dist <= 16 || this.stateTimer <= 0)) {
+      const targetBlocked =
+        dist < 145 &&
+        this.isTooCloseToCrystal(this.targetX, this.targetY, context.stickInsects, 105);
+      if (!this.tryTriggerThreat(context, cursorX, cursorY) && (dist <= 16 || targetBlocked || this.stateTimer <= 0)) {
         this.chooseNextState(w, h, context);
       }
     } else if (this.state === 'curious_cursor') {
@@ -3152,7 +3163,10 @@ class RegentMantis {
       targetRightSpread = 0.04 - Math.sin(this.walkPhase) * 0.08;
       targetLeftReach = 0.16;
       targetRightReach = 0.16;
-      if (!this.tryTriggerThreat(context, cursorX, cursorY) && (dist <= 16 || this.stateTimer <= 0)) {
+      const targetBlocked =
+        dist < 145 &&
+        this.isTooCloseToCrystal(this.targetX, this.targetY, context.stickInsects, 105);
+      if (!this.tryTriggerThreat(context, cursorX, cursorY) && (dist <= 16 || targetBlocked || this.stateTimer <= 0)) {
         this.chooseNextState(w, h, context);
       }
     } else {

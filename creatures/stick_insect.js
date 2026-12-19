@@ -1101,8 +1101,12 @@ class StickInsect {
       const dirX = steerX / dist;
       const dirY = steerY / dist;
       const pad = 48;
+      let avoidX = 0;
+      let avoidY = 0;
+      let repickedTarget = false;
 
-      for (const z of webZones) {
+      for (let i = 0; i < webZones.length; i += 1) {
+        const z = webZones[i];
         const dxZ = this.x - z.x;
         const dyZ = this.y - z.y;
         const distZ = Math.hypot(dxZ, dyZ) || 1;
@@ -1122,14 +1126,19 @@ class StickInsect {
           const tx = -ny * this.avoidWebDir;
           const ty = nx * this.avoidWebDir;
           const strength = clamp((softR - distZ) / (softR - safeR + 18), 0, 1.4);
-          steerX = dirX + (tx * 1.15 + nx * 0.9) * strength;
-          steerY = dirY + (ty * 1.15 + ny * 0.9) * strength;
+          avoidX += (tx * 1.15 + nx * 0.9) * strength;
+          avoidY += (ty * 1.15 + ny * 0.9) * strength;
 
-          if (Math.hypot(this.targetX - z.x, this.targetY - z.y) < safeR) {
+          if (!repickedTarget && Math.hypot(this.targetX - z.x, this.targetY - z.y) < safeR) {
             this.pickNextTarget(w, h, webZones);
+            repickedTarget = true;
           }
-          break;
         }
+      }
+
+      if (blocked) {
+        steerX = dirX + avoidX;
+        steerY = dirY + avoidY;
       }
     }
 
@@ -1355,9 +1364,9 @@ class StickInsect {
       avoidZones[avoidCount] = webZones[i];
       avoidCount += 1;
     }
+    const peerPool = this._peerAvoidPool;
+    let peerIdx = 0;
     if (Array.isArray(context.stickInsects)) {
-      const peerPool = this._peerAvoidPool;
-      let peerIdx = 0;
       for (let i = 0; i < context.stickInsects.length; i += 1) {
         const s = context.stickInsects[i];
         if (s && s !== this && !s.exitComplete && !s.isEntering && !s.isExiting) {
@@ -1374,6 +1383,25 @@ class StickInsect {
           peerIdx += 1;
         }
       }
+    }
+    const avoidMantis = context.mantis;
+    if (
+      avoidMantis &&
+      !avoidMantis.exitComplete &&
+      !avoidMantis.isEntering &&
+      !avoidMantis.isExiting &&
+      (avoidMantis.flightHeight || 0) <= 0.2
+    ) {
+      let slot = peerPool[peerIdx];
+      if (!slot) {
+        slot = { x: 0, y: 0, radius: 52 };
+        peerPool[peerIdx] = slot;
+      }
+      slot.x = avoidMantis.x;
+      slot.y = avoidMantis.y;
+      slot.radius = 52;
+      avoidZones[avoidCount] = slot;
+      avoidCount += 1;
     }
     avoidZones.length = avoidCount;
     const oldX = this.x;

@@ -133,6 +133,7 @@ class Spider {
     this.targetY = this.y;
     this.heading = Math.PI * 0.25;
     this.turnRateActual = 0;
+    this.avoidDir = 0;
 
     // Состояния: включён | brush_cleanup / exiting | exitComplete
     this.isEnteringFromEdge = false;
@@ -2336,45 +2337,79 @@ class Spider {
     if (canAvoid) {
       let steerX = 0;
       let steerY = 0;
+      let blocked = false;
+      let inHardZone = false;
+      const toAimX = aimX - this.x;
+      const toAimY = aimY - this.y;
+      const toAimDist = Math.hypot(toAimX, toAimY);
+      const dirX = toAimDist > 1 ? toAimX / toAimDist : Math.cos(this.heading);
+      const dirY = toAimDist > 1 ? toAimY / toAimDist : Math.sin(this.heading);
 
       if (Array.isArray(this.activeStickInsects)) {
-        for (const s of this.activeStickInsects) {
+        for (let i = 0; i < this.activeStickInsects.length; i += 1) {
+          const s = this.activeStickInsects[i];
           if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
+          const safeR = this.stickClearanceRadius;
+          const softR = safeR + 28;
           const curDist = Math.hypot(this.x - s.x, this.y - s.y);
-          const softR = this.stickClearanceRadius + 28;
           if (curDist < softR - 2) {
+            blocked = true;
+            if (curDist < safeR) inHardZone = true;
             const nx = curDist > 0.001 ? (this.x - s.x) / curDist : Math.cos(this.heading + Math.PI * 0.5);
             const ny = curDist > 0.001 ? (this.y - s.y) / curDist : Math.sin(this.heading + Math.PI * 0.5);
+            if (this.avoidDir === 0) {
+              this.avoidDir = (nx * dirY - ny * dirX) >= 0 ? 1 : -1;
+            }
+            const tx = -ny * this.avoidDir;
+            const ty = nx * this.avoidDir;
             const w = clamp((softR - curDist) / 28, 0, 1);
-            steerX += nx * w;
-            steerY += ny * w;
+            const radMul = curDist < safeR ? 0.95 : 0.45;
+            steerX += (tx * 1.15 + nx * radMul) * w;
+            steerY += (ty * 1.15 + ny * radMul) * w;
+            if (Math.hypot(this.targetX - s.x, this.targetY - s.y) < safeR + 10) {
+              this.targetX = clamp(s.x + nx * (safeR + 24), minX, maxX);
+              this.targetY = clamp(s.y + ny * (safeR + 24), minY, maxY);
+            }
           }
         }
       }
 
       if (mantisActive) {
+        const safeR = this.mantisClearanceRadius;
+        const softR = safeR + 24;
         const mDist = Math.hypot(this.x - mantis.x, this.y - mantis.y);
-        const softR = this.mantisClearanceRadius + 24;
         if (mDist < softR - 2) {
+          blocked = true;
+          if (mDist < safeR) inHardZone = true;
           const nx = mDist > 0.001 ? (this.x - mantis.x) / mDist : Math.cos(this.heading + Math.PI * 0.5);
           const ny = mDist > 0.001 ? (this.y - mantis.y) / mDist : Math.sin(this.heading + Math.PI * 0.5);
+          if (this.avoidDir === 0) {
+            this.avoidDir = (nx * dirY - ny * dirX) >= 0 ? 1 : -1;
+          }
+          const tx = -ny * this.avoidDir;
+          const ty = nx * this.avoidDir;
           const w = clamp((softR - mDist) / 24, 0, 1);
-          steerX += nx * w;
-          steerY += ny * w;
+          const radMul = mDist < safeR ? 0.95 : 0.45;
+          steerX += (tx * 1.15 + nx * radMul) * w;
+          steerY += (ty * 1.15 + ny * radMul) * w;
+          if (Math.hypot(this.targetX - mantis.x, this.targetY - mantis.y) < safeR + 10) {
+            this.targetX = clamp(mantis.x + nx * (safeR + 24), minX, maxX);
+            this.targetY = clamp(mantis.y + ny * (safeR + 24), minY, maxY);
+          }
         }
       }
 
+      if (!blocked) {
+        this.avoidDir = 0;
+      }
+
       const steerMag = Math.hypot(steerX, steerY);
-      if (steerMag > 0.08) {
-        const blend = clamp(steerMag, 0, 0.85);
+      if (steerMag > 0.05) {
+        const blend = inHardZone ? 1.0 : clamp(steerMag, 0, 0.92);
         const nx = steerX / steerMag;
         const ny = steerY / steerMag;
         aimX = lerp(aimX, this.x + nx * 120, blend);
         aimY = lerp(aimY, this.y + ny * 120, blend);
-        if (mantisActive && Math.hypot(this.targetX - mantis.x, this.targetY - mantis.y) < this.mantisClearanceRadius) {
-          this.targetX = clamp(this.x + nx * 130, minX, maxX);
-          this.targetY = clamp(this.y + ny * 130, minY, maxY);
-        }
       }
     }
     const dx = aimX - this.x;
@@ -2421,9 +2456,9 @@ class Spider {
       }
 
       const pushMag = Math.hypot(_repelAccum.pushX, _repelAccum.pushY);
-      if (pushMag > 0.05) {
-        const maxStep = Math.min(_repelAccum.maxOverlap, 78 * dt);
-        const stepOut = Math.min(maxStep, _repelAccum.maxOverlap * Math.min(1, dt * 6.0)) * clamp(pushMag, 0, 1);
+      if (pushMag > 0.05 && _repelAccum.maxOverlap > 6) {
+        const maxStep = Math.min(_repelAccum.maxOverlap - 4, 42 * dt);
+        const stepOut = Math.min(maxStep, (_repelAccum.maxOverlap - 4) * Math.min(1, dt * 3.5)) * clamp(pushMag, 0, 1);
         this.x = clamp(this.x + (_repelAccum.pushX / pushMag) * stepOut, minX, maxX);
         this.y = clamp(this.y + (_repelAccum.pushY / pushMag) * stepOut, minY, maxY);
       }
@@ -2502,12 +2537,13 @@ class Spider {
         airborneCount += 1;
       }
 
-      const driftAmp = isCalmIdle ? 1.1 : speedMag > 2.5 ? 6.0 : 2.4;
+      const moveBlend = clamp((speedMag - 2.0) / 14.0, 0, 1);
+      const driftAmp = isCalmIdle ? 1.1 : lerp(2.4, 6.0, moveBlend);
       const individualDrift =
         Math.sin(this.time * cfg.freq + cfg.phase) * driftAmp +
         Math.cos(this.time * (cfg.freq * 0.65) + cfg.phase * 1.5) * (isCalmIdle ? 0.6 : 2.0);
 
-      const stridePush = speedMag > 2.5 ? (cfg.forwardPull >= 0 ? 15.0 : -7.5) : 0;
+      const stridePush = moveBlend > 0.01 ? (cfg.forwardPull >= 0 ? 15.0 : -7.5) * moveBlend : 0;
       const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush, individualDrift, _spiderPtA);
 
       if (leg.stepping) {
@@ -2731,11 +2767,28 @@ class Spider {
       return;
     }
 
-    const orbitRadius = 8 + t.activity * 6 - t.caution * 3;
-    const orbitAngle = this.time * (0.45 + t.activity * 0.25);
-    const desiredX = this.homeX + Math.cos(orbitAngle) * Math.max(2, orbitRadius);
-    const desiredY = this.homeY + Math.sin(orbitAngle) * Math.max(2, orbitRadius);
-    this.moveToward(desiredX, desiredY, (22 + t.activity * 10) * calmSpeedScale, dt, boundsWidth, boundsHeight, 5.0, false, acidSpider);
+    const nearCrystal = this.isNearStickInsect(this.x, this.y, this.stickClearanceRadius + 32);
+    const mantis = this.activeMantis;
+    const nearMantis = Boolean(
+      mantis &&
+      !mantis.exitComplete &&
+      !mantis.isEntering &&
+      !mantis.isExiting &&
+      (mantis.flightHeight || 0) <= 0.25 &&
+      Math.hypot(this.x - mantis.x, this.y - mantis.y) < this.mantisClearanceRadius + 28
+    );
+
+    if (nearCrystal || nearMantis) {
+      const gentleLook = Math.sin(this.time * 0.5) * 0.22;
+      const desired = Math.PI * 0.25 + gentleLook;
+      this.heading = normalizeAngle(this.heading + normalizeAngle(desired - this.heading) * Math.min(1, dt * 1.5));
+    } else {
+      const orbitRadius = 8 + t.activity * 6 - t.caution * 3;
+      const orbitAngle = this.time * (0.45 + t.activity * 0.25);
+      const desiredX = this.homeX + Math.cos(orbitAngle) * Math.max(2, orbitRadius);
+      const desiredY = this.homeY + Math.sin(orbitAngle) * Math.max(2, orbitRadius);
+      this.moveToward(desiredX, desiredY, (22 + t.activity * 10) * calmSpeedScale, dt, boundsWidth, boundsHeight, 5.0, false, acidSpider);
+    }
 
     if (this.stateTimer <= 0) {
       this.recordActionOutcome('rest', true, boundsWidth, boundsHeight);

@@ -182,6 +182,7 @@ class RealisticSpider {
     this.targetY = this.y;
     this.heading = -Math.PI * 0.75;
     this.turnRateActual = 0;
+    this.avoidDir = 0;
 
     // Состояния: включён | brush_cleanup / exiting | exitComplete
     this.isEnteringFromEdge = false;
@@ -1057,9 +1058,9 @@ class RealisticSpider {
     }
 
     const pushMag = Math.hypot(_hunterRepelAccum.pushX, _hunterRepelAccum.pushY);
-    if (pushMag > 0.05) {
-      const maxStep = Math.min(_hunterRepelAccum.maxOverlap, 92 * dt);
-      const stepOut = Math.min(maxStep, _hunterRepelAccum.maxOverlap * Math.min(1, dt * 6.5)) * clamp(pushMag, 0, 1);
+    if (pushMag > 0.05 && _hunterRepelAccum.maxOverlap > 6) {
+      const maxStep = Math.min(_hunterRepelAccum.maxOverlap - 4, 48 * dt);
+      const stepOut = Math.min(maxStep, (_hunterRepelAccum.maxOverlap - 4) * Math.min(1, dt * 3.8)) * clamp(pushMag, 0, 1);
       this.x = clamp(this.x + (_hunterRepelAccum.pushX / pushMag) * stepOut, this.margin, maxW);
       this.y = clamp(this.y + (_hunterRepelAccum.pushY / pushMag) * stepOut, this.margin, safeH);
     }
@@ -1659,8 +1660,99 @@ class RealisticSpider {
     const minY = allowEdge ? -40 : this.margin;
     const maxX = allowEdge ? Math.max(40, boundsWidth + 40) : Math.max(this.margin + 10, boundsWidth - this.margin);
     const maxY = allowEdge ? Math.max(40, boundsHeight + 40) : heightSafe(boundsHeight, this.margin);
-    const dx = destX - this.x;
-    const dy = destY - this.y;
+
+    let aimX = destX;
+    let aimY = destY;
+    const canAvoid =
+      !allowEdge &&
+      this.state !== 'hunt_moth' &&
+      this.state !== 'wrap_cocoon' &&
+      this.state !== 'exiting' &&
+      this.state !== 'brush_cleanup';
+
+    if (canAvoid) {
+      let steerX = 0;
+      let steerY = 0;
+      let blocked = false;
+      let inHardZone = false;
+      const toDestX = destX - this.x;
+      const toDestY = destY - this.y;
+      const toDestDist = Math.hypot(toDestX, toDestY);
+      const dirX = toDestDist > 1 ? toDestX / toDestDist : Math.cos(this.heading);
+      const dirY = toDestDist > 1 ? toDestY / toDestDist : Math.sin(this.heading);
+
+      const stickList = Array.isArray(context.stickInsects) ? context.stickInsects : this.activeStickInsects;
+      if ((this.state === 'prowl' || this.state === 'weave') && Array.isArray(stickList)) {
+        for (let i = 0; i < stickList.length; i += 1) {
+          const s = stickList[i];
+          if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
+          const safeR = this.stickClearanceRadius;
+          const softR = safeR + 26;
+          const curDist = Math.hypot(this.x - s.x, this.y - s.y);
+          if (curDist < softR - 2) {
+            blocked = true;
+            if (curDist < safeR) inHardZone = true;
+            const nx = curDist > 0.001 ? (this.x - s.x) / curDist : Math.cos(this.heading + Math.PI * 0.5);
+            const ny = curDist > 0.001 ? (this.y - s.y) / curDist : Math.sin(this.heading + Math.PI * 0.5);
+            if (this.avoidDir === 0) {
+              this.avoidDir = (nx * dirY - ny * dirX) >= 0 ? 1 : -1;
+            }
+            const tx = -ny * this.avoidDir;
+            const ty = nx * this.avoidDir;
+            const w = clamp((softR - curDist) / 26, 0, 1);
+            const radMul = curDist < safeR ? 0.95 : 0.45;
+            steerX += (tx * 1.15 + nx * radMul) * w;
+            steerY += (ty * 1.15 + ny * radMul) * w;
+          }
+        }
+      }
+
+      const mantis = context.mantis || null;
+      if (
+        mantis &&
+        !mantis.exitComplete &&
+        !mantis.isEntering &&
+        !mantis.isExiting &&
+        (mantis.flightHeight || 0) <= 0.25 &&
+        typeof mantis.x === 'number' &&
+        typeof mantis.y === 'number'
+      ) {
+        const safeR = this.mantisClearanceRadius;
+        const softR = safeR + 24;
+        const mDist = Math.hypot(this.x - mantis.x, this.y - mantis.y);
+        if (mDist < softR - 2) {
+          blocked = true;
+          if (mDist < safeR) inHardZone = true;
+          const nx = mDist > 0.001 ? (this.x - mantis.x) / mDist : Math.cos(this.heading + Math.PI * 0.5);
+          const ny = mDist > 0.001 ? (this.y - mantis.y) / mDist : Math.sin(this.heading + Math.PI * 0.5);
+          if (this.avoidDir === 0) {
+            this.avoidDir = (nx * dirY - ny * dirX) >= 0 ? 1 : -1;
+          }
+          const tx = -ny * this.avoidDir;
+          const ty = nx * this.avoidDir;
+          const w = clamp((softR - mDist) / 24, 0, 1);
+          const radMul = mDist < safeR ? 0.95 : 0.45;
+          steerX += (tx * 1.15 + nx * radMul) * w;
+          steerY += (ty * 1.15 + ny * radMul) * w;
+        }
+      }
+
+      if (!blocked) {
+        this.avoidDir = 0;
+      }
+
+      const steerMag = Math.hypot(steerX, steerY);
+      if (steerMag > 0.05) {
+        const blend = inHardZone ? 1.0 : clamp(steerMag, 0, 0.9);
+        const nx = steerX / steerMag;
+        const ny = steerY / steerMag;
+        aimX = lerp(aimX, this.x + nx * 120, blend);
+        aimY = lerp(aimY, this.y + ny * 120, blend);
+      }
+    }
+
+    const dx = aimX - this.x;
+    const dy = aimY - this.y;
     const dist = Math.hypot(dx, dy);
 
     if (dist > 1.5) {
@@ -1675,7 +1767,7 @@ class RealisticSpider {
       this.turnRateActual = 0;
     }
 
-    return dist;
+    return Math.hypot(destX - this.x, destY - this.y);
   }
 
   updateLegPhysics(dt, speedMag, isGrabStance = false, isAmbushStill = false, isFreezeStill = false, isBurstMove = false, isBrushSweeping = false) {
@@ -1736,19 +1828,20 @@ class RealisticSpider {
         airborneCount += 1;
       }
 
-      const driftAmp = isAmbushStill ? 0.35 : speedMag > 3 ? lerp(3.4, 2.0, runBlend) : 2.0;
+      const moveBlend = clamp((speedMag - 2.0) / 14.0, 0, 1);
+      const driftAmp = isAmbushStill ? 0.35 : lerp(2.0, lerp(3.4, 2.0, runBlend), moveBlend);
       const individualDrift =
         Math.sin(this.time * cfg.freq + cfg.phase) * driftAmp +
         Math.cos(this.time * (cfg.freq * 0.63) + cfg.phase * 1.7) * (isAmbushStill ? 0.2 : 1.2);
 
       // Задние лапы тоже выносятся с положительным упреждением, чтобы делать широкий толчок назад
       const isRearPair = i >= 6;
-      const stridePush = speedMag > 3
+      const stridePush = moveBlend > 0.01
         ? (cfg.isFront
           ? lerp(8.0, 13.5, runBlend)
           : isRearPair
             ? lerp(6.5, 17.5, runBlend)
-            : lerp(6.0, 14.5, runBlend))
+            : lerp(6.0, 14.5, runBlend)) * moveBlend
         : 0;
       const spreadAdd = runBlend * (cfg.isFront ? 2.5 : isRearPair ? 4.5 : 3.5);
       const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading, _hunterPtA);
@@ -2582,11 +2675,13 @@ class RealisticSpider {
           }
         } else {
           isGrabStance = true;
-          if (this.lockedSpotX !== null && this.lockedSpotY !== null) {
-            this.x = this.lockedSpotX;
-            this.y = this.lockedSpotY;
-            this.constrainPosition(w, h, context);
-          }
+            if (this.lockedSpotX !== null && this.lockedSpotY !== null) {
+              this.x = this.lockedSpotX;
+              this.y = this.lockedSpotY;
+              this.constrainPosition(w, h, context, false, dt);
+              this.lockedSpotX = this.x;
+              this.lockedSpotY = this.y;
+            }
 
           this.weightShift = Math.sin(this.time * 3.8);
 

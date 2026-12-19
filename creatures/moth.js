@@ -381,6 +381,7 @@ fleeFromPoint(px, py) {
   spawnPollenCloud(count = 7, speedMul = 1.0) {
     const morph = this.morph || MOTH_MORPHS[0];
     const baseCol = morph.foreA || [120, 90, 160];
+    const pollenFill = `rgb(${Math.min(255, baseCol[0] + 55)}, ${Math.min(255, baseCol[1] + 55)}, ${Math.min(255, baseCol[2] + 55)})`;
     for (let i = 0; i < count; i += 1) {
       if (this.pollen.length >= 24) this.pollen.shift();
       const ang = randomBetween(0, Math.PI * 2);
@@ -393,7 +394,7 @@ fleeFromPoint(px, py) {
         r: randomBetween(1.1, 2.3),
         life: 1.0,
         decay: randomBetween(1.1, 1.8),
-        color: `${Math.min(255, baseCol[0] + 55)}, ${Math.min(255, baseCol[1] + 55)}, ${Math.min(255, baseCol[2] + 55)}`
+        color: pollenFill
       });
     }
   }
@@ -1599,11 +1600,16 @@ this.updatePollen(dt);
     // Облачко пыльцы (в мировых координатах)
     if (this.pollen && this.pollen.length > 0) {
       ctx.save();
+      let lastColor = '';
       for (let i = 0; i < this.pollen.length; i += 1) {
         const p = this.pollen[i];
         const a = clamp(p.life, 0, 1) * 0.72 * this.opacity;
         if (a <= 0.01) continue;
-        ctx.fillStyle = `rgba(${p.color}, ${a.toFixed(3)})`;
+        if (p.color !== lastColor) {
+          ctx.fillStyle = p.color;
+          lastColor = p.color;
+        }
+        ctx.globalAlpha = a;
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.r * (0.5 + 0.5 * p.life), 0, Math.PI * 2);
         ctx.fill();

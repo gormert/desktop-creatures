@@ -4,10 +4,14 @@ const {
   randomBetween,
   normalizeAngle,
   lerpHue,
+  hslToString,
   closestPointOnSegment,
   closestPointOnQuadCurve,
   getGlowSprite: getFireflyGlowSprite
 } = require('./utils.js');
+
+const FIREFLY_BODY_SOLID = 'rgba(24, 24, 30, 0.92)';
+const FIREFLY_ANTENNA_SOLID = 'rgba(210, 215, 235, 0.65)';
 
 const MAX_SOCIAL_FIREFLIES = 2;
 const MAX_FLIGHT_SPARKS = 6;
@@ -94,6 +98,10 @@ class Firefly {
     this.hornBeaconAngle = randomBetween(0, Math.PI * 2);
     this.hornBeaconDir = Math.random() < 0.5 ? 1 : -1;
     this.hornBeaconRadius = randomBetween(34, 62);
+
+    this.crystalAckTimer = 0;
+    this.crystalAckCooldown = randomBetween(8, 16);
+    this.crystalAckCheckTimer = randomBetween(0.4, 0.65);
 
     this.isTangled = false;
 this.gratitudeTarget = null;
@@ -247,6 +255,7 @@ this.gratitudeTarget = null;
     this.eventInspectTarget = null;
     this.constellationGlowBoost = 0;
     this.hornBeaconTarget = null;
+    this.crystalAckTimer = 0;
     this.mantisConduct = null;
     this.gratitudeTarget = null;
     this.gratitudeTimer = 0;
@@ -1281,6 +1290,12 @@ startGratitudeOrbit(spider) {
     if (this.tangleGraceTimer > 0) {
       this.tangleGraceTimer = Math.max(0, this.tangleGraceTimer - dt);
     }
+    if (this.crystalAckCooldown > 0) {
+      this.crystalAckCooldown = Math.max(0, this.crystalAckCooldown - dt);
+    }
+    if (this.crystalAckTimer > 0) {
+      this.crystalAckTimer = Math.max(0, this.crystalAckTimer - dt);
+    }
 
     this.updateEcosystemCuriosity(dt, fireflies, gentleSpider, w, h, context);
     this.updateClusterCommunication(dt, fireflies);
@@ -1504,6 +1519,45 @@ startGratitudeOrbit(spider) {
       }
     }
 
+    // Редкий отклик на замаскированный Кристал: короткая вспышка и мягкий пролёт по касательной без залипания
+    if (this.crystalAckTimer > 0) {
+      moveSpeed = Math.min(moveSpeed, this.speed * 0.72);
+    } else if (
+      this.crystalAckCooldown <= 0 &&
+      this.socialState === 'drift' &&
+      this.eventInspectTimer <= 0 &&
+      Array.isArray(context.stickInsects) &&
+      context.stickInsects.length > 0
+    ) {
+      this.crystalAckCheckTimer -= dt;
+      if (this.crystalAckCheckTimer <= 0) {
+        this.crystalAckCheckTimer = randomBetween(0.4, 0.65);
+        for (let i = 0; i < context.stickInsects.length; i += 1) {
+          const st = context.stickInsects[i];
+          if (!st || st.exitComplete || st.isEntering || st.isExiting || st.state !== 'deep_hide' || st.deepHideAligning) continue;
+          const clPos = typeof st.getCrystalClusterWorldCenter === 'function'
+            ? st.getCrystalClusterWorldCenter()
+            : { x: st.x, y: st.y };
+          const dx = this.x - clPos.x;
+          const dy = this.y - clPos.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 95) {
+            if (Math.random() < 0.35) {
+              this.crystalAckTimer = randomBetween(0.9, 1.3);
+              this.crystalAckCooldown = randomBetween(28, 48);
+              this.blinkBurstTimer = Math.max(this.blinkBurstTimer, 0.75);
+              const tangSign = (Math.cos(this.angle) * (-dy) + Math.sin(this.angle) * dx) >= 0 ? 1 : -1;
+              const tangAng = Math.atan2(dx * tangSign, -dy * tangSign);
+              this.angle = normalizeAngle(this.angle + normalizeAngle(tangAng - this.angle) * 0.35);
+            } else {
+              this.crystalAckCooldown = randomBetween(6, 10);
+            }
+            break;
+          }
+        }
+      }
+    }
+
     const wave = Math.sin(this.pulsePhase * 0.65) * 0.28;
     this.x += Math.cos(this.angle + wave) * moveSpeed * dt;
     this.y += Math.sin(this.angle + wave) * moveSpeed * dt;
@@ -1563,10 +1617,11 @@ startGratitudeOrbit(spider) {
 
     ctx.save();
 
-    for (const sp of this.sparks) {
+    for (let i = 0; i < this.sparks.length; i += 1) {
+      const sp = this.sparks[i];
       const alpha = clamp(sp.life, 0, 1) * smoothFade;
       if (alpha <= 0.01) continue;
-      ctx.fillStyle = `hsla(${sp.hue}, 96%, 74%, ${alpha * 0.65})`;
+      ctx.fillStyle = hslToString(sp.hue, 96, 74, alpha * 0.65);
       ctx.beginPath();
       ctx.arc(sp.x, sp.y, sp.r * (0.45 + 0.55 * alpha), 0, Math.PI * 2);
       ctx.fill();
@@ -1617,8 +1672,8 @@ startGratitudeOrbit(spider) {
     const wingTilt = 0.28 + flutter * 0.22;
     const wingAlpha = (0.34 + 0.26 * Math.abs(flutter)) * smoothFade;
 
-    ctx.fillStyle = `hsla(${this.hue}, 85%, 88%, ${wingAlpha})`;
-    ctx.strokeStyle = `rgba(245, 248, 255, ${wingAlpha * 0.85})`;
+    ctx.fillStyle = hslToString(this.hue, 85, 88, wingAlpha);
+    ctx.strokeStyle = hslToString(222, 100, 98, wingAlpha * 0.85);
     ctx.lineWidth = 0.6;
 
     ctx.beginPath();
@@ -1647,12 +1702,12 @@ startGratitudeOrbit(spider) {
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = `rgba(24, 24, 30, ${0.92 * smoothFade})`;
+    ctx.fillStyle = smoothFade >= 0.995 ? FIREFLY_BODY_SOLID : hslToString(240, 11, 11, 0.92 * smoothFade);
     ctx.beginPath();
     ctx.ellipse(0, this.radius * 0.15, this.radius * 0.46, this.radius * 0.72, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.strokeStyle = `rgba(210, 215, 235, ${0.65 * smoothFade})`;
+    ctx.strokeStyle = smoothFade >= 0.995 ? FIREFLY_ANTENNA_SOLID : hslToString(228, 38, 87, 0.65 * smoothFade);
     ctx.lineWidth = 0.75;
     ctx.lineCap = 'round';
     ctx.beginPath();
@@ -1663,7 +1718,7 @@ startGratitudeOrbit(spider) {
     ctx.stroke();
 
     const lanternR = this.radius * (0.56 + (0.22 + 0.08 * this.nearSpiderBlend + cBoost * 0.12) * pulse) * (0.35 + 0.65 * smoothFade);
-    ctx.fillStyle = `hsla(${this.hue}, 100%, ${74 + 12 * pulse}%, ${(0.76 + 0.24 * pulse) * smoothFade})`;
+    ctx.fillStyle = hslToString(this.hue, 100, 74 + 12 * pulse, (0.76 + 0.24 * pulse) * smoothFade);
     ctx.beginPath();
     ctx.ellipse(0, -this.radius * 0.68, lanternR * 0.85, lanternR * 1.15, 0, 0, Math.PI * 2);
     ctx.fill();
