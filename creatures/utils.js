@@ -34,14 +34,28 @@ function lerpHue(h1, h2, t) {
   return (((a + diff * t) % 360) + 360) % 360;
 }
 
+const _hslStringCache = new Map();
+const MAX_HSL_CACHE_SIZE = 1024;
+
 function hslToString(h, s, l, alpha = 1) {
-  const hc = (((h % 360) + 360) % 360).toFixed(1);
-  const sc = clamp(s, 0, 100).toFixed(1);
-  const lc = clamp(l, 0, 100).toFixed(1);
-  if (alpha >= 0.999) {
-    return `hsl(${hc}, ${sc}%, ${lc}%)`;
+  const hi = Math.round(((h % 360) + 360) % 360) % 360;
+  const si = Math.round(clamp(s, 0, 100));
+  const li = Math.round(clamp(l, 0, 100));
+  const ai = alpha >= 0.995 ? 100 : Math.round(clamp(alpha, 0, 1) * 100);
+  const key = (hi << 21) | (si << 14) | (li << 7) | ai;
+
+  let str = _hslStringCache.get(key);
+  if (str !== undefined) return str;
+
+  str = ai === 100
+    ? `hsl(${hi},${si}%,${li}%)`
+    : `hsla(${hi},${si}%,${li}%,${ai / 100})`;
+
+  if (_hslStringCache.size >= MAX_HSL_CACHE_SIZE) {
+    _hslStringCache.clear();
   }
-  return `hsla(${hc}, ${sc}%, ${lc}%, ${clamp(alpha, 0, 1).toFixed(3)})`;
+  _hslStringCache.set(key, str);
+  return str;
 }
 
 function hexToRgb(hex) {

@@ -3,7 +3,7 @@ const { app, BrowserWindow, ipcMain, screen, powerMonitor, Tray, Menu, nativeIma
 
 // Снижаем потребление RAM и убираем артефакты альфа-канала на других мониторах
 app.commandLine.appendSwitch('disable-http-cache');
-app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256');
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
 app.commandLine.appendSwitch('force-color-profile', 'srgb');
 
 // Убирает пропадания прозрачного окна и просадки на Windows при работе с DWM

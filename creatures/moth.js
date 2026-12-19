@@ -1545,12 +1545,15 @@ this.updatePollen(dt);
     this.wingPhase += dt * (isFeared ? 31 : 20);
 
     if (this.state === 'flutter') {
-      this.damageTimer -= dt * (isFeared ? 0.5 : 1.0) * (1 - (this.idleBlend || 0) * 0.65);
+      const calmAfterClear = (context.postClearCalmTimer || 0) > 0;
+      const calmFactor = calmAfterClear ? 0.5 : 1.0;
+      this.damageTimer -= dt * (isFeared ? 0.5 : 1.0) * (1 - (this.idleBlend || 0) * 0.65) * calmFactor;
       if (this.damageTimer <= 0) {
-        if (this.canMakeHole() && Math.random() < 0.72) {
+        const landChance = calmAfterClear ? 0.35 : 0.72;
+        if (this.canMakeHole() && Math.random() < landChance) {
           this.state = 'piercing';
           this.fearTimer = 0;
-          this.willChewOnLanding = Math.random() < 0.55;
+          this.willChewOnLanding = Math.random() < (calmAfterClear ? 0.28 : 0.55);
           this.pauseTimer = 1.0;
           return;
         }

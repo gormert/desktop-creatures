@@ -277,9 +277,13 @@ class Spider {
     this.cursorVelY = 0;
     this.cursorSpeed = 0;
     this.curiousCooldown = 0;
+    this.attentionCheckTimer = randomBetween(0.4, 0.6);
+    this.attentionCentipede = null;
 
     this.isClicked = false;
     this.time = 0;
+    this.lastWakeCascadeId = 0;
+    this.wakeDelay = 0;
 
     // Реакция на запугивание от жука-оленя
     this.stagLookTimer = 0;
@@ -2684,7 +2688,9 @@ class Spider {
     const t = this.temperament;
     const rhythm = this.getRhythmFactor();
     const calmSpeedScale = 1 - this.calmReturnBlend * 0.45;
-    this.stateTimer -= dt;
+    const isQuietHome = this.autonomyMode === 'rest' || this.autonomyMode === 'long_idle';
+    const quietScale = isQuietHome && (this.idleBlend || 0) > 0.2 ? (1 - this.idleBlend * 0.4) : 1.0;
+    this.stateTimer -= dt * quietScale;
 
     if (this.autonomyMode === 'inspect_home_web') {
       const wp = this.inspectWaypoints[this.inspectIndex];
@@ -2834,6 +2840,18 @@ class Spider {
     const w = Math.max(200, boundsWidth || context.boundsWidth || 1280);
     const h = Math.max(200, boundsHeight || context.boundsHeight || 720);
     this.idleBlend = context.idleBlend || 0;
+    if (context.wakeCascadeId && context.wakeCascadeId > this.lastWakeCascadeId) {
+      this.lastWakeCascadeId = context.wakeCascadeId;
+      if (this.state === 'home' && (this.autonomyMode === 'rest' || this.autonomyMode === 'long_idle')) {
+        this.wakeDelay = randomBetween(0.15, 0.85);
+      }
+    }
+    if (this.wakeDelay > 0) {
+      this.wakeDelay -= dt;
+      if (this.wakeDelay <= 0 && this.state === 'home' && (this.autonomyMode === 'rest' || this.autonomyMode === 'long_idle')) {
+        this.stateTimer = Math.min(this.stateTimer, 0.2);
+      }
+    }
     this.activeStickInsects = Array.isArray(context.stickInsects) ? context.stickInsects : [];
     this.activeMantis = context.mantis && !context.mantis.exitComplete ? context.mantis : null;
 
@@ -3103,6 +3121,31 @@ if (this.refusedFireflies.size > 0) {
       if (hasCursor && distToCursor > this.scareEnterRadius * 1.15 && distToCursor < 190 + t.curiosity * 90 && this.cursorSpeed < 160) {
         const ang = Math.atan2(cursorY - this.y, cursorX - this.x);
         this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * (2.5 + t.curiosity * 3)));
+      }
+    }
+
+    // Лёгкий сдвиг внимания на проплывающего рядом Провідника (редким тиком)
+    if (!this.isEnteringFromEdge && !this.predatorMode && this.state === 'home' && this.autonomyMode !== 'long_idle') {
+      this.attentionCheckTimer -= dt;
+      if (this.attentionCheckTimer <= 0) {
+        this.attentionCheckTimer = randomBetween(0.42, 0.62);
+        this.attentionCentipede = null;
+        if (Array.isArray(context.centipedes)) {
+          let bestD = 230;
+          for (let i = 0; i < context.centipedes.length; i += 1) {
+            const c = context.centipedes[i];
+            if (!c || c.exitComplete || c.isEntering || c.isExiting) continue;
+            const d = Math.hypot(c.x - this.x, c.y - this.y);
+            if (d < bestD) {
+              bestD = d;
+              this.attentionCentipede = c;
+            }
+          }
+        }
+      }
+      if (this.attentionCentipede && !this.attentionCentipede.exitComplete && Math.hypot(this.attentionCentipede.x - this.x, this.attentionCentipede.y - this.y) <= 250) {
+        const angC = Math.atan2(this.attentionCentipede.y - this.y, this.attentionCentipede.x - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(angC - this.heading) * Math.min(1, dt * 1.4));
       }
     }
 

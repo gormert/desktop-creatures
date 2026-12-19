@@ -252,6 +252,8 @@ class RegentMantis {
     this.headRelAngle = 0;
     this.headTargetRel = 0;
     this.headScanTimer = randomBetween(0.8, 2.2);
+    this.attentionCheckTimer = randomBetween(0.4, 0.6);
+    this.attentionPeer = null;
     this.swayPhase = randomBetween(0, Math.PI * 2);
     this.swayAmount = 0;
     this.wingSpreadTarget = 0;
@@ -355,6 +357,9 @@ class RegentMantis {
     this.absorbedSpotHue = this.morph.spotHue;
     this.absorbedSpotBlend = 0;
     this.avoidWebDir = 0;
+    this.yieldPauseTimer = 0;
+    this.yieldCheckTimer = randomBetween(0.35, 0.55);
+    this.yieldCooldown = 0;
     this._vortexOut = { x: 0, y: 0 };
     this._webZones = [];
     this._webZonePool = [];
@@ -887,17 +892,19 @@ class RegentMantis {
   }
 
   findNearbySpider(context = {}, maxDist = 200) {
-    const candidates = [context.gentleSpider, context.acidSpider].filter(
-      (s) =>
+    for (let i = 0; i < 2; i += 1) {
+      const s = i === 0 ? context.gentleSpider : context.acidSpider;
+      if (
         s &&
         !s.exitComplete &&
         !s.isEnteringFromEdge &&
         s.state !== 'exiting' &&
         s.state !== 'brush_cleanup' &&
-        typeof s.x === 'number'
-    );
-    for (const s of candidates) {
-      if (Math.hypot(s.x - this.x, s.y - this.y) <= maxDist) return s;
+        typeof s.x === 'number' &&
+        Math.hypot(s.x - this.x, s.y - this.y) <= maxDist
+      ) {
+        return s;
+      }
     }
     return null;
   }
@@ -2074,6 +2081,25 @@ class RegentMantis {
       this.headTargetRel = randomBetween(-0.62, 0.62);
     }
 
+    // Лёгкий сдвиг внимания на близкий Кристал (редким тиком, без смены state)
+    if (lookTarget === null && (this.state === 'corner_watch' || this.state === 'patrol')) {
+      this.attentionCheckTimer -= dt;
+      if (this.attentionCheckTimer <= 0) {
+        this.attentionCheckTimer = randomBetween(0.42, 0.62);
+        this.attentionPeer = this.findNearbyCrystal(context.stickInsects, 240);
+      }
+      const peer = this.attentionPeer;
+      if (peer && !peer.exitComplete && !peer.isExiting && Math.hypot(peer.x - this.x, peer.y - this.y) <= 260) {
+        lookTarget = peer;
+        if (typeof peer.time === 'number') {
+          const phaseDiff = normalizeAngle(peer.time * 1.4 - this.swayPhase);
+          this.swayPhase += phaseDiff * Math.min(1, dt * 0.75);
+        }
+      } else {
+        this.attentionPeer = null;
+      }
+    }
+
     if (lookTarget && typeof lookTarget.x === 'number') {
       const angToTarget = Math.atan2(lookTarget.y - this.y, lookTarget.x - this.x);
       this.headTargetRel = clamp(normalizeAngle(angToTarget - this.heading), -0.68, 0.68);
@@ -2210,6 +2236,8 @@ class RegentMantis {
     if (this.threatCooldown > 0) this.threatCooldown = Math.max(0, this.threatCooldown - dt);
     if (this.cursorCuriousCooldown > 0) this.cursorCuriousCooldown = Math.max(0, this.cursorCuriousCooldown - dt);
     if (this.soloActionCooldown > 0) this.soloActionCooldown = Math.max(0, this.soloActionCooldown - dt);
+    if (this.yieldCooldown > 0) this.yieldCooldown = Math.max(0, this.yieldCooldown - dt);
+    if (this.yieldPauseTimer > 0) this.yieldPauseTimer = Math.max(0, this.yieldPauseTimer - dt);
 
     if (this.isEntering) {
       const dist = this.moveToward(this.targetX, this.targetY, 52, dt, w, h, 3.6, true);
@@ -2865,7 +2893,27 @@ class RegentMantis {
       const webZones = this.collectWebZones(context);
       let dist = 999;
 
-      if (this.walkStyle === 'leaf_sway') {
+      // Вежливая очередь в правом верхнем углу с Кристалами
+      if (this.yieldPauseTimer <= 0 && this.yieldCooldown <= 0 && this.x >= w - 340 && this.y <= 300) {
+        this.yieldCheckTimer -= dt;
+        if (this.yieldCheckTimer <= 0) {
+          this.yieldCheckTimer = randomBetween(0.35, 0.55);
+          if (this.isTooCloseToCrystal(this.x, this.y, context.stickInsects, 145)) {
+            this.yieldPauseTimer = randomBetween(0.6, 1.2);
+            this.yieldCooldown = randomBetween(3.2, 5.2);
+          }
+        }
+      }
+
+      if (this.yieldPauseTimer > 0) {
+        plantedFourLegs = true;
+        this.armPullSurge = lerp(this.armPullSurge, 0, Math.min(1, dt * 8));
+        dist = Math.hypot(this.targetX - this.x, this.targetY - this.y);
+        targetLeftSpread = -0.14;
+        targetRightSpread = -0.14;
+        targetLeftReach = 0.04;
+        targetRightReach = 0.04;
+      } else if (this.walkStyle === 'leaf_sway') {
         // Походка «Лист на ветру»: короткие рывки с паузами и покачиванием, лапы прижаты
         if (this.leafPauseTimer > 0) {
           this.leafPauseTimer -= dt;
@@ -3774,25 +3822,29 @@ class RegentMantis {
     ctx.fill();
     ctx.stroke();
 
-    // Поперечные сегменты брюшка в тон морфы
+    // Поперечные сегменты брюшка в тон морфы (2 общих вызова вместо 14)
     const segVis = lerp(0.55, 1.0, tOpen);
+    ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 24), 0.62 * segVis);
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
     for (let s = 0; s < ABD_SEG_YS.length; s += 1) {
-    const sy = ABD_SEG_YS[s];
-    const sw = ABD_SEG_WS[s];
-      ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 24), 0.62 * segVis);
-      ctx.lineWidth = 0.8;
-      ctx.beginPath();
+      const sy = ABD_SEG_YS[s];
+      const sw = ABD_SEG_WS[s];
       ctx.moveTo(-sw, sy);
       ctx.quadraticCurveTo(0, sy - 1.3, sw, sy);
-      ctx.stroke();
+    }
+    ctx.stroke();
 
-      ctx.strokeStyle = hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 6, 22, 62), 0.34 * segVis);
-      ctx.lineWidth = 0.55;
-      ctx.beginPath();
+    ctx.strokeStyle = hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 6, 22, 62), 0.34 * segVis);
+    ctx.lineWidth = 0.55;
+    ctx.beginPath();
+    for (let s = 0; s < ABD_SEG_YS.length; s += 1) {
+      const sy = ABD_SEG_YS[s];
+      const sw = ABD_SEG_WS[s];
       ctx.moveTo(-sw * 0.82, sy + 0.75);
       ctx.quadraticCurveTo(0, sy - 0.35, sw * 0.82, sy + 0.75);
-      ctx.stroke();
     }
+    ctx.stroke();
 
     // Два острых церка на заострённом кончике брюшка
     ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 8, 6, 32), 0.92);
@@ -4132,35 +4184,46 @@ class RegentMantis {
     ctx.fill();
     ctx.stroke();
 
-    // Продольные волокна и трещинки коры на спинке (в стиле Палочника)
-    if (Array.isArray(this.pronotumRidges)) {
+    // Продольные волокна и трещинки коры на спинке (2 общих вызова вместо 14)
+    if (Array.isArray(this.pronotumRidges) && this.pronotumRidges.length > 0) {
+      const isOrchid = m.id === 'orchid_petal';
+      ctx.strokeStyle = hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 8, 24, 66), isOrchid ? 0.2 : 0.32);
+      ctx.lineWidth = 0.55;
+      ctx.beginPath();
       for (let i = 0; i < this.pronotumRidges.length; i += 1) {
         const r = this.pronotumRidges[i];
-        ctx.strokeStyle = r.isLight
-          ? hslToString(m.petalHue, m.petalSat, clamp(m.petalLit + 8, 24, 66), r.alpha * 0.72)
-          : hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 24), r.alpha * 0.85);
-        ctx.lineWidth = r.isLight ? 0.55 : 0.68;
-        ctx.beginPath();
+        if (!r.isLight) continue;
         ctx.moveTo(r.x1, r.y1);
         ctx.quadraticCurveTo(r.cx, r.cy, r.x2, r.y2);
-        ctx.stroke();
       }
+      ctx.stroke();
+
+      ctx.strokeStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit - 10, 4, 24), isOrchid ? 0.22 : 0.38);
+      ctx.lineWidth = 0.68;
+      ctx.beginPath();
+      for (let i = 0; i < this.pronotumRidges.length; i += 1) {
+        const r = this.pronotumRidges[i];
+        if (r.isLight) continue;
+        ctx.moveTo(r.x1, r.y1);
+        ctx.quadraticCurveTo(r.cx, r.cy, r.x2, r.y2);
+      }
+      ctx.stroke();
     }
 
-    // Мелкие боковые хитиновые шипы-зазубрины вдоль кромки переднеспинки
-    if (Array.isArray(this.pronotumSpines)) {
+    // Мелкие боковые хитиновые шипы-зазубрины вдоль кромки переднеспинки (1 общий вызов вместо 18)
+    if (Array.isArray(this.pronotumSpines) && this.pronotumSpines.length > 0) {
       ctx.fillStyle = hslToString(m.bodyHue, m.bodySat, clamp(m.bodyLit + 2, 10, 40), 0.92);
+      ctx.beginPath();
       for (let i = 0; i < this.pronotumSpines.length; i += 1) {
         const sp = this.pronotumSpines[i];
         const tipX = sp.baseX + sp.side * sp.len;
         const tipY = sp.baseY + sp.tilt * sp.len;
-        ctx.beginPath();
         ctx.moveTo(sp.baseX, sp.baseY + sp.width * 0.5);
         ctx.lineTo(tipX, tipY);
         ctx.lineTo(sp.baseX, sp.baseY - sp.width * 0.5);
         ctx.closePath();
-        ctx.fill();
       }
+      ctx.fill();
     }
 
     // Рельефный центральный киль вдоль всей спинки (тёмная бороздка + светлый гребень)

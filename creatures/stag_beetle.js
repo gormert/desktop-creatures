@@ -124,6 +124,9 @@ class StagBeetle {
     this.cleanupSweepMode = false;
     this.exitAfterCleanup = false;
     this.crawlWebCheckTimer = 0;
+    this.yieldPauseTimer = 0;
+    this.yieldCheckTimer = randomBetween(0.35, 0.55);
+    this.yieldCooldown = 0;
 
     this.targetX = this.x;
     this.targetY = this.y;
@@ -1767,7 +1770,25 @@ cloneWebEntry(w) {
         this.stateTimer = randomBetween(2.5, 5.0);
       }
     } else if (this.state === 'crawl_bottom') {
-      if (!this.tryTriggerSpiderThreat(dt, context)) {
+      if (this.yieldCooldown > 0) this.yieldCooldown = Math.max(0, this.yieldCooldown - dt);
+      if (this.yieldPauseTimer > 0) this.yieldPauseTimer = Math.max(0, this.yieldPauseTimer - dt);
+
+      if (this.yieldPauseTimer <= 0 && this.yieldCooldown <= 0 && this.y >= h - 140 && Array.isArray(context.centipedes)) {
+        this.yieldCheckTimer -= dt;
+        if (this.yieldCheckTimer <= 0) {
+          this.yieldCheckTimer = randomBetween(0.35, 0.55);
+          for (let i = 0; i < context.centipedes.length; i += 1) {
+            const c = context.centipedes[i];
+            if (c && !c.exitComplete && !c.isEntering && !c.isExiting && Math.hypot(c.x - this.x, c.y - this.y) <= 95) {
+              this.yieldPauseTimer = randomBetween(0.6, 1.2);
+              this.yieldCooldown = randomBetween(3.0, 5.0);
+              break;
+            }
+          }
+        }
+      }
+
+      if (!this.tryTriggerSpiderThreat(dt, context) && this.yieldPauseTimer <= 0) {
         const dist = this.moveToward(this.targetX, this.targetY, 18, dt, w, h, 2.4, false);
         if (dist <= 10 || this.stateTimer <= 0) {
           this.chooseNextAutonomousState(w, h, context);

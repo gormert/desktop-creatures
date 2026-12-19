@@ -41,6 +41,7 @@ const ARCHETYPE_PROFILES = {
 const ARCHETYPE_KEYS = Object.keys(ARCHETYPE_PROFILES);
 const TWO_PI = Math.PI * 2;
 const _feelerOut = { x: 0, y: 0 };
+const _claimedCrystals = new Set();
 const REST_PALETTE = [165, 205, 38, 282, 335, 142];
 const MOTH_SAMPLE_PALETTE = [
   { hue: 274, sat: 58, lit: 22 },
@@ -83,6 +84,8 @@ class LightCentipede {
     this.exitAlpha = 1.0;
     this.enterAlpha = 1.0;
     this.idleBlend = 0;
+    this.lastWakeCascadeId = 0;
+    this.wakeDelay = 0;
 
     // Состояния: 'patrol' | 'rest_corner' | 'rescue_move' | 'freeing' | 'social_firefly' | 'carry_light' | 'transfer_light' | 'coiling' | 'coiled' | 'uncoiling'
     this.state = 'patrol';
@@ -126,6 +129,9 @@ class LightCentipede {
     this.targetX = this.x;
     this.targetY = this.y;
     this.avoidWebDir = 0;
+    this.yieldPauseTimer = 0;
+    this.yieldCheckTimer = randomBetween(0.35, 0.55);
+    this.yieldCooldown = 0;
     this._webZones = [];
 
     // 10 сегментов (уменьшенный масштаб ~0.5x): 0 — голова, 1..9 — сегменты тела (плавники-крылья на 1..4)
@@ -134,6 +140,8 @@ class LightCentipede {
     this.wavePhase = randomBetween(0, Math.PI * 2);
     this.feelerPhase = randomBetween(0, Math.PI * 2);
     this.legWavePhase = randomBetween(0, Math.PI * 2);
+    this.attentionCheckTimer = randomBetween(0.4, 0.6);
+    this.attentionSpider = null;
 
     this.segments = this.buildSegments();
     this.wingFins = this.buildWingFins();
@@ -597,7 +605,8 @@ class LightCentipede {
   findCrystalRecipientsCluster(stickInsects, maxCount = 3, otherCentipedes = []) {
     if (!Array.isArray(stickInsects) || stickInsects.length === 0) return null;
 
-    const claimedCrystals = new Set();
+    const claimedCrystals = _claimedCrystals;
+    claimedCrystals.clear();
     if (Array.isArray(otherCentipedes)) {
       for (const other of otherCentipedes) {
         if (!other || other === this || other.exitComplete) continue;
@@ -915,9 +924,10 @@ class LightCentipede {
       return;
     }
 
-    const wPatrol = 1.15;
-    const wRestCorner = 0.42 * p.cornerRestBias;
-    const wCoil = nearCrystal ? 0 : 0.35 * p.coilBias;
+    const idle = this.idleBlend || 0;
+    const wPatrol = 1.15 * (1 - idle * 0.45);
+    const wRestCorner = 0.42 * p.cornerRestBias * (1 + idle * 1.1);
+    const wCoil = nearCrystal ? 0 : 0.35 * p.coilBias * (1 + idle * 1.35);
     const total = wPatrol + wRestCorner + wCoil;
     let roll = Math.random() * total;
 
@@ -1447,7 +1457,22 @@ class LightCentipede {
       return;
     }
 
-    this.stateTimer -= dt;
+    const isCalmPose = this.state === 'coiled' || this.state === 'rest_corner';
+    const calmTimeScale = isCalmPose && this.idleBlend > 0.2 ? (1 - this.idleBlend * 0.48) : 1.0;
+    this.stateTimer -= dt * calmTimeScale;
+
+    if (context.wakeCascadeId && context.wakeCascadeId > this.lastWakeCascadeId) {
+      this.lastWakeCascadeId = context.wakeCascadeId;
+      if (isCalmPose) {
+        this.wakeDelay = randomBetween(0.18, 0.95);
+      }
+    }
+    if (this.wakeDelay > 0) {
+      this.wakeDelay -= dt;
+      if (this.wakeDelay <= 0 && isCalmPose) {
+        this.stateTimer = Math.min(this.stateTimer, 0.12);
+      }
+    }
 
     if (this.state !== 'freeing' && this.state !== 'transfer_light' && this.state !== 'charge_beacon' && this.state !== 'rescue_move') {
       const urgentTangled = this.findTangledFirefly(context.fireflies);
@@ -1643,17 +1668,54 @@ class LightCentipede {
         this.state = 'patrol';
         this.stateTimer = randomBetween(3.0, 5.5);
       }
-    } else if (this.state === 'rest_corner') {
-      const dist = this.moveHeadToward(this.targetX, this.targetY, 46, dt, w, h, 3.8, false, true);
-      if (dist <= 16) {
-        this.enterCoil(context);
-      } else if (this.stateTimer <= 0) {
-        this.chooseNextState(w, h, context);
+    } else if (this.state === 'rest_corner' || this.state === 'patrol') {
+      if (this.yieldCooldown > 0) this.yieldCooldown = Math.max(0, this.yieldCooldown - dt);
+      if (this.yieldPauseTimer > 0) this.yieldPauseTimer = Math.max(0, this.yieldPauseTimer - dt);
+
+      if (this.yieldPauseTimer <= 0 && this.yieldCooldown <= 0 && this.y >= h - 150 && Array.isArray(context.stagBeetles)) {
+        this.yieldCheckTimer -= dt;
+        if (this.yieldCheckTimer <= 0) {
+          this.yieldCheckTimer = randomBetween(0.35, 0.55);
+          for (let i = 0; i < context.stagBeetles.length; i += 1) {
+            const b = context.stagBeetles[i];
+            if (b && !b.exitComplete && !b.isEntering && !b.isExiting && (b.flightHeight || 0) <= 0.15 && b.state !== 'edge_hide') {
+              if (Math.hypot(b.x - this.x, b.y - this.y) <= 95) {
+                this.yieldPauseTimer = randomBetween(0.6, 1.2);
+                this.yieldCooldown = randomBetween(3.0, 5.0);
+                break;
+              }
+            }
+          }
+        }
       }
-    } else {
-      const dist = this.moveHeadToward(this.targetX, this.targetY, 62, dt, w, h, 4.0, false, true);
-      if (dist <= 16 || this.stateTimer <= 0) {
-        this.chooseNextState(w, h, context);
+
+      if (this.yieldPauseTimer <= 0) {
+        const isRest = this.state === 'rest_corner';
+        const dist = this.moveHeadToward(this.targetX, this.targetY, isRest ? 46 : 62, dt, w, h, isRest ? 3.8 : 4.0, false, true);
+        if (isRest && dist <= 16) {
+          this.enterCoil(context);
+        } else if (dist <= 16 || this.stateTimer <= 0) {
+          this.chooseNextState(w, h, context);
+        }
+      }
+    }
+
+    // Лёгкий сдвиг внимания на близкого Домовика (без смены состояния)
+    if (this.state === 'patrol' || this.state === 'rest_corner') {
+      this.attentionCheckTimer -= dt;
+      if (this.attentionCheckTimer <= 0) {
+        this.attentionCheckTimer = randomBetween(0.42, 0.62);
+        const gs = context.gentleSpider;
+        this.attentionSpider =
+          gs && !gs.exitComplete && !gs.isEnteringFromEdge && gs.state !== 'scared' && Math.hypot(gs.x - this.x, gs.y - this.y) <= 220
+            ? gs
+            : null;
+      }
+      if (this.attentionSpider && !this.attentionSpider.exitComplete) {
+        const angS = Math.atan2(this.attentionSpider.y - this.y, this.attentionSpider.x - this.x);
+        const diffS = normalizeAngle(angS - this.heading);
+        this.heading = normalizeAngle(this.heading + clamp(diffS, -0.4, 0.4) * Math.min(1, dt * 0.55));
+        this.wavePhase += dt * 0.45;
       }
     }
 
@@ -1820,15 +1882,16 @@ class LightCentipede {
       ctx.quadraticCurveTo(bend * 0.35, 0, 0, hl * 0.84);
       ctx.stroke();
 
-      if (outAlpha >= 0.25 && i >= 1 && i <= 3) {
-        for (const br of seg.rootBranches) {
-          ctx.strokeStyle = hslToString(bodyHue, lerp(8, 44, ch), 6, lerp(0.84, 0.95, ch));
-          ctx.lineWidth = br.width;
-          ctx.beginPath();
+      if (outAlpha >= 0.25 && i >= 1 && i <= 3 && seg.rootBranches.length > 0) {
+        ctx.strokeStyle = hslToString(bodyHue, lerp(8, 44, ch), 6, lerp(0.84, 0.95, ch));
+        ctx.lineWidth = seg.rootBranches[0].width;
+        ctx.beginPath();
+        for (let b = 0; b < seg.rootBranches.length; b += 1) {
+          const br = seg.rootBranches[b];
           ctx.moveTo(0, br.startY);
           ctx.quadraticCurveTo(br.midX, br.midY, br.endX, br.endY);
-          ctx.stroke();
         }
+        ctx.stroke();
       }
 
       ctx.restore();

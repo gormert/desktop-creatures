@@ -928,30 +928,27 @@ class RealisticSpider {
   chooseCursorReaction(avoidPrev = false) {
     const tr = this.temperament;
 
-    const rawWeights = {
-      threat: (0.22 + tr.aggression * 0.95 + tr.vigilance * 0.45) * randomBetween(0.75, 1.35),
-      provocation: (0.20 + tr.impulsivity * 0.95 + tr.aggression * 0.55) * randomBetween(0.75, 1.35),
-      freeze: (0.20 + tr.ambush * 1.05 + tr.vigilance * 0.4) * randomBetween(0.75, 1.35),
-      irritation: (0.20 + tr.impulsivity * 0.65 + tr.aggression * 0.45 + tr.curiosity * 0.35) * randomBetween(0.75, 1.35),
-      curiosity: (0.22 + tr.curiosity * 1.05 + tr.vigilance * 0.25) * randomBetween(0.75, 1.35)
-    };
+    let wThreat = Math.max(0.01, (0.22 + tr.aggression * 0.95 + tr.vigilance * 0.45) * randomBetween(0.75, 1.35));
+    let wProvocation = Math.max(0.01, (0.20 + tr.impulsivity * 0.95 + tr.aggression * 0.55) * randomBetween(0.75, 1.35));
+    let wFreeze = Math.max(0.01, (0.20 + tr.ambush * 1.05 + tr.vigilance * 0.4) * randomBetween(0.75, 1.35));
+    let wIrritation = Math.max(0.01, (0.20 + tr.impulsivity * 0.65 + tr.aggression * 0.45 + tr.curiosity * 0.35) * randomBetween(0.75, 1.35));
+    let wCuriosity = Math.max(0.01, (0.22 + tr.curiosity * 1.05 + tr.vigilance * 0.25) * randomBetween(0.75, 1.35));
 
-    if (avoidPrev && this.cursorReaction && rawWeights[this.cursorReaction] !== undefined) {
-      rawWeights[this.cursorReaction] *= 0.15;
+    if (avoidPrev && this.cursorReaction) {
+      if (this.cursorReaction === 'threat') wThreat *= 0.15;
+      else if (this.cursorReaction === 'provocation') wProvocation *= 0.15;
+      else if (this.cursorReaction === 'freeze') wFreeze *= 0.15;
+      else if (this.cursorReaction === 'irritation') wIrritation *= 0.15;
+      else if (this.cursorReaction === 'curiosity') wCuriosity *= 0.15;
     }
 
-    const entries = Object.entries(rawWeights);
-    const total = entries.reduce((sum, [, w]) => sum + Math.max(0.01, w), 0);
+    const total = wThreat + wProvocation + wFreeze + wIrritation + wCuriosity;
     let roll = Math.random() * total;
-    let chosen = 'threat';
-
-    for (const [name, w] of entries) {
-      roll -= Math.max(0.01, w);
-      if (roll <= 0) {
-        chosen = name;
-        break;
-      }
-    }
+    let chosen = 'curiosity';
+    if ((roll -= wThreat) <= 0) chosen = 'threat';
+    else if ((roll -= wProvocation) <= 0) chosen = 'provocation';
+    else if ((roll -= wFreeze) <= 0) chosen = 'freeze';
+    else if ((roll -= wIrritation) <= 0) chosen = 'irritation';
 
     this.cursorReaction = chosen;
     this.orbitDirection = Math.random() < 0.5 ? -1 : 1;
@@ -1447,11 +1444,20 @@ class RealisticSpider {
       return;
     }
 
-    const candidateWebs = this.webs.filter((w) => w && w.progress > 0.15);
-    if (candidateWebs.length > 0) {
+    let validWebCount = 0;
+    let chosenWeb = null;
+    for (let i = 0; i < this.webs.length; i += 1) {
+      const wItem = this.webs[i];
+      if (wItem && wItem.progress > 0.15) {
+        validWebCount += 1;
+        if (Math.random() < 1 / validWebCount) {
+          chosenWeb = wItem;
+        }
+      }
+    }
+    if (chosenWeb) {
       const checkChance = clamp(0.26 + tr.vigilance * 0.34 - tr.curiosity * 0.16, 0.12, 0.68);
       if (Math.random() < checkChance) {
-        const chosenWeb = candidateWebs[Math.floor(Math.random() * candidateWebs.length)];
         const anchorPool =
           Array.isArray(chosenWeb.waypoints) && chosenWeb.waypoints.length > 0 && Math.random() < 0.65
             ? chosenWeb.waypoints[Math.floor(Math.random() * chosenWeb.waypoints.length)]

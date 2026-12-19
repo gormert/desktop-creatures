@@ -715,9 +715,10 @@ startGratitudeOrbit(spider) {
     return activeReach + 24;
   }
 
-  pickSocialRole(gentleSpider, fireflies, boundsWidth = 1280, boundsHeight = 720) {
+  pickSocialRole(gentleSpider, fireflies, boundsWidth = 1280, boundsHeight = 720, postClearCalmTimer = 0) {
+    const calmAfterClear = postClearCalmTimer > 0;
     this.socialState = 'drift';
-    this.socialTimer = randomBetween(3.5, 6.5);
+    this.socialTimer = calmAfterClear ? randomBetween(5.5, 9.5) : randomBetween(3.5, 6.5);
     this.socialTarget = null;
     this.groupHue = null;
 
@@ -740,36 +741,43 @@ startGratitudeOrbit(spider) {
     const oy = gentleSpider.cornerWeb?.y ?? 0;
 
     if (totalActive > GROUP_MIN_FIREFLIES && Array.isArray(fireflies) && Math.random() < 0.42) {
-      const peers = fireflies.filter(
-        (other) =>
+      let peerCount = 0;
+      let firstPeer = null;
+      for (let i = 0; i < fireflies.length; i += 1) {
+        const other = fireflies[i];
+        if (
           other &&
           other !== this &&
           !other.isHidden &&
           !other.isConsumed &&
           !other.isTangled &&
           other.socialState === 'flock_blink'
-      );
-      const sharedHue = peers.length > 0 && peers[0].groupHue !== null
-        ? peers[0].groupHue
+        ) {
+          if (firstPeer === null) firstPeer = other;
+          peerCount += 1;
+        }
+      }
+      const sharedHue = firstPeer && firstPeer.groupHue !== null
+        ? firstPeer.groupHue
         : Math.floor(randomBetween(0, 360));
-      const anchor = peers.length > 0 && peers[0].socialTarget
-        ? peers[0].socialTarget
-        : {
-            x: clamp(this.x + randomBetween(-55, 55), minX, maxX),
-            y: clamp(this.y + randomBetween(-55, 55), minY, maxY)
-          };
+      const anchorX = firstPeer && firstPeer.socialTarget
+        ? firstPeer.socialTarget.x
+        : clamp(this.x + randomBetween(-55, 55), minX, maxX);
+      const anchorY = firstPeer && firstPeer.socialTarget
+        ? firstPeer.socialTarget.y
+        : clamp(this.y + randomBetween(-55, 55), minY, maxY);
 
-      if (safeCornerR <= 0 || Math.hypot(anchor.x - ox, anchor.y - oy) >= safeCornerR) {
+      if (safeCornerR <= 0 || Math.hypot(anchorX - ox, anchorY - oy) >= safeCornerR) {
         this.socialState = 'flock_blink';
         this.socialTimer = randomBetween(3.0, 5.2);
         this.groupHue = sharedHue;
         if (this.clickWaveTimer <= 0) {
           this.hue = sharedHue;
         }
-        this.groupPhaseOffset = peers.length * 0.95;
+        this.groupPhaseOffset = peerCount * 0.95;
         this.socialTarget = {
-          x: clamp(anchor.x + randomBetween(-32, 32), minX, maxX),
-          y: clamp(anchor.y + randomBetween(-32, 32), minY, maxY)
+          x: clamp(anchorX + randomBetween(-32, 32), minX, maxX),
+          y: clamp(anchorY + randomBetween(-32, 32), minY, maxY)
         };
         return;
       }
@@ -780,8 +788,8 @@ startGratitudeOrbit(spider) {
       return;
     }
 
-    if (Math.random() < 0.62) {
-      this.socialCooldown = randomBetween(2.0, 4.0);
+    if (Math.random() < (calmAfterClear ? 0.84 : 0.62)) {
+      this.socialCooldown = calmAfterClear ? randomBetween(3.5, 6.0) : randomBetween(2.0, 4.0);
       return;
     }
 
@@ -1439,9 +1447,10 @@ startGratitudeOrbit(spider) {
     this.pulsePhase += dt * pulseRate;
     this.wingPhase += dt * (this.socialState === 'lantern_web' ? 38 : 58);
 
+    const postClearCalmTimer = context.postClearCalmTimer || 0;
     this.socialTimer -= dt;
     if (this.socialTimer <= 0) {
-      this.pickSocialRole(spiderActiveForSocial ? gentleSpider : null, fireflies, w, h);
+      this.pickSocialRole(spiderActiveForSocial ? gentleSpider : null, fireflies, w, h, postClearCalmTimer);
     }
 
     if (this.socialState === 'flock_blink' && this.countActiveFireflies(fireflies) <= GROUP_MIN_FIREFLIES) {
@@ -1484,14 +1493,14 @@ startGratitudeOrbit(spider) {
         this.turnTimer -= dt;
         if (this.turnTimer <= 0) {
           this.angle = normalizeAngle(this.angle + randomBetween(-1.05, 1.05));
-          this.turnTimer = randomBetween(0.4, 1.2);
+          this.turnTimer = postClearCalmTimer > 0 ? randomBetween(0.75, 1.75) : randomBetween(0.4, 1.2);
         }
       }
     } else if (!spiderActiveForSocial || !gentleSpider.predatorMode || Math.hypot(gentleSpider.x - this.x, gentleSpider.y - this.y) >= 155) {
       this.turnTimer -= dt;
       if (this.turnTimer <= 0) {
         this.angle = normalizeAngle(this.angle + randomBetween(-1.05, 1.05));
-        this.turnTimer = randomBetween(0.4, 1.2);
+        this.turnTimer = postClearCalmTimer > 0 ? randomBetween(0.75, 1.75) : randomBetween(0.4, 1.2);
       }
     }
 

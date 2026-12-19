@@ -333,6 +333,8 @@ const frameContext = {
   crystalHarmonyEvent: null,
   spiderEvent: null,
   idleBlend: 0,
+  wakeCascadeId: 0,
+  postClearCalmTimer: 0,
   webPulses: null
 };
 
@@ -356,6 +358,9 @@ let cursorMoved = false;
 let lastUserActivityMs = performance.now();
 let idleThresholdSec = randBetween(300, 420); // 5-7 минут
 let idleBlend = 0; // 0 = обычно, 1 = сонный режим
+let wasInDeepIdle = false;
+let wakeCascadeId = 0;
+let postClearCalmTimer = 0; // память экосистемы о недавней зачистке экрана (сек)
 
 // Волны вибрации от нескольких быстрых взмахов курсором по паутине
 const webPulses = [];
@@ -469,9 +474,19 @@ function trackWebSwipe(px, py, now) {
 function updateIdleAndPulses(dt, now) {
   const idleSec = (now - lastUserActivityMs) / 1000;
   const targetIdle = idleSec >= idleThresholdSec ? 1 : 0;
+  if (idleBlend >= 0.45) {
+    wasInDeepIdle = true;
+  } else if (wasInDeepIdle && targetIdle === 0) {
+    wasInDeepIdle = false;
+    wakeCascadeId += 1;
+  }
   const rate = targetIdle > idleBlend ? 0.08 : 2.2; // засыпаем плавно, просыпаемся быстро
   idleBlend += (targetIdle - idleBlend) * Math.min(1, dt * rate);
   if (idleBlend < 0.005 && targetIdle === 0) idleBlend = 0;
+
+  if (postClearCalmTimer > 0) {
+    postClearCalmTimer = Math.max(0, postClearCalmTimer - dt);
+  }
 
   for (let i = webPulses.length - 1; i >= 0; i -= 1) {
     webPulses[i].age += dt;
@@ -3825,6 +3840,8 @@ function loop(now) {
   frameContext.crystalHarmonyEvent = crystalHarmonyEvent.phase !== 'idle' ? crystalHarmonyEvent : null;
   frameContext.spiderEvent = spiderEvent.phase !== 'idle' ? spiderEvent : null;
   frameContext.idleBlend = idleBlend;
+  frameContext.wakeCascadeId = wakeCascadeId;
+  frameContext.postClearCalmTimer = postClearCalmTimer;
   frameContext.webPulses = webPulses;
 
   for (let i = 0; i < activeCreatures.length; i += 1) {
@@ -4275,6 +4292,7 @@ btnClearWeb.addEventListener('click', () => {
   const size = getViewportSize();
   viewportWidth = size.width;
   viewportHeight = size.height;
+  postClearCalmTimer = 35;
 
   // 1. Дыра «Наблюдателя» плавно закрывается, а обычные дыры несинхронно и быстро заживают
   cancelWatcherEvent(false);

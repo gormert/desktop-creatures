@@ -14,7 +14,7 @@ const TIME_WRAP = TWO_PI * 10000;
 const _stickPtA = { x: 0, y: 0 };
 const _stickPtB = { x: 0, y: 0 };
 const _stickPtC = { x: 0, y: 0 };
-const MAX_CRYSTAL_HALO_CACHE = 160;
+const MAX_CRYSTAL_HALO_CACHE = 36;
 const crystalHaloCache = new Map();
 const MOTH_DARK_PALETTE = [
   { hue: 274, sat: 58, lit: 22 }, // тёмно-фиолетовый
@@ -24,9 +24,9 @@ const MOTH_DARK_PALETTE = [
 
 function getCrystalHaloSprite(hue, sat, lit) {
   if (typeof document === 'undefined') return null;
-  const h = ((Math.round(hue / 15) * 15) % 360 + 360) % 360;
-  const s = Math.round(sat / 20) * 20;
-  const l = Math.round(lit / 12) * 12;
+  const h = ((Math.round(hue / 20) * 20) % 360 + 360) % 360;
+  const s = Math.round(sat / 25) * 25;
+  const l = Math.round(lit / 16) * 16;
   const key = `${h}_${s}_${l}`;
   let sprite = crystalHaloCache.get(key);
   if (sprite) return sprite;
@@ -50,7 +50,14 @@ function getCrystalHaloSprite(hue, sat, lit) {
 
   if (crystalHaloCache.size >= MAX_CRYSTAL_HALO_CACHE) {
     const oldestKey = crystalHaloCache.keys().next().value;
-    if (oldestKey !== undefined) crystalHaloCache.delete(oldestKey);
+    if (oldestKey !== undefined) {
+      const oldSprite = crystalHaloCache.get(oldestKey);
+      if (oldSprite) {
+        oldSprite.width = 1;
+        oldSprite.height = 1;
+      }
+      crystalHaloCache.delete(oldestKey);
+    }
   }
   crystalHaloCache.set(key, sprite);
   return sprite;
@@ -68,6 +75,8 @@ class StickInsect {
     this.vigilanceLevel = clamp(options.vigilanceLevel ?? 0.65, 0.1, 1.0);
     this.activityBlend = this.activityLevel;
     this.idleBlend = 0;
+    this.lastWakeCascadeId = 0;
+    this.wakeDelay = 0;
     this.bodyOpacity = 1.0;
 
     const w = Math.max(240, boundsWidth || 1280);
@@ -79,6 +88,9 @@ class StickInsect {
     this.angularVelocity = 0;
     this.legStrain = 0;
     this.avoidWebDir = 0;
+    this.yieldPauseTimer = 0;
+    this.yieldCheckTimer = randomBetween(0.35, 0.55);
+    this.yieldCooldown = 0;
 
     // Плавный вход и выход через нижнюю грань экрана
     this.isEntering = false;
@@ -104,6 +116,8 @@ class StickInsect {
     this.targetY = this.y;
     this.time = randomBetween(0, 20);
     this.antennaPhase = randomBetween(0, Math.PI * 2);
+    this.attentionCheckTimer = randomBetween(0.4, 0.6);
+    this.attentionMantis = null;
 
     // 6 удлинённых лап по анатомии палочника (без тремора, средние чуть вперёд)
     this.legConfigs = [
@@ -1447,7 +1461,22 @@ class StickInsect {
       return;
     }
 
-    this.stateTimer -= dt;
+    const isQuietPose = this.state === 'idle' || (this.state === 'deep_hide' && !this.deepHideAligning);
+    const quietScale = isQuietPose && this.idleBlend > 0.2 ? (1 - this.idleBlend * 0.45) : 1.0;
+    this.stateTimer -= dt * quietScale;
+
+    if (context.wakeCascadeId && context.wakeCascadeId > this.lastWakeCascadeId) {
+      this.lastWakeCascadeId = context.wakeCascadeId;
+      if (this.state === 'idle') {
+        this.wakeDelay = randomBetween(0.25, 1.1);
+      }
+    }
+    if (this.wakeDelay > 0) {
+      this.wakeDelay -= dt;
+      if (this.wakeDelay <= 0 && this.state === 'idle') {
+        this.stateTimer = Math.min(this.stateTimer, 0.15);
+      }
+    }
 
     // Плавная полупрозрачность: пока разворачивается — ещё виден, затем растворяется
     const isFullyHiding = this.state === 'deep_hide' && !this.deepHideAligning;
@@ -1457,6 +1486,27 @@ class StickInsect {
 
     const targetHideBlend = isFullyHiding ? 1.0 : 0.0;
     this.deepHideBlend = lerp(this.deepHideBlend, targetHideBlend, Math.min(1, dt * (isFullyHiding ? 1.6 : 4.2)));
+
+    if (this.yieldCooldown > 0) this.yieldCooldown = Math.max(0, this.yieldCooldown - dt);
+    if (this.yieldPauseTimer > 0) this.yieldPauseTimer = Math.max(0, this.yieldPauseTimer - dt);
+
+    const isCornerWalk =
+      (this.state === 'walk_slow' || this.state === 'walk_wary' || this.state === 'perch_approach') &&
+      this.x >= w - 340 &&
+      this.y <= 300;
+    if (isCornerWalk && this.yieldPauseTimer <= 0 && this.yieldCooldown <= 0) {
+      this.yieldCheckTimer -= dt;
+      if (this.yieldCheckTimer <= 0) {
+        this.yieldCheckTimer = randomBetween(0.35, 0.55);
+        const m = context.mantis;
+        if (m && !m.exitComplete && !m.isEntering && !m.isExiting && (m.flightHeight || 0) <= 0.2) {
+          if (Math.hypot(m.x - this.x, m.y - this.y) <= 145) {
+            this.yieldPauseTimer = randomBetween(0.6, 1.2);
+            this.yieldCooldown = randomBetween(3.2, 5.2);
+          }
+        }
+      }
+    }
 
     const pullFactor = 0.68 + 0.64 * Math.abs(Math.sin(this.pullCyclePhase));
 
@@ -1542,9 +1592,11 @@ class StickInsect {
       this.bodySurgeOffset = lerp(this.bodySurgeOffset, Math.sin(this.pullCyclePhase * 2) * 2.6, Math.min(1, dt * 5));
       this.bodySwayOffset = lerp(this.bodySwayOffset, Math.sin(this.time * 1.4) * 1.8, Math.min(1, dt * 5));
 
-      const dist = this.moveToward(this.targetX, this.targetY, 19 * pullFactor, dt, w, h, 0.8, false, avoidZones);
-      if (dist <= 12 || this.stateTimer <= 0) {
-        this.chooseAutonomousState(w, h, avoidZones);
+      if (this.yieldPauseTimer <= 0) {
+        const dist = this.moveToward(this.targetX, this.targetY, 19 * pullFactor, dt, w, h, 0.8, false, avoidZones);
+        if (dist <= 12 || this.stateTimer <= 0) {
+          this.chooseAutonomousState(w, h, avoidZones);
+        }
       }
     } else {
       this.activityBlend = lerp(this.activityBlend, this.activityLevel * 0.55, Math.min(1, dt * 2.0));
@@ -1553,6 +1605,25 @@ class StickInsect {
       this.bodySwayOffset = lerp(this.bodySwayOffset, Math.cos(this.time * 0.9) * 1.4, Math.min(1, dt * 4));
       this.angularVelocity = lerp(this.angularVelocity, 0, Math.min(1, dt * 6));
       this.turnRateActual = Math.abs(this.angularVelocity);
+
+      // Лёгкий сдвиг внимания на близкого Регента (без смены состояния)
+      this.attentionCheckTimer -= dt;
+      if (this.attentionCheckTimer <= 0) {
+        this.attentionCheckTimer = randomBetween(0.42, 0.62);
+        const m = context.mantis;
+        this.attentionMantis =
+          m && !m.exitComplete && !m.isEntering && !m.isExiting && Math.hypot(m.x - this.x, m.y - this.y) <= 250
+            ? m
+            : null;
+      }
+      if (this.attentionMantis && !this.attentionMantis.exitComplete) {
+        const angM = Math.atan2(this.attentionMantis.y - this.y, this.attentionMantis.x - this.x);
+        const diffM = normalizeAngle(angM - this.heading);
+        this.heading = normalizeAngle(this.heading + clamp(diffM, -0.35, 0.35) * Math.min(1, dt * 0.65));
+        if (typeof this.attentionMantis.swayPhase === 'number') {
+          this.bodySwayOffset = lerp(this.bodySwayOffset, Math.sin(this.attentionMantis.swayPhase) * 1.9, Math.min(1, dt * 2.2));
+        }
+      }
 
       if (this.isPointInWebZone(this.x, this.y, webZones, 30)) {
         this.state = 'walk_slow';
@@ -1621,6 +1692,11 @@ class StickInsect {
     const sc = this.scale || 1;
 
     // 1. Шесть длинных лап с естественными утолщениями, сужениями, шипами и коготками
+    const kneeFill = hslToString(64, 30, lerp(28, 38, act));
+    const ankleFill = hslToString(36, 36, lerp(24, 34, act));
+    const thornFill1 = hslToString(bodyBaseH, 32, lerp(22, 32, act));
+    const thornFill2 = hslToString(44, 32, lerp(22, 32, act));
+    const clawStroke = hslToString(30, 28, lerp(14, 22, act), 0.72);
     ctx.globalAlpha = this.bodyOpacity;
     for (let i = 0; i < this.legConfigs.length; i += 1) {
       const cfg = this.legConfigs[i];
@@ -1735,12 +1811,12 @@ class StickInsect {
       ctx.arc(joint.jointX, joint.jointY, 1.95, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = hslToString(64, 30, lerp(28, 38, act));
+      ctx.fillStyle = kneeFill;
       ctx.beginPath();
       ctx.arc(joint.jointX, joint.jointY, 1.5, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = hslToString(36, 36, lerp(24, 34, act));
+      ctx.fillStyle = ankleFill;
       ctx.beginPath();
       ctx.arc(ankleX, ankleY, 1.05, 0, Math.PI * 2);
       ctx.fill();
@@ -1762,7 +1838,7 @@ class StickInsect {
           const tx = sx + nx * th.size + (segDx / segLen) * 1.4;
           const ty = sy + ny * th.size + (segDy / segLen) * 1.4;
 
-          ctx.fillStyle = hslToString(th.seg === 1 ? bodyBaseH : 44, 32, lerp(22, 32, act));
+          ctx.fillStyle = th.seg === 1 ? thornFill1 : thornFill2;
           ctx.beginPath();
           ctx.moveTo(sx - (segDx / segLen) * 1.8, sy - (segDy / segLen) * 1.8);
           ctx.lineTo(tx, ty);
@@ -1774,7 +1850,7 @@ class StickInsect {
         // Пара острых коготков на конце лапки
         const footAng = Math.atan2(footY - ankleY, footX - ankleX);
         const clawLen = 3.6;
-        ctx.strokeStyle = hslToString(30, 28, lerp(14, 22, act), 0.72);
+        ctx.strokeStyle = clawStroke;
         ctx.lineWidth = 1.05;
         ctx.beginPath();
         ctx.moveTo(footX, footY);
@@ -1802,33 +1878,62 @@ class StickInsect {
     ctx.closePath();
     ctx.fill();
 
-    // Фактура коры: продольные волокна и тёмные трещинки
-    if (drawFineBodyDetails) {
-      for (const r of this.barkRidges) {
-        ctx.strokeStyle = r.isLight
-          ? hslToString(bodyBaseH + 10, bodyBaseS * 0.75, clamp(bodyLightL + 9, 14, 42), r.alpha)
-          : hslToString(bodyBaseH - 6, bodyBaseS * 0.9, Math.max(4, bodyBaseL - 6), r.alpha);
-        ctx.lineWidth = r.isLight ? 0.85 : 1.05;
-        ctx.beginPath();
+    // Фактура коры: продольные волокна и тёмные трещинки (2 общих вызова вместо 11)
+    if (drawFineBodyDetails && this.barkRidges.length > 0) {
+      ctx.strokeStyle = hslToString(bodyBaseH + 10, bodyBaseS * 0.75, clamp(bodyLightL + 9, 14, 42), 0.42);
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      for (let i = 0; i < this.barkRidges.length; i += 1) {
+        const r = this.barkRidges[i];
+        if (!r.isLight) continue;
         ctx.moveTo(r.x1, r.y1);
         ctx.quadraticCurveTo(r.cx, r.cy, r.x2, r.y2);
-        ctx.stroke();
       }
+      ctx.stroke();
+
+      ctx.strokeStyle = hslToString(bodyBaseH - 6, bodyBaseS * 0.9, Math.max(4, bodyBaseL - 6), 0.44);
+      ctx.lineWidth = 1.05;
+      ctx.beginPath();
+      for (let i = 0; i < this.barkRidges.length; i += 1) {
+        const r = this.barkRidges[i];
+        if (r.isLight) continue;
+        ctx.moveTo(r.x1, r.y1);
+        ctx.quadraticCurveTo(r.cx, r.cy, r.x2, r.y2);
+      }
+      ctx.stroke();
     }
 
-    // Острые хитиновые шипы по бокам и спине
-    for (const sp of this.bodySpikes) {
-      if (sp.isDorsal && !drawFineBodyDetails) continue;
-      const spikeL = clamp(bodyLightL + sp.shadeDelta, 8, 38);
-      const tipX = sp.baseX + sp.side * sp.len;
-      const tipY = sp.baseY + sp.tilt * sp.len;
-      ctx.fillStyle = hslToString(bodyBaseH + 4, bodyBaseS * 0.85, spikeL, sp.isDorsal ? 0.82 : 0.94);
+    // Острые хитиновые шипы по бокам и спине (2 общих вызова вместо 23)
+    if (this.bodySpikes.length > 0) {
+      ctx.fillStyle = hslToString(bodyBaseH + 4, bodyBaseS * 0.85, clamp(bodyLightL + 2, 8, 38), 0.94);
       ctx.beginPath();
-      ctx.moveTo(sp.baseX, sp.baseY + sp.width * 0.5);
-      ctx.lineTo(tipX, tipY);
-      ctx.lineTo(sp.baseX, sp.baseY - sp.width * 0.5);
-      ctx.closePath();
+      for (let i = 0; i < this.bodySpikes.length; i += 1) {
+        const sp = this.bodySpikes[i];
+        if (sp.isDorsal) continue;
+        const tipX = sp.baseX + sp.side * sp.len;
+        const tipY = sp.baseY + sp.tilt * sp.len;
+        ctx.moveTo(sp.baseX, sp.baseY + sp.width * 0.5);
+        ctx.lineTo(tipX, tipY);
+        ctx.lineTo(sp.baseX, sp.baseY - sp.width * 0.5);
+        ctx.closePath();
+      }
       ctx.fill();
+
+      if (drawFineBodyDetails) {
+        ctx.fillStyle = hslToString(bodyBaseH + 4, bodyBaseS * 0.85, clamp(bodyLightL + 9, 8, 38), 0.82);
+        ctx.beginPath();
+        for (let i = 0; i < this.bodySpikes.length; i += 1) {
+          const sp = this.bodySpikes[i];
+          if (!sp.isDorsal) continue;
+          const tipX = sp.baseX + sp.side * sp.len;
+          const tipY = sp.baseY + sp.tilt * sp.len;
+          ctx.moveTo(sp.baseX, sp.baseY + sp.width * 0.5);
+          ctx.lineTo(tipX, tipY);
+          ctx.lineTo(sp.baseX, sp.baseY - sp.width * 0.5);
+          ctx.closePath();
+        }
+        ctx.fill();
+      }
     }
 
     // Продольная бороздка
