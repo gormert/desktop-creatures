@@ -113,23 +113,32 @@ function solveJoint(hipX, hipY, footX, footY, len1, len2, bendSign) {
   return _jointOut;
 }
 
+const _segOut = { x: 0, y: 0, dist: 0 };
+const _quadOut = { x: 0, y: 0, dist: 0 };
+
 function closestPointOnSegment(px, py, x1, y1, x2, y2) {
   const dx = x2 - x1;
   const dy = y2 - y1;
   const lenSq = dx * dx + dy * dy;
   if (lenSq <= 0.0001) {
-    return { x: x1, y: y1, dist: Math.hypot(px - x1, py - y1) };
+    _segOut.x = x1;
+    _segOut.y = y1;
+    _segOut.dist = Math.hypot(px - x1, py - y1);
+    return _segOut;
   }
   const t = clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0, 1);
   const cx = x1 + t * dx;
   const cy = y1 + t * dy;
-  return { x: cx, y: cy, dist: Math.hypot(px - cx, py - cy) };
+  _segOut.x = cx;
+  _segOut.y = cy;
+  _segOut.dist = Math.hypot(px - cx, py - cy);
+  return _segOut;
 }
 
 function closestPointOnQuadCurve(px, py, x1, y1, cx, cy, x2, y2) {
   let bestX = x1;
   let bestY = y1;
-  let bestDist = Infinity;
+  let bestDistSq = Infinity;
   const steps = 10;
 
   for (let i = 0; i <= steps; i += 1) {
@@ -137,15 +146,20 @@ function closestPointOnQuadCurve(px, py, x1, y1, cx, cy, x2, y2) {
     const inv = 1 - t;
     const qx = inv * inv * x1 + 2 * inv * t * cx + t * t * x2;
     const qy = inv * inv * y1 + 2 * inv * t * cy + t * t * y2;
-    const d = Math.hypot(px - qx, py - qy);
-    if (d < bestDist) {
-      bestDist = d;
+    const ddx = px - qx;
+    const ddy = py - qy;
+    const dSq = ddx * ddx + ddy * ddy;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
       bestX = qx;
       bestY = qy;
     }
   }
 
-  return { x: bestX, y: bestY, dist: bestDist };
+  _quadOut.x = bestX;
+  _quadOut.y = bestY;
+  _quadOut.dist = Math.sqrt(bestDistSq);
+  return _quadOut;
 }
 
 const glowSpriteCache = new Map();

@@ -8,6 +8,7 @@ const StickInsect = require(path.join(__dirname, '..', 'creatures', 'stick_insec
 const LightCentipede = require(path.join(__dirname, '..', 'creatures', 'light_centipede.js'));
 const StagBeetle = require(path.join(__dirname, '..', 'creatures', 'stag_beetle.js'));
 const RegentMantis = require(path.join(__dirname, '..', 'creatures', 'mantis.js'));
+const EchoMoth = require(path.join(__dirname, '..', 'creatures', 'echo_moth.js'));
 const {
   getGlowSprite: getConstellationGlowSprite,
   updateWebDebris,
@@ -15,7 +16,7 @@ const {
   hasWebDebris
 } = require(path.join(__dirname, '..', 'creatures', 'utils.js'));
 
-const MAX_MOTHS = 5;
+const MAX_MOTHS = 8;
 const MAX_STICK_INSECTS = 3;
 const MAX_CENTIPEDES = 5;
 const MAX_STAG_BEETLES = 3;
@@ -118,7 +119,7 @@ const I18N = {
     fireflies: 'Вогники',
     firefliesCountTitle: 'Кількість вогників (0–10)',
     moth: 'Міль',
-    mothCountTitle: 'Кількість молі (0–5)',
+    mothCountTitle: 'Кількість молі (0–8)',
     crystal: 'Кристал',
     crystalCountTitle: 'Кількість кристалів (0–3)',
     guide: 'Провідник',
@@ -147,7 +148,7 @@ const I18N = {
     fireflies: 'Fireflies',
     firefliesCountTitle: 'Fireflies count (0–10)',
     moth: 'Moth',
-    mothCountTitle: 'Moth count (0–5)',
+    mothCountTitle: 'Moth count (0–8)',
     crystal: 'Crystal',
     crystalCountTitle: 'Crystal count (0–3)',
     guide: 'Guide',
@@ -290,6 +291,7 @@ const stagBeetlesPool = Array.from({ length: MAX_STAG_BEETLES }, () => (
   new StagBeetle(initialViewport.width, initialViewport.height)
 ));
 const regentMantis = new RegentMantis(initialViewport.width, initialViewport.height);
+const echoMoth = new EchoMoth(initialViewport.width, initialViewport.height);
 
 let viewportWidth = initialViewport.width;
 let viewportHeight = initialViewport.height;
@@ -330,6 +332,8 @@ const frameContext = {
   watcherEvent: null,
   constellationEvent: null,
   mothLightEvent: null,
+  mothPairEvent: null,
+  echoMoth: null,
   crystalHarmonyEvent: null,
   spiderEvent: null,
   idleBlend: 0,
@@ -500,6 +504,7 @@ let cachedPanelRects = [];
 let rafId = null;
 let lastTimestamp = performance.now();
 let lastRenderTimestamp = 0;
+let lastLoopPassthroughMs = 0;
 
 let nextEcosystemEventId = 1;
 let lastEcosystemEventEmitMs = 0;
@@ -647,6 +652,219 @@ function updateMothLightEvent(dt, activeMothsList, activeFirefliesList) {
       p.targetX = m.x + Math.cos(p.angle) * p.radius;
       p.targetY = m.y + Math.sin(p.angle) * (p.radius * 0.78);
     }
+  }
+}
+
+// Состояние парного танца («маятник» / спираль) двух молей разных морф в верхнем/среднем ярусе
+const mothPairEvent = {
+  phase: 'idle', // 'idle' | 'active'
+  mode: 'pendulum', // 'pendulum' | 'helix'
+  timer: 0,
+  cooldown: 40, // первый запуск чуть быстрее, далее раз в ~2 минуты
+  phaseAngle: 0,
+  centerX: 0,
+  centerY: 0,
+  driftVx: 0,
+  driftVy: 0,
+  ampX: 95,
+  ampY: 42,
+  mothA: null,
+  mothB: null,
+  targetAX: 0,
+  targetAY: 0,
+  targetBX: 0,
+  targetBY: 0
+};
+const _mothPairCandidates = [];
+
+function resetMothPairEvent(nextCooldown = null) {
+  mothPairEvent.phase = 'idle';
+  mothPairEvent.timer = 0;
+  mothPairEvent.mothA = null;
+  mothPairEvent.mothB = null;
+  if (typeof nextCooldown === 'number') {
+    mothPairEvent.cooldown = nextCooldown;
+  }
+}
+
+function isMothFreeForPairDance(m) {
+  return Boolean(
+    m &&
+    !m.isHidden &&
+    !m.isCaught &&
+    !m.isEntering &&
+    !m.isExiting &&
+    !m.exitComplete &&
+    !m.tangledInWeb &&
+    !m.mantisConduct &&
+    !m.crystalPerch &&
+    (m.fearTimer || 0) <= 0 &&
+    (m.tumbleTimer || 0) <= 0 &&
+    (m.gustTimer || 0) <= 0 &&
+    (m.fleeBoostTimer || 0) <= 0 &&
+    m.state !== 'targeted' &&
+    m.state !== 'cocooned' &&
+    m.state !== 'eliminated'
+  );
+}
+
+function isPredatorNearPoint(px, py, activeAcidSpider, activeMantis, activeGentleSpider, radius = 165) {
+  const rSq = radius * radius;
+  if (activeAcidSpider && !activeAcidSpider.exitComplete) {
+    const dx = activeAcidSpider.x - px;
+    if (Math.abs(dx) <= radius) {
+      const dy = activeAcidSpider.y - py;
+      if (Math.abs(dy) <= radius && dx * dx + dy * dy <= rSq) return true;
+    }
+  }
+  if (activeMantis && !activeMantis.exitComplete) {
+    const dx = activeMantis.x - px;
+    if (Math.abs(dx) <= radius) {
+      const dy = activeMantis.y - py;
+      if (Math.abs(dy) <= radius && dx * dx + dy * dy <= rSq) return true;
+    }
+  }
+  if (activeGentleSpider && !activeGentleSpider.exitComplete && activeGentleSpider.predatorMode) {
+    const dx = activeGentleSpider.x - px;
+    if (Math.abs(dx) <= radius) {
+      const dy = activeGentleSpider.y - py;
+      if (Math.abs(dy) <= radius && dx * dx + dy * dy <= rSq) return true;
+    }
+  }
+  return false;
+}
+
+function updateMothPairEvent(dt, activeMothsList, activeAcidSpider, activeMantis, activeGentleSpider) {
+  const watcherBusy = watcherEvent.phase !== 'idle';
+  if (watcherBusy || !Array.isArray(activeMothsList) || activeMothsList.length < 2) {
+    if (mothPairEvent.phase !== 'idle') {
+      resetMothPairEvent();
+    }
+    return;
+  }
+
+  const minX = 95;
+  const maxX = Math.max(minX + 40, viewportWidth - 95);
+  const minY = Math.max(68, viewportHeight * 0.14);
+  const maxY = Math.max(minY + 40, viewportHeight * 0.56);
+
+  if (mothPairEvent.phase === 'idle') {
+    mothPairEvent.cooldown = Math.max(0, mothPairEvent.cooldown - dt);
+    if (mothPairEvent.cooldown > 0) return;
+
+    _mothPairCandidates.length = 0;
+    for (let i = 0; i < activeMothsList.length; i += 1) {
+      const m = activeMothsList[i];
+      if (!isMothFreeForPairDance(m)) continue;
+      if (mothLightEvent.phase === 'orbiting' && mothLightEvent.targetMoth === m) continue;
+      if (isPredatorNearPoint(m.x, m.y, activeAcidSpider, activeMantis, activeGentleSpider, 185)) continue;
+      _mothPairCandidates.push(m);
+    }
+
+    if (_mothPairCandidates.length < 2) {
+      mothPairEvent.cooldown = 8;
+      return;
+    }
+
+    let pickedA = null;
+    let pickedB = null;
+    const startIdx = Math.floor(Math.random() * _mothPairCandidates.length);
+    for (let a = 0; a < _mothPairCandidates.length && !pickedB; a += 1) {
+      const mA = _mothPairCandidates[(startIdx + a) % _mothPairCandidates.length];
+      const morphA = mA.morph ? mA.morph.name : mA.morphIndex;
+      for (let b = a + 1; b < _mothPairCandidates.length; b += 1) {
+        const mB = _mothPairCandidates[(startIdx + b) % _mothPairCandidates.length];
+        const morphB = mB.morph ? mB.morph.name : mB.morphIndex;
+        if (morphA !== morphB) {
+          pickedA = mA;
+          pickedB = mB;
+          break;
+        }
+      }
+    }
+
+    if (!pickedA || !pickedB) {
+      mothPairEvent.cooldown = 20;
+      return;
+    }
+
+    mothPairEvent.phase = 'active';
+    mothPairEvent.mode = Math.random() < 0.52 ? 'pendulum' : 'helix';
+    mothPairEvent.timer = randBetween(7.0, 10.0);
+    mothPairEvent.phaseAngle = randBetween(0, Math.PI * 2);
+    mothPairEvent.centerX = clampVal((pickedA.x + pickedB.x) * 0.5, minX + 40, maxX - 40);
+    mothPairEvent.centerY = clampVal(Math.min((pickedA.y + pickedB.y) * 0.5, maxY), minY + 20, maxY - 20);
+    mothPairEvent.driftVx = (Math.random() < 0.5 ? -1 : 1) * randBetween(26, 42);
+    mothPairEvent.driftVy = randBetween(-10, 10);
+    mothPairEvent.ampX = randBetween(78, 118);
+    mothPairEvent.ampY = randBetween(34, 52);
+    mothPairEvent.mothA = pickedA;
+    mothPairEvent.mothB = pickedB;
+    mothPairEvent.targetAX = pickedA.x;
+    mothPairEvent.targetAY = pickedA.y;
+    mothPairEvent.targetBX = pickedB.x;
+    mothPairEvent.targetBY = pickedB.y;
+    return;
+  }
+
+  // Активная фаза танца
+  mothPairEvent.timer -= dt;
+  const mA = mothPairEvent.mothA;
+  const mB = mothPairEvent.mothB;
+  const pairValid = Boolean(
+    mA &&
+    mB &&
+    activeMothsList.includes(mA) &&
+    activeMothsList.includes(mB) &&
+    isMothFreeForPairDance(mA) &&
+    isMothFreeForPairDance(mB) &&
+    !(mothLightEvent.phase === 'orbiting' && (mothLightEvent.targetMoth === mA || mothLightEvent.targetMoth === mB)) &&
+    !isPredatorNearPoint(mA.x, mA.y, activeAcidSpider, activeMantis, activeGentleSpider, 165) &&
+    !isPredatorNearPoint(mB.x, mB.y, activeAcidSpider, activeMantis, activeGentleSpider, 165)
+  );
+
+  if (!pairValid || mothPairEvent.timer <= 0) {
+    resetMothPairEvent(randBetween(110, 150));
+    return;
+  }
+
+  mothPairEvent.centerX += mothPairEvent.driftVx * dt;
+  mothPairEvent.centerY += mothPairEvent.driftVy * dt;
+
+  if (mothPairEvent.centerX < minX + 45) {
+    mothPairEvent.centerX = minX + 45;
+    mothPairEvent.driftVx = Math.abs(mothPairEvent.driftVx);
+  } else if (mothPairEvent.centerX > maxX - 45) {
+    mothPairEvent.centerX = maxX - 45;
+    mothPairEvent.driftVx = -Math.abs(mothPairEvent.driftVx);
+  }
+  if (mothPairEvent.centerY < minY + 25) {
+    mothPairEvent.centerY = minY + 25;
+    mothPairEvent.driftVy = Math.abs(mothPairEvent.driftVy);
+  } else if (mothPairEvent.centerY > maxY - 25) {
+    mothPairEvent.centerY = maxY - 25;
+    mothPairEvent.driftVy = -Math.abs(mothPairEvent.driftVy);
+  }
+
+  const ph = mothPairEvent.phaseAngle;
+  if (mothPairEvent.mode === 'pendulum') {
+    mothPairEvent.phaseAngle += dt * 2.15;
+    const waveX = Math.sin(ph) * mothPairEvent.ampX;
+    const waveY = Math.sin(ph * 2.0) * (mothPairEvent.ampY * 0.72);
+    const sepY = 24;
+    mothPairEvent.targetAX = clampVal(mothPairEvent.centerX + waveX, minX, maxX);
+    mothPairEvent.targetAY = clampVal(mothPairEvent.centerY + waveY - sepY, minY, maxY);
+    mothPairEvent.targetBX = clampVal(mothPairEvent.centerX + waveX, minX, maxX);
+    mothPairEvent.targetBY = clampVal(mothPairEvent.centerY + waveY + sepY, minY, maxY);
+  } else {
+    // 'helix' — переплетающаяся спираль вокруг дрейфующего центра
+    mothPairEvent.phaseAngle += dt * 2.65;
+    const rx = 44 + Math.sin(ph * 0.5) * 14;
+    const ry = 28 + Math.cos(ph * 0.5) * 10;
+    mothPairEvent.targetAX = clampVal(mothPairEvent.centerX + Math.cos(ph) * rx, minX, maxX);
+    mothPairEvent.targetAY = clampVal(mothPairEvent.centerY + Math.sin(ph) * ry, minY, maxY);
+    mothPairEvent.targetBX = clampVal(mothPairEvent.centerX + Math.cos(ph + Math.PI) * rx, minX, maxX);
+    mothPairEvent.targetBY = clampVal(mothPairEvent.centerY + Math.sin(ph + Math.PI) * ry, minY, maxY);
   }
 }
 
@@ -1931,6 +2149,31 @@ function updateWatcherEvent(dt, activeMoths) {
 function updateDamageMarks(dt) {
   const hunterAbsent = !chkAcidSpider.checked && acidSpider.exitComplete;
 
+  // Мягкий лимит: если дыр больше 45 (например, при 8 молях), самые старые плавно затягиваются сами
+  const MAX_ACTIVE_DAMAGE_MARKS = 45;
+  if (damageMarks.length > MAX_ACTIVE_DAMAGE_MARKS) {
+    let activeStaticCount = 0;
+    for (let i = 0; i < damageMarks.length; i += 1) {
+      const m = damageMarks[i];
+      if (m && !m.isWatcherHole && !m.healing) {
+        activeStaticCount += 1;
+      }
+    }
+    if (activeStaticCount > MAX_ACTIVE_DAMAGE_MARKS) {
+      let toHeal = activeStaticCount - MAX_ACTIVE_DAMAGE_MARKS;
+      for (let i = 0; i < damageMarks.length && toHeal > 0; i += 1) {
+        const m = damageMarks[i];
+        if (!m || m.isWatcherHole || m.healing) continue;
+        m.healing = true;
+        m.healProgress = 0;
+        m.healDelay = randBetween(0.2, 1.4);
+        m.healSpeed = randBetween(1.15, 1.85);
+        staticMarksDirty = true;
+        toHeal -= 1;
+      }
+    }
+  }
+
   for (let i = damageMarks.length - 1; i >= 0; i -= 1) {
     const mark = damageMarks[i];
     if (!mark || mark.isWatcherHole) continue;
@@ -3164,6 +3407,7 @@ function resizeCanvas() {
       c.resize(viewportWidth, viewportHeight);
     }
   }
+  echoMoth.resize(viewportWidth, viewportHeight);
   refreshPanelRectsCache();
 }
 
@@ -3607,6 +3851,9 @@ function render() {
     for (let i = 0; i < bucket.length; i += 1) {
       drawCreatureBodyOnly(bucket[i]);
     }
+    if (layer === 5 && (echoMoth.isActive() || echoMoth.pollen.length > 0)) {
+      echoMoth.draw(ctx);
+    }
     if (layer === 1) {
       drawSpiderDanceHearts();
     }
@@ -3624,6 +3871,9 @@ function isPointInPanel(px, py) {
 }
 
 function isAnyCreatureNear(px, py) {
+  if (echoMoth && typeof echoMoth.isPointNear === 'function' && echoMoth.isPointNear(px, py)) {
+    return true;
+  }
   for (let i = 0; i < activeCreatures.length; i += 1) {
     const c = activeCreatures[i];
     if (c && typeof c.isPointNear === 'function' && c.isPointNear(px, py)) {
@@ -3717,6 +3967,8 @@ function forceIgnoreMouse() {
 function isSceneEmpty() {
   return (
     activeCreatures.length === 0 &&
+    !echoMoth.isActive() &&
+    echoMoth.pollen.length === 0 &&
     damageMarks.length === 0 &&
     !hasWebDebris() &&
     webPulses.length === 0 &&
@@ -3819,7 +4071,11 @@ function loop(now) {
   updateWatcherEvent(dt, frameMoths);
   updateDamageMarks(dt);
   updateConstellationEvent(dt, frameFireflies);
+  const activeMantisForFrame = ((chkMantis && chkMantis.checked) || isCreatureLeaving(regentMantis)) && !regentMantis.exitComplete
+    ? regentMantis
+    : null;
   updateMothLightEvent(dt, frameMoths, frameFireflies);
+  updateMothPairEvent(dt, frameMoths, activeAcidSpider, activeMantisForFrame, activeGentleSpider);
   updateCrystalHarmonyEvent(dt, frameStickInsects, frameFireflies, frameCentipedes);
   updateSpiderEvent(dt);
   updateIdleAndPulses(dt, now);
@@ -3830,13 +4086,13 @@ function loop(now) {
   frameContext.damageMarks = damageMarks;
   frameContext.gentleSpider = activeGentleSpider;
   frameContext.acidSpider = activeAcidSpider;
-  frameContext.mantis = ((chkMantis && chkMantis.checked) || isCreatureLeaving(regentMantis)) && !regentMantis.exitComplete
-    ? regentMantis
-    : null;
+  frameContext.mantis = activeMantisForFrame;
   frameContext.ecosystemEvent = ecosystemEvent;
   frameContext.watcherEvent = watcherEvent.phase !== 'idle' ? watcherEvent : null;
   frameContext.constellationEvent = constellationEvent.phase !== 'idle' ? constellationEvent : null;
   frameContext.mothLightEvent = mothLightEvent;
+  frameContext.mothPairEvent = mothPairEvent.phase !== 'idle' ? mothPairEvent : null;
+  frameContext.echoMoth = echoMoth.isActive() ? echoMoth : null;
   frameContext.crystalHarmonyEvent = crystalHarmonyEvent.phase !== 'idle' ? crystalHarmonyEvent : null;
   frameContext.spiderEvent = spiderEvent.phase !== 'idle' ? spiderEvent : null;
   frameContext.idleBlend = idleBlend;
@@ -3849,6 +4105,7 @@ function loop(now) {
     if (!c || typeof c.update !== 'function') continue;
     c.update(dt, cursorX, cursorY, viewportWidth, viewportHeight, frameContext);
   }
+  echoMoth.update(dt, viewportWidth, viewportHeight, frameContext);
 
   let needsExitCleanup =
     (!chkGentleSpider.checked && gentleSpider.exitComplete && activeCreatures.includes(gentleSpider)) ||
@@ -3876,7 +4133,8 @@ function loop(now) {
   }
 
   render();
-  if (cursorX > -5000 && cursorY > -5000) {
+  if (cursorX > -5000 && cursorY > -5000 && now - lastLoopPassthroughMs >= 120) {
+    lastLoopPassthroughMs = now;
     updateMousePassthrough(cursorX, cursorY);
   }
   if (isSceneEmpty()) {
@@ -4030,6 +4288,22 @@ canvas.addEventListener('click', (e) => {
   if (openMenu !== null) {
     openMenu = null;
     syncUI();
+  }
+
+  if (echoMoth && typeof echoMoth.isPointNear === 'function' && echoMoth.isPointNear(clickX, clickY)) {
+    const mantisActive = Boolean(
+      chkMantis &&
+      chkMantis.checked &&
+      !regentMantis.exitComplete &&
+      !regentMantis.isExiting &&
+      typeof regentMantis.tryStartEchoConducting === 'function'
+    );
+    if (mantisActive) {
+      regentMantis.tryStartEchoConducting({ echoMoth }, { force: true });
+    } else if (typeof echoMoth.onClickedWithoutMantis === 'function') {
+      echoMoth.onClickedWithoutMantis();
+    }
+    return;
   }
 
   const activeMoths = fillPoolSlice(mothsPool, chkMoth.checked, desiredMothCount, frameMoths);
@@ -4294,8 +4568,9 @@ btnClearWeb.addEventListener('click', () => {
   viewportHeight = size.height;
   postClearCalmTimer = 35;
 
-  // 1. Дыра «Наблюдателя» плавно закрывается, а обычные дыры несинхронно и быстро заживают
+  // 1. Дыра «Наблюдателя» плавно закрывается, нырнувшая Эхо-моль перехватывается, а обычные дыры заживают
   cancelWatcherEvent(false);
+  echoMoth.onLeafClearPressed();
   let marksChanged = false;
   for (let i = 0; i < damageMarks.length; i += 1) {
     const m = damageMarks[i];

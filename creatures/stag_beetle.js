@@ -798,18 +798,40 @@ cloneWebEntry(w) {
     this.stateTimer = 1.1;
   }
 
-  pickBottomTarget(boundsWidth, boundsHeight) {
+  pickBottomTarget(boundsWidth, boundsHeight, context = {}) {
     const w = Math.max(240, boundsWidth || 1280);
     const h = Math.max(240, boundsHeight || 720);
     this.startZoneMaxX = Math.min(300, Math.max(150, w * 0.28));
     this.bottomBandY = Math.max(80, h - randomBetween(24, 44));
 
-    // 70% времени держимся ближе к кнопке «Пуск», 30% — неспешный проход вдоль нижней грани
-    if (Math.random() < 0.7) {
-      this.targetX = randomBetween(this.startZoneMinX, this.startZoneMaxX);
-    } else {
-      this.targetX = randomBetween(this.startZoneMinX, Math.max(this.startZoneMaxX + 40, w * 0.62));
+    const peers = Array.isArray(context.stagBeetles) ? context.stagBeetles : null;
+    const minSpacing = Math.max(76, 52 * this.scale);
+    let chosenX = randomBetween(this.startZoneMinX, this.startZoneMaxX);
+
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const useStartZone = attempt < 4 ? Math.random() < 0.7 : false;
+      const candX = useStartZone
+        ? randomBetween(this.startZoneMinX, this.startZoneMaxX)
+        : randomBetween(this.startZoneMinX, Math.max(this.startZoneMaxX + 40, w * 0.62));
+
+      let crowded = false;
+      if (peers) {
+        for (let i = 0; i < peers.length; i += 1) {
+          const other = peers[i];
+          if (!other || other === this || other.exitComplete || other.isExiting || other.state === 'cleanup_exit_fly') continue;
+          const ox = other.state === 'return_bottom' || other.state === 'crawl_bottom' ? other.targetX : other.x;
+          if (Math.abs(candX - ox) < minSpacing) {
+            crowded = true;
+            break;
+          }
+        }
+      }
+
+      chosenX = candX;
+      if (!crowded) break;
     }
+
+    this.targetX = chosenX;
     this.targetY = this.bottomBandY;
   }
 
@@ -892,7 +914,7 @@ cloneWebEntry(w) {
     } else {
       this.state = 'crawl_bottom';
       this.stateTimer = randomBetween(3.5, 7.5);
-      this.pickBottomTarget(boundsWidth, boundsHeight);
+      this.pickBottomTarget(boundsWidth, boundsHeight, context);
     }
   }
 
@@ -1006,7 +1028,8 @@ cloneWebEntry(w) {
         this.state === 'entering_hide' &&
         Math.abs(normalizeAngle(-Math.PI * 0.5 - this.heading)) < 0.2;
       const strideDir = isBackingUp ? -1 : 1;
-      const stridePush = speedMag > 1.2 ? (cfg.forwardPull >= 0 ? 3.8 : 4.2) * strideDir : 0;
+      const moveBlend = clamp((speedMag - 1.5) / 10.0, 0, 1);
+      const stridePush = moveBlend > 0.01 ? (cfg.forwardPull >= 0 ? 3.8 : 4.2) * strideDir * moveBlend : 0;
       const hip = this.localToWorld(cfg.hipX, cfg.hipY, this.x, this.y, this.heading, _stagPtA);
       const ideal = this.computeIdealFoot(cfg, this.x, this.y, this.heading, stridePush, _stagPtB);
       const scaledThreshold = cfg.stepThreshold * this.scale;
@@ -1188,23 +1211,33 @@ cloneWebEntry(w) {
     for (let i = 0; i < peers.length; i += 1) {
       const other = peers[i];
       if (!other || other === this || other.exitComplete) continue;
-      if (other.state === 'wing_rush' || other.state === 'return_bottom') continue;
+      if (
+        other.state === 'wing_rush' ||
+        other.state === 'return_bottom' ||
+        other.state === 'cleanup_exit_fly' ||
+        other.state === 'edge_hide' ||
+        other.state === 'entering_hide' ||
+        other.state === 'exiting_hide' ||
+        (other.flightHeight || 0) > 0.2
+      ) {
+        continue;
+      }
 
       const dx = this.x - other.x;
       const dy = this.y - other.y;
       const dist = Math.hypot(dx, dy);
-      if (dist < minDist) {
+      if (dist < minDist - 3) {
         const nx = dist > 0.01 ? dx / dist : (this.y >= other.y ? 0.5 : -0.5);
         const ny = dist > 0.01 ? dy / dist : (this.x >= other.x ? 0.85 : -0.85);
-        const strength = (minDist - dist) / minDist;
+        const strength = clamp((minDist - 3 - dist) / minDist, 0, 1);
         pushX += nx * strength;
         pushY += ny * strength;
       }
     }
 
     const mag = Math.hypot(pushX, pushY);
-    if (mag > 0.01) {
-      const speed = 28 * Math.min(1, mag);
+    if (mag > 0.02) {
+      const speed = 16 * Math.min(1, mag);
       const minX = allowEdge ? -160 : this.margin;
       const maxX = allowEdge ? w + 120 : w - this.margin;
       const minY = this.margin;
@@ -1627,7 +1660,7 @@ cloneWebEntry(w) {
           this.beginCleanupExitFlight(w, h);
         } else {
           this.flightTargetWeb = null;
-          this.pickBottomTarget(w, h);
+          this.pickBottomTarget(w, h, context);
           this.state = 'return_bottom';
           this.stateTimer = 8.0;
         }
@@ -1637,7 +1670,7 @@ cloneWebEntry(w) {
           this.beginCleanupExitFlight(w, h);
         } else {
           this.flightTargetWeb = null;
-          this.pickBottomTarget(w, h);
+          this.pickBottomTarget(w, h, context);
           this.state = 'return_bottom';
           this.stateTimer = 8.0;
         }

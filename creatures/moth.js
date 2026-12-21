@@ -1302,6 +1302,225 @@ fleeFromPoint(px, py) {
     return true;
   }
 
+  updateEchoMothFollowBehavior(dt, cursorX, cursorY, safeW, safeH, w, h, context = {}) {
+    const em = context.echoMoth;
+    if (!em || typeof em.isVisibleForFollowers !== 'function' || !em.isVisibleForFollowers()) {
+      return false;
+    }
+
+    if (
+      this.isCaught ||
+      this.tangledInWeb ||
+      this.mantisConduct ||
+      this.state === 'targeted' ||
+      this.state === 'cocooned' ||
+      this.state === 'eliminated' ||
+      this.fearTimer > 0 ||
+      this.tumbleTimer > 0 ||
+      this.gustTimer > 0 ||
+      this.fleeBoostTimer > 0
+    ) {
+      return false;
+    }
+
+    // Не перебиваем парный танец и хоровод со светлячками
+    const mp = context.mothPairEvent;
+    if (mp && mp.phase === 'active' && (mp.mothA === this || mp.mothB === this)) {
+      return false;
+    }
+    const mEv = context.mothLightEvent;
+    if (mEv && mEv.phase === 'orbiting' && mEv.targetMoth === this) {
+      return false;
+    }
+
+    // Безопасный выход при появлении курсора или близкого Мисливця
+    const hasValidCursor = cursorX > -5000 && cursorY > -5000;
+    if (hasValidCursor) {
+      const curDx = cursorX - this.x;
+      const curDy = cursorY - this.y;
+      if (curDx * curDx + curDy * curDy <= this.fearRadius * this.fearRadius) {
+        this.fearTimer = 0.75;
+        this.angle = normalizeAngle(Math.atan2(-curDy, -curDx));
+        return false;
+      }
+    }
+    const hunter = context.acidSpider;
+    if (
+      hunter &&
+      !hunter.exitComplete &&
+      hunter.state !== 'exiting' &&
+      hunter.state !== 'brush_cleanup'
+    ) {
+      const hunterFearR = this.hunterFearRadius + 24;
+      const hDx = hunter.x - this.x;
+      const hDy = hunter.y - this.y;
+      if (hDx * hDx + hDy * hDy <= hunterFearR * hunterFearR) {
+        return false;
+      }
+    }
+
+    // Проверяем притяжение: близко к самой Эхо-моли или к её чёрной пыльце
+    const eDx = em.x - this.x;
+    const eDy = em.y - this.y;
+    let attracted = eDx * eDx + eDy * eDy <= 240 * 240;
+    if (!attracted && Array.isArray(em.pollen) && em.pollen.length > 0) {
+      const pollenR = 95;
+      const pollenRSq = pollenR * pollenR;
+      const pollenList = em.pollen;
+      for (let i = 0; i < pollenList.length; i += 1) {
+        const p = pollenList[i];
+        if (!p || p.life <= 0.15) continue;
+        const pDx = p.x - this.x;
+        if (Math.abs(pDx) > pollenR) continue;
+        const pDy = p.y - this.y;
+        if (Math.abs(pDy) > pollenR) continue;
+        if (pDx * pDx + pDy * pDy <= pollenRSq) {
+          attracted = true;
+          break;
+        }
+      }
+    }
+    if (!attracted) return false;
+
+    // Выстраиваемся «паровозиком»: каждая следующая моль держится за хвостом предыдущей
+    let leader = em;
+    let trainPos = 0;
+    const moths = context.moths;
+    if (Array.isArray(moths)) {
+      const trainR = 260;
+      const trainRSq = trainR * trainR;
+      for (let i = 0; i < moths.length; i += 1) {
+        const other = moths[i];
+        if (other === this) break;
+        if (
+          !other ||
+          other.isHidden ||
+          other.isCaught ||
+          other.tangledInWeb ||
+          other.exitComplete ||
+          other.state === 'targeted' ||
+          other.state === 'cocooned' ||
+          other.state === 'eliminated'
+        ) {
+          continue;
+        }
+        const oDx = other.x - em.x;
+        if (Math.abs(oDx) > trainR) continue;
+        const oDy = other.y - em.y;
+        if (Math.abs(oDy) > trainR) continue;
+        if (oDx * oDx + oDy * oDy <= trainRSq) {
+          leader = other;
+          trainPos += 1;
+          if (trainPos >= 5) return false;
+        }
+      }
+    }
+
+    if (this.state === 'piercing') {
+      this.state = 'flutter';
+      this.pauseTimer = 0;
+    }
+    this.crystalPerch = null;
+    this.wingFold = Math.max(0, this.wingFold - dt * 6.0);
+
+    const followGap = leader === em ? 32 : 26;
+    const leaderAng = typeof leader.angle === 'number' ? leader.angle : 0;
+    const tx = clamp(leader.x - Math.cos(leaderAng) * followGap, this.margin, safeW);
+    const ty = clamp(leader.y - Math.sin(leaderAng) * followGap, this.margin, safeH);
+
+    const dx = tx - this.x;
+    const dy = ty - this.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+
+    if (dist > 2) {
+      const desired = Math.atan2(dy, dx);
+      const turnRate = dist > 50 ? 4.8 : 6.4;
+      this.angle = normalizeAngle(
+        this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * turnRate)
+      );
+    }
+
+    const targetSpeed = dist > 55 ? this.baseSpeed * 1.45 : this.baseSpeed * 1.05;
+    this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 6.0);
+    this.wingPhase += dt * (dist > 55 ? 25 : 21);
+
+    const flutterOffset = Math.sin(this.wingPhase * 0.45) * 0.16;
+    this.x = clamp(this.x + Math.cos(this.angle + flutterOffset) * this.speed * dt, this.margin, safeW);
+    this.y = clamp(this.y + Math.sin(this.angle + flutterOffset) * this.speed * dt, this.margin, safeH);
+
+    this.avoidGentleCornerWeb(context.gentleSpider, w, h, dt);
+    this.checkCreatedWebsEntanglement(context.createdWebs, dt);
+    return true;
+  }
+
+  updateMothPairBehavior(dt, cursorX, cursorY, safeW, safeH, w, h, context = {}) {
+    const mp = context.mothPairEvent;
+    if (!mp || mp.phase !== 'active') return false;
+    const isA = mp.mothA === this;
+    const isB = mp.mothB === this;
+    if (!isA && !isB) return false;
+
+    if (
+      this.isCaught ||
+      this.tangledInWeb ||
+      this.mantisConduct ||
+      this.state === 'targeted' ||
+      this.state === 'cocooned' ||
+      this.state === 'eliminated'
+    ) {
+      return false;
+    }
+
+    // Если курсор подошёл вплотную — срываем танец и улетаем
+    const hasValidCursor = cursorX > -5000 && cursorY > -5000;
+    if (hasValidCursor) {
+      const curDx = cursorX - this.x;
+      const curDy = cursorY - this.y;
+      if (curDx * curDx + curDy * curDy <= this.fearRadius * this.fearRadius) {
+        this.fearTimer = 0.75;
+        this.angle = normalizeAngle(Math.atan2(-curDy, -curDx));
+        return false;
+      }
+    }
+
+    if (this.state === 'piercing') {
+      this.state = 'flutter';
+      this.pauseTimer = 0;
+    }
+    this.crystalPerch = null;
+    this.wingFold = Math.max(0, this.wingFold - dt * 6.0);
+
+    const tx = clamp(isA ? mp.targetAX : mp.targetBX, this.margin, safeW);
+    const ty = clamp(isA ? mp.targetAY : mp.targetBY, this.margin, safeH);
+    const dx = tx - this.x;
+    const dy = ty - this.y;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+
+    if (dist > 2) {
+      const desired = Math.atan2(dy, dx);
+      const turnRate = dist > 55 ? 5.2 : 7.0;
+      this.angle = normalizeAngle(
+        this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * turnRate)
+      );
+    }
+
+    const targetSpeed = dist > 65 ? this.baseSpeed * 1.65 : this.baseSpeed * 1.15;
+    this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 6.5);
+    this.wingPhase += dt * (dist > 65 ? 26 : 22);
+
+    const flutterOffset = Math.sin(this.wingPhase * 0.45) * 0.14;
+    this.x = clamp(this.x + Math.cos(this.angle + flutterOffset) * this.speed * dt, this.margin, safeW);
+    this.y = clamp(this.y + Math.sin(this.angle + flutterOffset) * this.speed * dt, this.margin, safeH);
+
+    this.avoidGentleCornerWeb(context.gentleSpider, w, h, dt);
+    this.checkCreatedWebsEntanglement(context.createdWebs, dt);
+
+    if (Math.random() < dt * 0.85) {
+      this.spawnPollenCloud(2, 0.75);
+    }
+    return true;
+  }
+
   update(dt, cursorX, cursorY, boundsWidth = 1280, boundsHeight = 720, context = {}) {
     if (this.exitComplete) return;
     if (this.respawnTimer > 0) {
@@ -1427,16 +1646,34 @@ this.updatePollen(dt);
 
     // Поймана Регентом: слабое трепетание, плавное уменьшение и исчезновение в лапах
     if (this.isCaught) {
-      this.mantisConduct = null;
-      this.crystalPerch = null;
-      const prog = clamp(this.eatProgress || 0, 0, 1);
-      this.wingPhase += dt * lerp(26, 8, prog);
-      this.wingFold = lerp(0.25, 0.85, prog);
-      this.opacity = clamp(1 - Math.pow(prog, 1.5), 0, 1);
-      if (Math.random() < dt * 3.5) {
-        this.spawnPollenCloud(1, 0.55);
+      const mantisHoldingMe = Boolean(
+        context.mantis &&
+        !context.mantis.exitComplete &&
+        context.mantis.state === 'eating_moth' &&
+        context.mantis.caughtMoth === this
+      );
+      if (!mantisHoldingMe) {
+        const wasNearlyEaten = (this.eatProgress || 0) >= 0.65;
+        this.isCaught = false;
+        this.eatProgress = 0;
+        if (wasNearlyEaten) {
+          this.beginRespawnHide(w, h, activeDamageMarks);
+          return;
+        }
+        this.opacity = 1;
+        this.wingFold = 0;
+      } else {
+        this.mantisConduct = null;
+        this.crystalPerch = null;
+        const prog = clamp(this.eatProgress || 0, 0, 1);
+        this.wingPhase += dt * lerp(26, 8, prog);
+        this.wingFold = lerp(0.25, 0.85, prog);
+        this.opacity = clamp(1 - Math.pow(prog, 1.5), 0, 1);
+        if (Math.random() < dt * 3.5) {
+          this.spawnPollenCloud(1, 0.55);
+        }
+        return;
       }
-      return;
     }
 
     this.syncTargetedStateWithHunter(context.acidSpider);
@@ -1497,6 +1734,14 @@ this.updatePollen(dt);
 
     if (this.updateMantisConductBehavior(dt, safeW, safeH, context)) {
       this.crystalPerch = null;
+      return;
+    }
+
+    if (this.updateMothPairBehavior(dt, cursorX, cursorY, safeW, safeH, w, h, context)) {
+      return;
+    }
+
+    if (this.updateEchoMothFollowBehavior(dt, cursorX, cursorY, safeW, safeH, w, h, context)) {
       return;
     }
 

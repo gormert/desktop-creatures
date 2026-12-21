@@ -41,7 +41,9 @@ function clearPendingTimers() {
 function fitWindowToPrimaryDisplay() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const { x, y, width, height } = screen.getPrimaryDisplay().workArea;
+  mainWindow.setResizable(true);
   mainWindow.setBounds({ x, y, width, height });
+  mainWindow.setResizable(false);
   ensureAlwaysOnTop();
 }
 
@@ -106,6 +108,11 @@ function createWindow() {
     alwaysOnTop: true,
     skipTaskbar: true,
     focusable: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
     webPreferences: {
       nodeIntegration: true,
       contextIsolation: false,

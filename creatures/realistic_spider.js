@@ -247,6 +247,7 @@ class RealisticSpider {
     this.curiosityGreenBlend = 0;
     this.ambushYellowBlend = 0;
     this.autoHuntCooldown = 0;
+    this.mothScanTimer = 0;
 
     this.state = 'prowl';
     this.previousState = 'prowl';
@@ -278,6 +279,7 @@ class RealisticSpider {
 
     this.lockedSpotX = null;
     this.lockedSpotY = null;
+    this.cursorApproachTimer = 0;
     this.weightShift = 0;
     this.runSurge = 0;
     this.currentSpeed = 0;
@@ -1026,12 +1028,14 @@ class RealisticSpider {
       for (let i = 0; i < stickList.length; i += 1) {
         const s = stickList[i];
         if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
-        if (accumHunterRepel(_hunterRepelAccum, this.x, this.y, s.x, s.y, this.stickClearanceRadius, 0.85, this.heading) && this.state === 'prowl') {
-          if (this.inspectHoleTarget && Math.hypot(this.inspectHoleTarget.x - s.x, this.inspectHoleTarget.y - s.y) < this.stickClearanceRadius + 30) {
+        const isHiddenStick = s.state === 'deep_hide' || (s.deepHideBlend || 0) > 0.35;
+        const stickR = isHiddenStick ? 58 : this.stickClearanceRadius;
+        if (accumHunterRepel(_hunterRepelAccum, this.x, this.y, s.x, s.y, stickR, 0.85, this.heading) && this.state === 'prowl') {
+          if (this.inspectHoleTarget && Math.hypot(this.inspectHoleTarget.x - s.x, this.inspectHoleTarget.y - s.y) < stickR + 30) {
             this.inspectHoleTarget = null;
             this.inspectHoleTimer = 0;
           }
-          if (Math.hypot(this.targetX - s.x, this.targetY - s.y) < this.stickClearanceRadius + 20) {
+          if (Math.hypot(this.targetX - s.x, this.targetY - s.y) < stickR + 20) {
             this.pickNextTarget(boundsWidth, boundsHeight);
           }
         }
@@ -1249,7 +1253,12 @@ class RealisticSpider {
 
     if (this.autoHuntCooldown > 0) return;
 
-    // 2. Перебираем damageMarks только когда авто-охота действительно доступна
+    const scanInterval = 0.45;
+    this.mothScanTimer = Math.max(0, (this.mothScanTimer || 0) - dt);
+    if (this.mothScanTimer > 0) return;
+    this.mothScanTimer = scanInterval;
+
+    // 2. Перебираем damageMarks только когда авто-охота действительно доступна (раз в 0.45 сек)
     const marksByMoth = _marksByMoth;
     marksByMoth.clear();
     if (Array.isArray(damageMarks)) {
@@ -1275,7 +1284,7 @@ class RealisticSpider {
       const distToMoth = Math.hypot(moth.x - this.x, moth.y - this.y);
       const noticeRadius = 165 + tr.aggression * 90 + tr.vigilance * 45;
       const huntChancePerSec = (0.045 + tr.aggression * 0.15 + tr.impulsivity * 0.09) * (1 - (this.idleBlend || 0) * 0.65);
-      if (distToMoth <= noticeRadius && Math.random() < dt * huntChancePerSec) {
+      if (distToMoth <= noticeRadius && Math.random() < scanInterval * huntChancePerSec) {
         this.autoHuntCooldown = 3.0;
         this.attackMoth(moth, tr.aggression >= 0.6 || tr.impulsivity >= 0.65, moths);
         return;
@@ -1627,6 +1636,7 @@ class RealisticSpider {
     } else if (nextState === 'approach_cursor') {
       this.ambushStillTimer = 0;
       this.inspectingWeb = null;
+      this.cursorApproachTimer = 0;
       if (cursorX !== null && cursorY !== null) {
         this.lockSpotNearCursor(cursorX, cursorY, boundsWidth, boundsHeight);
       }
@@ -1686,8 +1696,9 @@ class RealisticSpider {
         for (let i = 0; i < stickList.length; i += 1) {
           const s = stickList[i];
           if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
-          const safeR = this.stickClearanceRadius;
-          const softR = safeR + 26;
+          const isHiddenStick = s.state === 'deep_hide' || (s.deepHideBlend || 0) > 0.35;
+          const safeR = isHiddenStick ? 58 : this.stickClearanceRadius;
+          const softR = safeR + (isHiddenStick ? 18 : 26);
           const curDist = Math.hypot(this.x - s.x, this.y - s.y);
           if (curDist < softR - 2) {
             blocked = true;
@@ -1697,9 +1708,19 @@ class RealisticSpider {
             if (this.avoidDir === 0) {
               this.avoidDir = (nx * dirY - ny * dirX) >= 0 ? 1 : -1;
             }
-            const tx = -ny * this.avoidDir;
-            const ty = nx * this.avoidDir;
-            const w = clamp((softR - curDist) / 26, 0, 1);
+            let tx = -ny * this.avoidDir;
+            let ty = nx * this.avoidDir;
+            // Если касательная ведёт в ближайшую стену — разворачиваем обход внутрь экрана
+            const hitsRight = this.x > maxX - 58 && tx > 0.25;
+            const hitsLeft = this.x < minX + 58 && tx < -0.25;
+            const hitsBottom = this.y > maxY - 58 && ty > 0.25;
+            const hitsTop = this.y < minY + 58 && ty < -0.25;
+            if (hitsRight || hitsLeft || hitsBottom || hitsTop) {
+              this.avoidDir = -this.avoidDir;
+              tx = -tx;
+              ty = -ty;
+            }
+            const w = clamp((softR - curDist) / (isHiddenStick ? 18 : 26), 0, 1);
             const radMul = curDist < safeR ? 0.95 : 0.45;
             steerX += (tx * 1.15 + nx * radMul) * w;
             steerY += (ty * 1.15 + ny * radMul) * w;
@@ -1739,6 +1760,26 @@ class RealisticSpider {
 
       if (!blocked) {
         this.avoidDir = 0;
+      } else {
+        // Если зажало между препятствием и краем экрана — мягко выводим внутрь и меняем цель
+        let pinned = false;
+        if (this.x > maxX - 28) {
+          steerX -= 1.25;
+          pinned = true;
+        } else if (this.x < minX + 28) {
+          steerX += 1.25;
+          pinned = true;
+        }
+        if (this.y > maxY - 28) {
+          steerY -= 1.25;
+          pinned = true;
+        } else if (this.y < minY + 28) {
+          steerY += 1.25;
+          pinned = true;
+        }
+        if (pinned && this.state === 'prowl' && inHardZone) {
+          this.pickNextTarget(boundsWidth, boundsHeight);
+        }
       }
 
       const steerMag = Math.hypot(steerX, steerY);
@@ -2133,13 +2174,17 @@ class RealisticSpider {
     const hasValidCursor = cursorX > -5000 && cursorY > -5000;
     const distToCursor = hasValidCursor ? Math.hypot(cursorX - this.x, cursorY - this.y) : Infinity;
 
+    let cursorFledAway = false;
     if (this.cursorIgnoreCooldown > 0) {
       this.cursorIgnoreCooldown = Math.max(0, this.cursorIgnoreCooldown - dt);
     }
     if (hasValidCursor) {
       if (this.lastCursorX !== null && this.lastCursorY !== null) {
         const movedDist = Math.hypot(cursorX - this.lastCursorX, cursorY - this.lastCursorY);
-        if (movedDist > 25) {
+        const prevDistToCursor = Math.hypot(this.lastCursorX - this.x, this.lastCursorY - this.y);
+        const movedAway = distToCursor - prevDistToCursor;
+        cursorFledAway = movedDist > 34 && movedAway > 22 && distToCursor > this.standoffDistance + 18;
+        if (movedDist > 25 && !cursorFledAway) {
           this.cursorIgnoreCooldown = 0;
           this.cursorMovedSinceReaction = true;
         }
@@ -2198,10 +2243,17 @@ class RealisticSpider {
     } else if (
       (this.state === 'approach_cursor' || this.state === 'grab_stance') &&
       !this.isClicked &&
-      (isMirrorDance || !hasValidCursor || distToCursor >= this.deaggroRadius || (this.threatDisplayTimer <= 0 && this.cursorReactionTimer <= 0))
+      (cursorFledAway || isMirrorDance || !hasValidCursor || distToCursor >= this.deaggroRadius || (this.threatDisplayTimer <= 0 && this.cursorReactionTimer <= 0))
     ) {
-      const stillNearCursor = !isMirrorDance && hasValidCursor && distToCursor < this.deaggroRadius;
-      if (stillNearCursor && (this.cursorMovedSinceReaction || this.cursorReactionCount < this.cursorMaxReactions)) {
+      if (cursorFledAway) {
+        this.cursorIgnoreCooldown = 0.85;
+        this.cursorReactionCount = 0;
+        this.threatDisplayTimer = 0;
+        this.provocationSurgeTimer = 0;
+        this.enterState('prowl', w, h, null, null, context);
+      } else {
+        const stillNearCursor = !isMirrorDance && hasValidCursor && distToCursor < this.deaggroRadius;
+        if (stillNearCursor && (this.cursorMovedSinceReaction || this.cursorReactionCount < this.cursorMaxReactions)) {
         if (this.cursorMovedSinceReaction) {
           this.cursorReactionCount = 1;
           this.cursorMovedSinceReaction = false;
@@ -2226,7 +2278,8 @@ class RealisticSpider {
         this.provocationSurgeTimer = 0;
         this.enterState('prowl', w, h, null, null, context);
         if (stillNearCursor) {
-          this.pickTargetAwayFromPoint(cursorX, cursorY, w, h);
+            this.pickTargetAwayFromPoint(cursorX, cursorY, w, h);
+          }
         }
       }
     }
@@ -2662,15 +2715,29 @@ class RealisticSpider {
         }
       } else {
         if (this.state === 'approach_cursor') {
+          this.cursorApproachTimer += dt;
+          if (hasValidCursor) {
+            const safeH = heightSafe(h, this.margin);
+            const maxW = Math.max(this.margin + 20, w - this.margin);
+            const cx = clamp(cursorX, this.margin, maxW);
+            const cy = clamp(cursorY, this.margin, safeH);
+            const awayAng = Math.atan2(this.y - cy, this.x - cx);
+            const freshX = clamp(cx + Math.cos(awayAng) * this.standoffDistance, this.margin, maxW);
+            const freshY = clamp(cy + Math.sin(awayAng) * this.standoffDistance, this.margin, safeH);
+            const trackK = Math.min(1, dt * 8.0);
+            this.lockedSpotX = this.lockedSpotX === null ? freshX : lerp(this.lockedSpotX, freshX, trackK);
+            this.lockedSpotY = this.lockedSpotY === null ? freshY : lerp(this.lockedSpotY, freshY, trackK);
+          }
           const spotX = this.lockedSpotX ?? this.x;
           const spotY = this.lockedSpotY ?? this.y;
           const distToSpot = this.moveToward(spotX, spotY, 155, dt, w, h, 10.5, context);
           this.weightShift = Math.sin(this.time * 5) * 0.3;
 
-          if (distToSpot <= 5) {
-            this.x = spotX;
-            this.y = spotY;
-            this.constrainPosition(w, h, context);
+          const atStandoff = hasValidCursor && Math.abs(distToCursor - this.standoffDistance) <= 12;
+          if (distToSpot <= 10 || atStandoff || this.cursorApproachTimer >= 0.85) {
+            this.lockedSpotX = this.x;
+            this.lockedSpotY = this.y;
+            this.constrainPosition(w, h, context, false, dt);
             this.enterState('grab_stance', w, h, cursorX, cursorY, context);
           }
         } else {
