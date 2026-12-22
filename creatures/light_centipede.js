@@ -139,6 +139,9 @@ class LightCentipede {
     this.yieldCheckTimer = randomBetween(0.35, 0.55);
     this.yieldCooldown = 0;
     this._webZones = [];
+    this._clSat = 82;
+    this._clLit = 56;
+    this._clStrength = 0;
 
     // 10 сегментов (уменьшенный масштаб ~0.5x): 0 — голова, 1..9 — сегменты тела (плавники-крылья на 1..4)
     this.segmentCount = 10;
@@ -1071,7 +1074,9 @@ class LightCentipede {
       }
 
       const segWaveFactor = clamp(1 - (i / this.segmentCount) * 0.22 + 0.14 * Math.sin(this.wavePhase * 0.8 - i * 0.65), 0, 1);
-      const targetSegHue = (this.carriedHue + seg.hueShift + Math.sin(this.wavePhase * 0.35 - i * 0.45) * 14 + 360) % 360;
+      const targetSegHue = this._clStrength > 0.4
+        ? this.carriedHue
+        : (this.carriedHue + seg.hueShift + Math.sin(this.wavePhase * 0.35 - i * 0.45) * 14 + 360) % 360;
       seg.localCharge = lerp(seg.localCharge, this.carriedCharge * segWaveFactor, Math.min(1, dt * 3.4));
       seg.localHue = lerpHue(seg.localHue, targetSegHue, Math.min(1, dt * 4.5));
     }
@@ -1088,9 +1093,30 @@ class LightCentipede {
       this.beaconChargeCooldown = Math.max(0, this.beaconChargeCooldown - dt);
     }
 
+    const cl = context.colorLock;
+    const isColorLocked = Boolean(
+      cl &&
+      (cl.phase === 'sweeping' || cl.phase === 'locked') &&
+      cl.paintedSet &&
+      cl.paintedSet.has(this)
+    );
+    if (isColorLocked) {
+      this.carriedHue = cl.hue;
+      this.carriedCharge = clamp(Math.max(this.carriedCharge, 0.82), 0.78, 1.0);
+      this.lastColorSource = 'color_lock';
+      this.timeWithoutColorSource = 0;
+      this._clSat = cl.sat;
+      this._clLit = cl.lit;
+      this._clStrength = lerp(this._clStrength || 0, 1, Math.min(1, dt * 5.0));
+    } else if (cl && cl.phase === 'releasing' && cl.paintedSet && cl.paintedSet.has(this)) {
+      this._clStrength = Math.min(this._clStrength || 0, clamp(cl.strength || 0, 0, 1));
+    } else {
+      this._clStrength = lerp(this._clStrength || 0, 0, Math.min(1, dt * 2.0));
+    }
+
     if (this.scanCooldown > 0) {
       this.scanCooldown = Math.max(0, this.scanCooldown - dt);
-    } else if (!this.mantisConduct) {
+    } else if (!this.mantisConduct && !isColorLocked) {
       this.scanCooldown = 0.35;
       const nearMoth = this.findNearestMoth(context.moths, 180);
       if (nearMoth && this.mothSampleCooldown <= 0) {
@@ -1119,7 +1145,7 @@ class LightCentipede {
       this.socialVisitCooldown = Math.max(0, this.socialVisitCooldown - dt);
     }
 
-    if ((this.state === 'coiling' || this.state === 'coiled') && this.timeWithoutColorSource > 1.5) {
+    if ((this.state === 'coiling' || this.state === 'coiled') && this.timeWithoutColorSource > 1.5 && !isColorLocked) {
       // Во время отдыха в спирали накапливаем заряд (хватит до 3 кристаллов друзы) и перебираем разнообразные оттенки
       this.carriedCharge = clamp(this.carriedCharge + dt * 0.08, 0, 1.0);
       const slotIdx = Math.abs(Math.floor(this.wavePhase * 0.28)) % REST_PALETTE.length;
@@ -1128,6 +1154,7 @@ class LightCentipede {
       this.lastColorSource = 'coil_rest';
     } else if (
       !this.mantisConduct &&
+      !isColorLocked &&
       this.carriedCharge > 0 &&
       this.state !== 'carry_light' &&
       this.state !== 'transfer_light' &&
@@ -1480,6 +1507,115 @@ class LightCentipede {
       }
     }
 
+    // Магия ведения Німфи (шлейф за стрекозой)
+    if (
+      this.dragonflyLead &&
+      this.dragonflyLead.leader &&
+      this.dragonflyLead.slot &&
+      this.state !== 'rescue_move' &&
+      this.state !== 'freeing' &&
+      this.state !== 'transfer_light'
+    ) {
+      const dl = this.dragonflyLead;
+      if (dl.leader.exitComplete || dl.leader.isExiting || dl.leader.state !== 'lead_flock') {
+        this.dragonflyLead = null;
+      } else {
+        if (this.state === 'coiled' || this.state === 'coiling') {
+          this.state = 'uncoiling';
+          this.stateTimer = 0.55;
+        }
+        const dist = Math.hypot(dl.slot.targetX - this.x, dl.slot.targetY - this.y);
+        if (dist > 10) {
+          const moveSpd = lerp(36, 58, clamp(dist / 120, 0, 1));
+          this.moveHeadToward(dl.slot.targetX, dl.slot.targetY, moveSpd, dt, w, h, 4.6, false, false);
+        }
+        this.wavePhase += dt * 3.0;
+        const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+        this.updateSpineAndLegs(dt, speedMag);
+        this.updateColorAndSparks(dt, context);
+        return;
+      }
+    }
+
+    // Мирная/стайная сцена: почта у паутины, клубок снов, дуэт, караван или 2D-формация («Куб-клетка»)
+    const cozy = context.cozyScene;
+    let formSlot = null;
+    if (cozy && cozy.formationCount > 0 && Array.isArray(cozy.formationSlots)) {
+      for (let i = 0; i < cozy.formationCount; i += 1) {
+        const fs = cozy.formationSlots[i];
+        if (fs && fs.role === 'centipede' && fs.ref === this) {
+          formSlot = fs;
+          break;
+        }
+      }
+    }
+    if (
+      cozy &&
+      (cozy.centipede === this || formSlot) &&
+      this.state !== 'rescue_move' &&
+      this.state !== 'freeing' &&
+      this.state !== 'transfer_light'
+    ) {
+      if (formSlot) {
+        if (this.state === 'coiled' || this.state === 'coiling') {
+          this.state = 'uncoiling';
+          this.stateTimer = 0.6;
+        }
+        const dist = Math.hypot(formSlot.targetX - this.x, formSlot.targetY - this.y);
+        if (dist > 10) {
+          const moveSpd = lerp(34, 56, clamp(dist / 120, 0, 1));
+          this.moveHeadToward(formSlot.targetX, formSlot.targetY, moveSpd, dt, w, h, 4.6, false, false);
+        }
+        this.wavePhase += dt * 3.0;
+        const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+        this.updateSpineAndLegs(dt, speedMag);
+        this.updateColorAndSparks(dt, context);
+        return;
+      }
+      if (cozy.centipedeMode === 'coil') {
+        const dist = Math.hypot(cozy.centipedeTargetX - this.x, cozy.centipedeTargetY - this.y);
+        if (this.state !== 'coiled' && this.state !== 'coiling') {
+          if (dist > 18) {
+            const moveSpd = lerp(34, 52, clamp(dist / 110, 0, 1));
+            this.moveHeadToward(cozy.centipedeTargetX, cozy.centipedeTargetY, moveSpd, dt, w, h, 4.2, false, false);
+          } else {
+            // Используем штатный enterCoil(), чтобы coilCenterX/Y обновились на текущую точку без телепорта
+            this.enterCoil(context);
+            this.stateTimer = Math.max(2.0, cozy.duration - cozy.elapsed);
+          }
+          const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+          this.updateSpineAndLegs(dt, speedMag);
+          this.updateColorAndSparks(dt, context);
+          return;
+        }
+        this.wavePhase += dt * 1.4;
+        this.stateTimer = Math.max(this.stateTimer, 1.2);
+        const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+        this.updateSpineAndLegs(dt, speedMag);
+        this.updateColorAndSparks(dt, context);
+        return;
+      } else {
+        if (this.state === 'coiled' || this.state === 'coiling') {
+          this.state = 'uncoiling';
+          this.stateTimer = 0.6;
+        }
+        const baseSpd = cozy.centipedeMode === 'caravan' ? 36 : 48;
+        const dist = Math.hypot(cozy.centipedeTargetX - this.x, cozy.centipedeTargetY - this.y);
+        if (dist > 14) {
+          const moveSpd = lerp(26, baseSpd, clamp(dist / 95, 0, 1));
+          this.moveHeadToward(cozy.centipedeTargetX, cozy.centipedeTargetY, moveSpd, dt, w, h, 4.2, false, false);
+        } else if (cozy.centipedeMode === 'duet') {
+          this.wavePhase += dt * 3.0;
+          const ang = Math.atan2(cozy.focusY - this.y, cozy.focusX - this.x);
+          this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 4.0));
+        }
+        const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+        this.updateSpineAndLegs(dt, speedMag);
+        this.updateColorAndSparks(dt, context);
+        return;
+      }
+    }
+
     if (this.state !== 'freeing' && this.state !== 'transfer_light' && this.state !== 'charge_beacon' && this.state !== 'rescue_move') {
       const urgentTangled = this.findTangledFirefly(context.fireflies);
       if (urgentTangled && Math.random() < dt * 1.6 * this.profile.rescueBias) {
@@ -1811,8 +1947,9 @@ class LightCentipede {
       const midBackY = rootY + Math.sin(backAngle) * (len * 0.52) - Math.sin(host.angle) * (chord * 0.45);
 
       const finAlpha = lerp(0.36, 0.82, ch) * lerp(1.0, 0.55, fold);
-      const sat = lerp(10, 82, ch);
-      const lit = lerp(28, 56, ch);
+      const clStr = clamp(this._clStrength || 0, 0, 1);
+      const sat = lerp(lerp(10, 82, ch), this._clSat ?? 82, clStr);
+      const lit = lerp(lerp(28, 56, ch), this._clLit ?? 56, clStr);
 
       const isIdleCh = ch < 0.08;
       ctx.fillStyle = hslToString(bodyHue, sat, lit, finAlpha);
@@ -1854,9 +1991,10 @@ class LightCentipede {
       const ch = clamp(seg.localCharge, 0, 1);
 
       const baseBodyAlpha = lerp(0.48, 0.90, ch);
-      const sat = lerp(8, 84, ch);
-      const baseLit = lerp(18, 52, ch);
-      const tipLit = lerp(35, 62, ch);
+      const clStr = clamp(this._clStrength || 0, 0, 1);
+      const sat = lerp(lerp(8, 84, ch), this._clSat ?? 84, clStr);
+      const baseLit = lerp(lerp(18, 52, ch), this._clLit ?? 52, clStr);
+      const tipLit = lerp(lerp(35, 62, ch), clamp((this._clLit ?? 52) + 8, 12, 97), clStr);
       const nextSeg = this.segments[Math.min(this.segmentCount - 1, i + 1)];
       const bodyHue = ch < 0.08 ? 215 : seg.localHue;
       const secondHue = ch < 0.08 ? 215 : (nextSeg ? nextSeg.localHue : (seg.localHue + 24) % 360);
@@ -1970,8 +2108,9 @@ class LightCentipede {
       const perpX = -Math.sin(tailSeg.angle) * (diagW * 0.5);
       const perpY = Math.cos(tailSeg.angle) * (diagW * 0.5);
 
-      const dSat = lerp(12, 90, tailCh);
-      const dLit = lerp(28, 56, tailCh);
+      const clStr = clamp(this._clStrength || 0, 0, 1);
+      const dSat = lerp(lerp(12, 90, tailCh), this._clSat ?? 90, clStr);
+      const dLit = lerp(lerp(28, 56, tailCh), this._clLit ?? 56, clStr);
       const dAlpha = lerp(0.58, 0.95, tailCh);
 
       ctx.fillStyle = hslToString(tailHue, dSat, dLit, dAlpha);

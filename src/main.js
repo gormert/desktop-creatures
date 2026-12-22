@@ -8,7 +8,6 @@ app.commandLine.appendSwitch('force-color-profile', 'srgb');
 
 // Убирает пропадания прозрачного окна и просадки на Windows при работе с DWM
 app.commandLine.appendSwitch('use-angle', 'd3d9');
-app.commandLine.appendSwitch('disable-gpu-vsync');
 
 let mainWindow = null;
 let tray = null;
@@ -130,6 +129,9 @@ function createWindow() {
     if (isUserPaused || isHiddenByUser) {
       sendUserPause(true);
     }
+    if (typeof powerMonitor.isOnBatteryPower === 'function') {
+      sendPowerBattery(powerMonitor.isOnBatteryPower());
+    }
   });
   win.webContents.on('render-process-gone', (_event, details) => {
     if (win !== mainWindow) return;
@@ -139,7 +141,9 @@ function createWindow() {
   });
   win.setIgnoreMouseEvents(true, { forward: true });
   lastIgnoreMouseState = true;
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (typeof win.setVisibleOnAllWorkspaces === 'function') {
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  }
   ensureAlwaysOnTop();
 
   win.on('show', ensureAlwaysOnTop);
@@ -189,6 +193,12 @@ function sendPowerPause(paused) {
 function sendUserPause(paused) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('app-user-pause', Boolean(paused));
+  }
+}
+
+function sendPowerBattery(onBattery) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('app-power-battery', Boolean(onBattery));
   }
 }
 
@@ -300,12 +310,15 @@ if (!gotTheLock) {
       clearPendingTimers();
       sendPowerPause(true);
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.setIgnoreMouseEvents(true, { forward: true });
+        mainWindow.setIgnoreMouseEvents(true);
+        lastIgnoreMouseState = true;
         mainWindow.hide();
       }
     };
 
     powerMonitor.on('suspend', hideBeforeSleep);
+    powerMonitor.on('on-battery', () => sendPowerBattery(true));
+    powerMonitor.on('on-ac', () => sendPowerBattery(false));
 
     powerMonitor.on('lock-screen', () => {
       isScreenLocked = true;

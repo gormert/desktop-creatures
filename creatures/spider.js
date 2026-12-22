@@ -277,6 +277,12 @@ class Spider {
     this.cursorVelX = 0;
     this.cursorVelY = 0;
     this.cursorSpeed = 0;
+    this.stationaryCursorTimer = 0;
+    this.stillCursorIgnoreTimer = 0;
+    this.crystalTrapTimer = 0;
+    this.crystalEscapeTimer = 0;
+    this.crystalEscapeX = 0;
+    this.crystalEscapeY = 0;
     this.curiousCooldown = 0;
     this.attentionCheckTimer = randomBetween(0.4, 0.6);
     this.attentionCentipede = null;
@@ -2345,28 +2351,51 @@ class Spider {
       const dirX = toAimDist > 1 ? toAimX / toAimDist : Math.cos(this.heading);
       const dirY = toAimDist > 1 ? toAimY / toAimDist : Math.sin(this.heading);
 
+      if (this.crystalEscapeTimer > 0) {
+        this.crystalEscapeTimer = Math.max(0, this.crystalEscapeTimer - dt);
+        aimX = this.crystalEscapeX;
+        aimY = this.crystalEscapeY;
+      }
+
+      let stickNearCount = 0;
+      let stickAvgX = 0;
+      let stickAvgY = 0;
       if (Array.isArray(this.activeStickInsects)) {
+        const escapeSoftMul = this.crystalEscapeTimer > 0 ? 0.48 : 1.0;
         for (let i = 0; i < this.activeStickInsects.length; i += 1) {
           const s = this.activeStickInsects[i];
           if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
-          const safeR = this.stickClearanceRadius;
-          const softR = safeR + 28;
+          const isHiddenStick = s.state === 'deep_hide' || (s.deepHideBlend || 0) > 0.35;
+          const safeR = (isHiddenStick ? 56 : this.stickClearanceRadius) * escapeSoftMul;
+          const softR = safeR + (isHiddenStick ? 18 : 28);
           const curDist = Math.hypot(this.x - s.x, this.y - s.y);
           if (curDist < softR - 2) {
             blocked = true;
+            stickNearCount += 1;
+            stickAvgX += s.x;
+            stickAvgY += s.y;
             if (curDist < safeR) inHardZone = true;
             const nx = curDist > 0.001 ? (this.x - s.x) / curDist : Math.cos(this.heading + Math.PI * 0.5);
             const ny = curDist > 0.001 ? (this.y - s.y) / curDist : Math.sin(this.heading + Math.PI * 0.5);
             if (this.avoidDir === 0) {
               this.avoidDir = (nx * dirY - ny * dirX) >= 0 ? 1 : -1;
             }
-            const tx = -ny * this.avoidDir;
-            const ty = nx * this.avoidDir;
-            const w = clamp((softR - curDist) / 28, 0, 1);
+            let tx = -ny * this.avoidDir;
+            let ty = nx * this.avoidDir;
+            const hitsRight = this.x > maxX - 58 && tx > 0.25;
+            const hitsLeft = this.x < minX + 58 && tx < -0.25;
+            const hitsBottom = this.y > maxY - 58 && ty > 0.25;
+            const hitsTop = this.y < minY + 58 && ty < -0.25;
+            if (hitsRight || hitsLeft || hitsBottom || hitsTop) {
+              this.avoidDir = -this.avoidDir;
+              tx = -tx;
+              ty = -ty;
+            }
+            const w = clamp((softR - curDist) / (isHiddenStick ? 18 : 28), 0, 1);
             const radMul = curDist < safeR ? 0.95 : 0.45;
             steerX += (tx * 1.15 + nx * radMul) * w;
             steerY += (ty * 1.15 + ny * radMul) * w;
-            if (Math.hypot(this.targetX - s.x, this.targetY - s.y) < safeR + 10) {
+            if (this.crystalEscapeTimer <= 0 && Math.hypot(this.targetX - s.x, this.targetY - s.y) < safeR + 10) {
               this.targetX = clamp(s.x + nx * (safeR + 24), minX, maxX);
               this.targetY = clamp(s.y + ny * (safeR + 24), minY, maxY);
             }
@@ -2401,6 +2430,47 @@ class Spider {
 
       if (!blocked) {
         this.avoidDir = 0;
+        this.crystalTrapTimer = Math.max(0, this.crystalTrapTimer - dt * 1.8);
+      } else {
+        const nearEdge =
+          this.x < minX + 64 ||
+          this.x > maxX - 64 ||
+          this.y < minY + 64 ||
+          this.y > maxY - 64;
+        if (nearEdge) {
+          if (this.x > maxX - 32) steerX -= 1.25;
+          else if (this.x < minX + 32) steerX += 1.25;
+          if (this.y > maxY - 32) steerY -= 1.25;
+          else if (this.y < minY + 32) steerY += 1.25;
+        }
+        // Если зажало между кристаллами у грани — мягко выводим в открытую зону
+        const rawSteerMag = Math.hypot(steerX, steerY);
+        if (stickNearCount > 0 && (stickNearCount >= 2 || nearEdge) && (inHardZone || rawSteerMag < 0.45)) {
+          this.crystalTrapTimer += dt;
+          if (this.crystalTrapTimer >= 0.65 && this.crystalEscapeTimer <= 0) {
+            this.crystalTrapTimer = 0;
+            this.crystalEscapeTimer = 1.65;
+            const cx = stickAvgX / stickNearCount;
+            const cy = stickAvgY / stickNearCount;
+            let escX = (boundsWidth * 0.5 - this.x) * 0.65 + (this.x - cx) * 0.85;
+            let escY = (boundsHeight * 0.5 - this.y) * 0.65 + (this.y - cy) * 0.85;
+            const escLen = Math.hypot(escX, escY) || 1;
+            escX /= escLen;
+            escY /= escLen;
+            const padX = Math.min(110, boundsWidth * 0.16);
+            const padY = Math.min(100, boundsHeight * 0.16);
+            this.crystalEscapeX = clamp(this.x + escX * 210, padX, Math.max(padX + 20, boundsWidth - padX));
+            this.crystalEscapeY = clamp(this.y + escY * 210, padY, Math.max(padY + 20, boundsHeight - padY));
+            this.targetX = this.crystalEscapeX;
+            this.targetY = this.crystalEscapeY;
+            aimX = this.crystalEscapeX;
+            aimY = this.crystalEscapeY;
+            steerX = 0;
+            steerY = 0;
+          }
+        } else {
+          this.crystalTrapTimer = Math.max(0, this.crystalTrapTimer - dt * 1.2);
+        }
       }
 
       const steerMag = Math.hypot(steerX, steerY);
@@ -2444,11 +2514,12 @@ class Spider {
       if (acidSpider && !acidSpider.exitComplete && typeof acidSpider.x === 'number' && typeof acidSpider.y === 'number') {
         accumSpiderRepel(_repelAccum, this.x, this.y, this.heading, acidSpider.x, acidSpider.y, this.hunterClearanceRadius, 1.0);
       }
-      if (Array.isArray(this.activeStickInsects)) {
+      if (this.crystalEscapeTimer <= 0 && Array.isArray(this.activeStickInsects)) {
         for (let i = 0; i < this.activeStickInsects.length; i += 1) {
           const s = this.activeStickInsects[i];
           if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
-          accumSpiderRepel(_repelAccum, this.x, this.y, this.heading, s.x, s.y, this.stickClearanceRadius, 0.9);
+          const isHiddenStick = s.state === 'deep_hide' || (s.deepHideBlend || 0) > 0.35;
+          accumSpiderRepel(_repelAccum, this.x, this.y, this.heading, s.x, s.y, isHiddenStick ? 56 : this.stickClearanceRadius, 0.9);
         }
       }
       if (mantisActive) {
@@ -2646,7 +2717,15 @@ class Spider {
       this.heading = this.braceHeading;
       this.turnRateActual = 0;
 
-      if (this.stateTimer <= 0 && distToCursor >= this.scareExitRadius * 0.75) {
+      // Если курсор долго стоит на месте — не крутимся бесконечно, а спокойно выходим из испуга
+      const cursorSettled = this.stillCursorTimer >= 2.0 || this.stationaryCursorTimer >= 2.2;
+      if (this.stateTimer <= 0 && (distToCursor >= this.scareExitRadius * 0.75 || cursorSettled)) {
+        if (cursorSettled) {
+          this.stillCursorIgnoreTimer = 6.0;
+          this.calmReturnBlend = 1.0;
+          this.enterState('roam', boundsWidth, boundsHeight);
+          return;
+        }
         this.finishScaredReaction(boundsWidth, boundsHeight, dt);
       }
       return;
@@ -2688,7 +2767,12 @@ class Spider {
       }
 
       const fleeDist = this.moveToward(this.targetX, this.targetY, 165 + t.fearfulness * 55, dt, boundsWidth, boundsHeight, 10);
-      if (fleeDist <= 8 && this.stateTimer <= 0 && distToCursor >= this.scareExitRadius) {
+      const cursorSettled = this.stillCursorTimer >= 2.2 || this.stationaryCursorTimer >= 2.4;
+      if ((fleeDist <= 8 || cursorSettled) && this.stateTimer <= 0 && (distToCursor >= this.scareExitRadius || cursorSettled)) {
+        if (cursorSettled) {
+          this.stillCursorIgnoreTimer = 6.0;
+          this.calmReturnBlend = 1.0;
+        }
         this.finishScaredReaction(boundsWidth, boundsHeight, dt);
       }
       return;
@@ -2696,7 +2780,14 @@ class Spider {
 
     const fleeSpeed = 185 + t.fearfulness * 75;
     const dist = this.moveToward(this.targetX, this.targetY, fleeSpeed, dt, boundsWidth, boundsHeight, 12);
-    if (dist <= 6 && this.stateTimer <= 0 && distToCursor >= this.scareExitRadius) {
+    const cursorSettled = this.stillCursorTimer >= 2.2 || this.stationaryCursorTimer >= 2.4;
+    if ((dist <= 6 || cursorSettled) && this.stateTimer <= 0 && (distToCursor >= this.scareExitRadius || cursorSettled)) {
+      if (cursorSettled) {
+        this.stillCursorIgnoreTimer = 6.0;
+        this.calmReturnBlend = 1.0;
+        this.finishScaredReaction(boundsWidth, boundsHeight, dt);
+        return;
+      }
       if (this.scareRecoverTimer <= 0) {
         this.scareRecoverTimer = 0.25 + t.caution * 0.35;
         this.heading = normalizeAngle(this.heading + Math.sin(this.time * 4) * 0.25);
@@ -3028,14 +3119,29 @@ if (this.refusedFireflies.size > 0) {
     this.prevCursorY = hasCursor ? cursorY : null;
 
     const distToCursor = hasCursor ? Math.hypot(cursorX - this.x, cursorY - this.y) : Infinity;
+    if (this.stillCursorIgnoreTimer > 0) {
+      this.stillCursorIgnoreTimer = Math.max(0, this.stillCursorIgnoreTimer - dt);
+    }
+    if (hasCursor && this.cursorSpeed < 18) {
+      this.stationaryCursorTimer = Math.min(12, (this.stationaryCursorTimer || 0) + dt);
+    } else {
+      this.stationaryCursorTimer = 0;
+      if (this.cursorSpeed >= 35) {
+        this.stillCursorIgnoreTimer = 0;
+      }
+    }
+
     const fastCursorThreat =
       !this.isEnteringFromEdge &&
       hasCursor &&
       distToCursor <= this.scareEnterRadius * 1.3 &&
       this.cursorSpeed > 310 * (1.2 - t.fearfulness * 0.5);
 
-    // Во время «Зеркального танца» курсор не пугает Домовика
-    if (!isMirrorDance && !this.isEnteringFromEdge && this.state !== 'scared' && (distToCursor <= this.scareEnterRadius || fastCursorThreat || approachingThreat)) {
+    const ignoreStationaryProximity = this.stationaryCursorTimer >= 2.2 || this.stillCursorIgnoreTimer > 0;
+    const passiveProximityThreat = !ignoreStationaryProximity && distToCursor <= this.scareEnterRadius;
+
+    // Во время «Зеркального танца» или когда курсор давно стоит неподвижно — не пугаем Домовика бесконечно
+    if (!isMirrorDance && !this.isEnteringFromEdge && this.state !== 'scared' && (passiveProximityThreat || fastCursorThreat || approachingThreat)) {
       this.enterState(
         'scared',
         w,
@@ -3052,6 +3158,43 @@ if (this.refusedFireflies.size > 0) {
     if (this.state !== 'scared' && this.updateSpiderEventBehavior(dt, w, h, spiderEvent, acidSpider)) {
       const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
       this.updateLegPhysics(dt, speedMag, false);
+      this.updateColorTransition(dt, w, h);
+      return;
+    }
+
+    // Мирная мульти-сцена: мягкий поворот и жест из DIALOGUE_GESTURES
+    const cozy = context.cozyScene;
+    if (
+      cozy &&
+      cozy.gentleSpider === this &&
+      cozy.gentleGesture &&
+      !this.isEnteringFromEdge &&
+      !this.predatorMode &&
+      this.state !== 'scared'
+    ) {
+      const ang = Math.atan2(cozy.focusY - this.y, cozy.focusX - this.x);
+      this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 5.2));
+      this.time += dt * 1.1;
+      this.eventGestureType = cozy.gentleGesture;
+      this.eventGesturePhase = clamp(cozy.gestureProgress ?? 0, 0, 1);
+      const s = Math.sin(this.eventGesturePhase * Math.PI);
+      if (this.eventGestureType === 'sway') {
+        const sway = Math.sin(this.eventGesturePhase * Math.PI * 2) * 6.0;
+        this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, -Math.sin(this.heading) * sway, Math.min(1, dt * 8));
+        this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, Math.cos(this.heading) * sway, Math.min(1, dt * 8));
+        this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.22 * s, Math.min(1, dt * 8));
+      } else if (this.eventGestureType === 'bow') {
+        const fwd = s * 6.5;
+        this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, Math.cos(this.heading) * fwd, Math.min(1, dt * 8));
+        this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, Math.sin(this.heading) * fwd, Math.min(1, dt * 8));
+        this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.3 * s, Math.min(1, dt * 8));
+      } else {
+        this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, 0, Math.min(1, dt * 7));
+        this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, 0, Math.min(1, dt * 7));
+        this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.78 * s, Math.min(1, dt * 10));
+      }
+      this.eventFrontWavePhase = this.eventGesturePhase * Math.PI * 4;
+      this.updateLegPhysics(dt, 0, false);
       this.updateColorTransition(dt, w, h);
       return;
     }

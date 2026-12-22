@@ -375,7 +375,9 @@ fleeFromPoint(px, py) {
   isPointNear(px, py) {
     if (this.isHidden || this.isEntering || this.isExiting || this.exitComplete || this.isCaught) return false;
     if (this.state === 'cocooned' || this.state === 'eliminated') return false;
-    return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
+    const dx = px - this.x;
+    const dy = py - this.y;
+    return dx * dx + dy * dy <= this.hitRadius * this.hitRadius;
   }
 
   spawnPollenCloud(count = 7, speedMul = 1.0) {
@@ -400,10 +402,12 @@ fleeFromPoint(px, py) {
   }
 
   updatePollen(dt) {
+    if (this.pollen.length === 0) return;
+    const drag = Math.pow(0.28, dt);
     for (let i = this.pollen.length - 1; i >= 0; i -= 1) {
       const p = this.pollen[i];
-      p.vx *= Math.pow(0.28, dt);
-      p.vy *= Math.pow(0.28, dt);
+      p.vx *= drag;
+      p.vy *= drag;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.life -= p.decay * dt;
@@ -555,34 +559,42 @@ fleeFromPoint(px, py) {
 
   findClosestWebThreadPoint(webEntry) {
     const raw = webEntry?.ref || webEntry;
-    if (!raw) return { x: this.x, y: this.y };
+    if (!raw) return { x: this.x, y: this.y, dist: Infinity };
 
-    let best = null;
+    let bestDist = Infinity;
+    let bestX = this.x;
+    let bestY = this.y;
     const progress = typeof raw.progress === 'number' ? raw.progress : 1;
 
     if (Array.isArray(raw.segments)) {
-      for (const seg of raw.segments) {
-        if (!seg || progress <= (seg.appearAt ?? 0)) continue;
+      for (let i = 0; i < raw.segments.length; i += 1) {
+        const seg = raw.segments[i];
+        if (!seg || progress <= (seg.appearAt ?? 0) + 0.02) continue;
         const cand =
           seg.type === 'curve'
             ? closestPointOnQuadCurve(this.x, this.y, seg.x1, seg.y1, seg.cx, seg.cy, seg.x2, seg.y2)
             : closestPointOnSegment(this.x, this.y, seg.x1, seg.y1, seg.x2, seg.y2);
-        if (!best || cand.dist < best.dist) {
-          best = cand;
+        if (cand.dist < bestDist) {
+          bestDist = cand.dist;
+          bestX = cand.x;
+          bestY = cand.y;
         }
       }
     } else if (Array.isArray(raw.threads)) {
-      for (const th of raw.threads) {
-        if (!th || progress <= (th.appearAt ?? 0)) continue;
+      for (let i = 0; i < raw.threads.length; i += 1) {
+        const th = raw.threads[i];
+        if (!th || progress <= (th.appearAt ?? 0) + 0.02) continue;
         const cand = closestPointOnQuadCurve(this.x, this.y, th.x1, th.y1, th.cx, th.cy, th.x2, th.y2);
-        if (!best || cand.dist < best.dist) {
-          best = cand;
+        if (cand.dist < bestDist) {
+          bestDist = cand.dist;
+          bestX = cand.x;
+          bestY = cand.y;
         }
       }
     }
 
-    if (best) {
-      return { x: best.x, y: best.y };
+    if (bestDist < Infinity) {
+      return { x: bestX, y: bestY, dist: bestDist };
     }
 
     const cx = webEntry.x ?? raw.centerX ?? this.x;
@@ -590,9 +602,12 @@ fleeFromPoint(px, py) {
     const fallbackR = webEntry.radius ?? raw.radius ?? (raw.active !== undefined ? GENTLE_CUSTOM_WEB_BASE_RADIUS * (raw.scale ?? 1) : 85);
     const r = Math.min(fallbackR, Math.max(18, Math.hypot(this.x - cx, this.y - cy)));
     const ang = Math.atan2(this.y - cy, this.x - cx);
+    const fx = cx + Math.cos(ang) * r;
+    const fy = cy + Math.sin(ang) * r;
     return {
-      x: cx + Math.cos(ang) * r,
-      y: cy + Math.sin(ang) * r
+      x: fx,
+      y: fy,
+      dist: Math.hypot(this.x - fx, this.y - fy)
     };
   }
 
@@ -621,6 +636,7 @@ fleeFromPoint(px, py) {
       const chancePerSec = (w.owner === 'gentle_spider' ? 2.1 : 1.85) * (1 - (this.idleBlend || 0) * 0.55);
       if (d <= rad && Math.random() < dt * chancePerSec) {
         const threadPt = this.findClosestWebThreadPoint(w);
+        if (!threadPt || threadPt.dist > 26) continue;
         this.tangledInWeb = webRef;
         this.tangleTimer = 3.8;
         this.tangleAnchorX = threadPt.x;
@@ -1735,6 +1751,98 @@ this.updatePollen(dt);
     if (this.updateMantisConductBehavior(dt, safeW, safeH, context)) {
       this.crystalPerch = null;
       return;
+    }
+
+    // Приоритет 1: единый слот activeSceneSlot (фигуры и сцены не перехватываются парным танцем/привалом)
+    const cozy = context.cozyScene;
+    let formSlot = null;
+    if (cozy && cozy.formationCount > 0 && Array.isArray(cozy.formationSlots)) {
+      for (let i = 0; i < cozy.formationCount; i += 1) {
+        const fs = cozy.formationSlots[i];
+        if (fs && fs.role === 'moth' && fs.ref === this) {
+          formSlot = fs;
+          break;
+        }
+      }
+    }
+    if (cozy && (cozy.moth === this || formSlot) && !this.isCaught && !this.tangledInWeb) {
+      if (this.state === 'piercing') {
+        this.state = 'flutter';
+        this.pauseTimer = 0;
+      }
+      this.crystalPerch = null;
+      const rawTx = formSlot ? formSlot.targetX : cozy.mothTargetX;
+      const rawTy = formSlot ? formSlot.targetY : cozy.mothTargetY;
+      const tx = clamp(rawTx, this.margin, safeW);
+      const ty = clamp(rawTy, this.margin, safeH);
+      const dx = tx - this.x;
+      const dy = ty - this.y;
+      const dist = Math.hypot(dx, dy);
+      const isLoopMode = Boolean(formSlot) || cozy.mothMode === 'loop';
+      if (dist > 3) {
+        const desired = Math.atan2(dy, dx);
+        this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 5.2));
+        const spd = isLoopMode
+          ? lerp(this.baseSpeed * 0.72, this.baseSpeed * 1.38, clamp(dist / 95, 0, 1))
+          : lerp(this.baseSpeed * 0.45, this.baseSpeed * 1.15, clamp(dist / 85, 0, 1));
+        const step = Math.min(dist, spd * dt);
+        this.x = clamp(this.x + Math.cos(this.angle) * step, this.margin, safeW);
+        this.y = clamp(this.y + Math.sin(this.angle) * step, this.margin, safeH);
+        this.wingFold = Math.max(0, this.wingFold - dt * 5.0);
+        this.wingPhase += dt * (isLoopMode ? 22 : 17);
+      } else if (!isLoopMode) {
+        this.wingFold = Math.min(0.88, this.wingFold + dt * 3.8);
+        this.wingPhase += dt * 4.5;
+      } else {
+        this.wingFold = Math.max(0, this.wingFold - dt * 5.0);
+        this.wingPhase += dt * 22;
+      }
+      return;
+    }
+
+    // Магия ведения Німфи (шлейф за стрекозой)
+    if (
+      this.dragonflyLead &&
+      this.dragonflyLead.leader &&
+      this.dragonflyLead.slot &&
+      !this.isCaught &&
+      !this.tangledInWeb &&
+      !this.mantisConduct &&
+      this.state !== 'targeted' &&
+      this.state !== 'cocooned' &&
+      this.state !== 'eliminated'
+    ) {
+      const dl = this.dragonflyLead;
+      const leaderActive =
+        !dl.leader.exitComplete &&
+        !dl.leader.isExiting &&
+        (dl.leader.state === 'lead_flock' ||
+          ((dl.leader.state === 'rescue_firefly' || dl.leader.state === 'rescue_moth') && dl.leader.rescuePhase === 'escort'));
+      if (!leaderActive) {
+        this.dragonflyLead = null;
+      } else {
+        if (this.state === 'piercing') {
+          this.state = 'flutter';
+          this.pauseTimer = 0;
+        }
+        this.crystalPerch = null;
+        this.wingFold = Math.max(0, this.wingFold - dt * 5.5);
+        const dx = dl.slot.targetX - this.x;
+        const dy = dl.slot.targetY - this.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 2) {
+          const desired = Math.atan2(dy, dx);
+          this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 5.2));
+        }
+        const targetSpd = dist > 55 ? this.baseSpeed * 1.4 : this.baseSpeed * 1.05;
+        this.speed += (targetSpd - this.speed) * Math.min(1, dt * 5.5);
+        this.wingPhase += dt * (dist > 55 ? 25 : 21);
+        this.x = clamp(this.x + Math.cos(this.angle) * this.speed * dt, this.margin, safeW);
+        this.y = clamp(this.y + Math.sin(this.angle) * this.speed * dt, this.margin, safeH);
+        this.avoidGentleCornerWeb(context.gentleSpider, w, h, dt);
+        this.checkCreatedWebsEntanglement(context.createdWebs, dt);
+        return;
+      }
     }
 
     if (this.updateMothPairBehavior(dt, cursorX, cursorY, safeW, safeH, w, h, context)) {

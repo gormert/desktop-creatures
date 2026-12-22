@@ -1294,21 +1294,53 @@ cloneWebEntry(w) {
     if (this.exitComplete || this.isExiting) return false;
     const cleanHue = ((hue % 360) + 360) % 360;
     const src = (options && options.source) || 'resonance';
-    // Заряд маяка от Провідника не перебивается пассивным резонансом
-    if (src === 'resonance' && this.hornOverrideSource === 'beacon' && this.hornOverrideTimer > 1.0) {
+    // Замок цвета от Німфы не перебивается локальными эффектами
+    if (this.hornOverrideSource === 'color_lock' && src !== 'color_lock' && this.hornOverrideTimer > 0.5) {
       return false;
     }
+    // Заряд маяка от Провідника или «Вспышка тьмы» не перебиваются пассивным резонансом
+    if (
+      src === 'resonance' &&
+      (this.hornOverrideSource === 'beacon' || this.hornOverrideSource === 'dark_flash') &&
+      this.hornOverrideTimer > 1.0
+    ) {
+      return false;
+    }
+    const isDarkMode = src === 'dark_flash' || (src === 'color_lock' && Boolean(options && options.isDark));
+    const isWhiteMode = src === 'color_lock' && Boolean(options && options.isWhite);
+    const minSat = src === 'color_lock' ? 0 : (isDarkMode ? 10 : 20);
+    const maxSat = src === 'color_lock' ? 96 : 86;
+    const minLit = src === 'color_lock' ? 6 : (isDarkMode ? 6 : 26);
+    const maxLit = src === 'color_lock' ? 96 : 62;
     this.hornOverrideHue = cleanHue;
-    this.hornOverrideSat = clamp(options && typeof options.sat === 'number' ? options.sat : 68, 20, 86);
-    this.hornOverrideLit = clamp(options && typeof options.lit === 'number' ? options.lit : 44, 26, 62);
+    this.hornOverrideSat = clamp(options && typeof options.sat === 'number' ? options.sat : 68, minSat, maxSat);
+    this.hornOverrideLit = clamp(options && typeof options.lit === 'number' ? options.lit : 44, minLit, maxLit);
     this.hornOverrideTimer = Math.max(this.hornOverrideTimer || 0, clamp(durationSec, 8, 60));
     this.hornOverrideSource = src;
+    this.hornOverrideIsDark = isDarkMode;
+    this.hornOverrideIsWhite = isWhiteMode;
     this.resonancePulseTimer = Math.max(this.resonancePulseTimer || 0, 3.8);
     this.beaconGlowHue = cleanHue;
     return true;
   }
 
   updateCrystalResonance(dt, context = {}) {
+    const cl = context.colorLock;
+    const isPaintedByLock = Boolean(cl && cl.phase !== 'idle' && cl.paintedSet && cl.paintedSet.has(this));
+    if (isPaintedByLock && (cl.phase === 'sweeping' || cl.phase === 'locked')) {
+      this.hornOverrideSource = 'color_lock';
+      this.hornOverrideHue = cl.hue;
+      this.hornOverrideSat = cl.sat;
+      this.hornOverrideLit = cl.lit;
+      this.hornOverrideIsDark = Boolean(cl.isDark);
+      this.hornOverrideIsWhite = Boolean(cl.isWhite);
+      this.hornOverrideTimer = 1.5;
+      this.beaconGlowHue = cl.glowHue;
+    } else if (isPaintedByLock && cl.phase === 'releasing' && this.hornOverrideSource === 'color_lock') {
+      this.hornOverrideTimer = 0;
+      this.hornOverrideBlend = Math.min(this.hornOverrideBlend, clamp(cl.strength || 0, 0, 1));
+    }
+
     if (this.hornOverrideTimer > 0) {
       this.hornOverrideTimer = Math.max(0, this.hornOverrideTimer - dt);
     }
@@ -1322,6 +1354,8 @@ cloneWebEntry(w) {
     if (this.hornOverrideTimer <= 0 && this.hornOverrideBlend < 0.004) {
       this.hornOverrideBlend = 0;
       this.hornOverrideSource = null;
+      this.hornOverrideIsDark = false;
+      this.hornOverrideIsWhite = false;
     }
 
     if (this.crystalResonanceCooldown > 0) {
@@ -1710,19 +1744,32 @@ cloneWebEntry(w) {
         this.stateTimer = randomBetween(4.0, 8.0);
       }
     } else if (this.state === 'passive_web_crawl') {
-      // Редкое медленное проползание по паутине пешком
-      const dist = this.moveToward(this.targetX, this.targetY, 22, dt, w, h, 2.6, false);
-      if (this.flightTargetWeb && dist <= Math.max(28, (this.flightTargetWeb.radius ?? 85) * 0.55)) {
-        this.destroyWebAndFreeTrapped(this.flightTargetWeb, context);
-        this.flightTargetWeb = null;
-        this.pickBottomTarget(w, h);
-        this.state = 'crawl_bottom';
-        this.stateTimer = 8.0;
-      } else if (this.stateTimer <= 0) {
+      // Редкое медленное проползание по паутине пешком (с проверкой, что сеть ещё существует)
+      const targetRef = this.flightTargetWeb && this.flightTargetWeb.ref;
+      const targetStillAlive = Boolean(
+        targetRef &&
+        (targetRef.progress ?? 0) > 0.05 &&
+        targetRef.active !== false
+      );
+      if (!targetStillAlive) {
         this.flightTargetWeb = null;
         this.pickBottomTarget(w, h);
         this.state = 'crawl_bottom';
         this.stateTimer = 6.0;
+      } else {
+        const dist = this.moveToward(this.targetX, this.targetY, 22, dt, w, h, 2.6, false);
+        if (dist <= Math.max(28, (this.flightTargetWeb.radius ?? 85) * 0.55)) {
+          this.destroyWebAndFreeTrapped(this.flightTargetWeb, context);
+          this.flightTargetWeb = null;
+          this.pickBottomTarget(w, h);
+          this.state = 'crawl_bottom';
+          this.stateTimer = 8.0;
+        } else if (this.stateTimer <= 0) {
+          this.flightTargetWeb = null;
+          this.pickBottomTarget(w, h);
+          this.state = 'crawl_bottom';
+          this.stateTimer = 6.0;
+        }
       }
     } else if (this.state === 'entering_hide') {
       if (this.tryTriggerSpiderThreat(dt, context)) {
@@ -1822,16 +1869,36 @@ cloneWebEntry(w) {
       }
 
       if (!this.tryTriggerSpiderThreat(dt, context) && this.yieldPauseTimer <= 0) {
-        const dist = this.moveToward(this.targetX, this.targetY, 18, dt, w, h, 2.4, false);
-        if (dist <= 10 || this.stateTimer <= 0) {
-          this.chooseNextAutonomousState(w, h, context);
+        const cozy = context.cozyScene;
+        if (cozy && cozy.stagBeetle === this && (cozy.type === 'evening_caravan' || cozy.type === 'vortex_relay')) {
+          this.moveToward(cozy.beetleTargetX, cozy.beetleTargetY, cozy.type === 'vortex_relay' ? 24 : 20, dt, w, h, 2.4, false);
+        } else {
+          const dist = this.moveToward(this.targetX, this.targetY, 18, dt, w, h, 2.4, false);
+          if (dist <= 10 || this.stateTimer <= 0) {
+            this.chooseNextAutonomousState(w, h, context);
+          }
         }
       }
     } else {
       // 'idle' — спокойное ожидание у нижней грани
-      this.turnRateActual = 0;
-      if (!this.tryTriggerSpiderThreat(dt, context) && this.stateTimer <= 0) {
-        this.chooseNextAutonomousState(w, h, context);
+      const cozy = context.cozyScene;
+      if (cozy && cozy.stagBeetle === this && (cozy.type === 'evening_caravan' || cozy.type === 'vortex_relay')) {
+        this.state = 'crawl_bottom';
+        this.stateTimer = Math.max(3.0, cozy.duration - cozy.elapsed);
+      } else if (cozy && cozy.stagBeetle === this && (cozy.type === 'crowned_horn' || cozy.type === 'guide_at_horns' || cozy.type === 'beacon_light_duel')) {
+        this.turnRateActual = 0;
+        this.hornSwayPhase += dt * (cozy.type === 'beacon_light_duel' ? 2.2 : 1.45);
+        this.beaconGlowStrength = Math.max(this.beaconGlowStrength || 0, 0.48 + 0.22 * Math.sin(cozy.elapsed * 2.8));
+      } else if (cozy && cozy.stagBeetle === this && (cozy.type === 'two_shores' || cozy.type === 'wake_rebellion')) {
+        this.turnRateActual = 0;
+        const lift = Math.sin(cozy.elapsed * 2.4);
+        this.bodyPullOffset = lerp(this.bodyPullOffset, -2.6 * Math.max(0, lift), Math.min(1, dt * 6));
+        this.threatRollOffset = lerp(this.threatRollOffset, lift * 0.07, Math.min(1, dt * 6));
+      } else {
+        this.turnRateActual = 0;
+        if (!this.tryTriggerSpiderThreat(dt, context) && this.stateTimer <= 0) {
+          this.chooseNextAutonomousState(w, h, context);
+        }
       }
     }
 
@@ -2357,17 +2424,20 @@ cloneWebEntry(w) {
       let tipSat = lerp(fromPal.sat, toPal.sat, tipT);
       let tipLit = lerp(fromPal.lit, toPal.lit, tipT);
 
-      // Перекраска от резонанса с Кристалом или «Підживлення маяка» (угроза перекрывает её ниже)
+      // Перекраска от резонанса с Кристалом, «Підживлення маяка» или «Вспышки тьмы» (угроза перекрывает её ниже)
       const ov = clamp(this.hornOverrideBlend || 0, 0, 1);
+      const isDarkFlashHorn = this.hornOverrideSource === 'dark_flash' || (this.hornOverrideSource === 'color_lock' && Boolean(this.hornOverrideIsDark));
+      const darkOv = isDarkFlashHorn ? clamp(ov * (1 - thr), 0, 1) : 0;
       if (ov > 0.01) {
+        const isWhiteLockHorn = this.hornOverrideSource === 'color_lock' && Boolean(this.hornOverrideIsWhite);
         const ovHue = this.hornOverrideHue ?? baseHue;
-        const ovTipHue = (ovHue + 10) % 360;
+        const ovTipHue = isDarkFlashHorn ? (this.hornOverrideSource === 'color_lock' ? (this.beaconGlowHue ?? 276) : 276) : (ovHue + 10) % 360;
         baseHue = lerpHue(baseHue, ovHue, ov);
         baseSat = lerp(baseSat, this.hornOverrideSat ?? 68, ov);
         baseLit = lerp(baseLit, this.hornOverrideLit ?? 44, ov);
         tipHue = lerpHue(tipHue, ovTipHue, ov);
-        tipSat = lerp(tipSat, clamp((this.hornOverrideSat ?? 68) + 8, 20, 90), ov);
-        tipLit = lerp(tipLit, clamp((this.hornOverrideLit ?? 44) + 12, 34, 70), ov);
+        tipSat = lerp(tipSat, isDarkFlashHorn ? 56 : (isWhiteLockHorn ? 8 : clamp((this.hornOverrideSat ?? 68) + 8, 0, 96)), ov);
+        tipLit = lerp(tipLit, isDarkFlashHorn ? 22 : (isWhiteLockHorn ? 97 : clamp((this.hornOverrideLit ?? 44) + 12, 34, 96)), ov);
       }
 
       // При запугивании паука рога наливаются глубоким красно-бурым оттенком
@@ -2392,6 +2462,11 @@ cloneWebEntry(w) {
       const litTip = clamp(tipLit + br * 10 + hornBoost * 24 + 18 + snapFlash, 42, 86); // светлые концы
       const satMain = clamp(baseSat + hideSatBoost, 10, 84);
       const satTip = clamp(tipSat + hideSatBoost + 6, 12, 90);
+      const effLitMain = darkOv > 0.01 ? lerp(litMain, 8 + hornBoost * 4, darkOv) : litMain;
+      const effLitEdge = darkOv > 0.01 ? lerp(litEdge, 3.5, darkOv) : litEdge;
+      const effLitTip = darkOv > 0.01 ? lerp(litTip, 22 + hornBoost * 8, darkOv) : litTip;
+      const effSatMain = darkOv > 0.01 ? lerp(satMain, 24, darkOv) : satMain;
+      const effSatTip = darkOv > 0.01 ? lerp(satTip, 58, darkOv) : satTip;
       const alpha = clamp(0.76 + hornBoost * 0.22 + thr * 0.16, 0.7, 0.98);
 
       const sp = hv.spread;
@@ -2409,12 +2484,12 @@ cloneWebEntry(w) {
       ctx.translate(side * 4.6, 15.4);
       ctx.rotate(jawAngle);
 
-      const hornKey = `${Math.round(baseHue / 3)}_${Math.round(tipHue / 3)}_${Math.round(satMain / 4)}_${Math.round(litMain / 3)}_${Math.round(litTip / 3)}_${Math.round(alpha * 25)}`;
+      const hornKey = `${Math.round(baseHue / 3)}_${Math.round(tipHue / 3)}_${Math.round(effSatMain / 4)}_${Math.round(effLitMain / 3)}_${Math.round(effLitTip / 3)}_${Math.round(alpha * 25)}`;
       if (flow._hornKey !== hornKey || !flow._hornGrad) {
         const hornGrad = ctx.createLinearGradient(0, 0, side * 3 * sp, 25 * ln);
-        hornGrad.addColorStop(0.0, hslToString(baseHue, clamp(satMain - 8, 8, 70), litEdge, alpha));
-        hornGrad.addColorStop(0.48, hslToString(baseHue, satMain + 4, litMain, alpha));
-        hornGrad.addColorStop(1.0, hslToString(tipHue, satTip, litTip, alpha));
+        hornGrad.addColorStop(0.0, hslToString(baseHue, clamp(effSatMain - 8, 8, 70), effLitEdge, alpha));
+        hornGrad.addColorStop(0.48, hslToString(baseHue, effSatMain + 4, effLitMain, alpha));
+        hornGrad.addColorStop(1.0, hslToString(tipHue, effSatTip, effLitTip, alpha));
         flow._hornGrad = hornGrad;
         flow._hornKey = hornKey;
       }
@@ -2439,7 +2514,7 @@ cloneWebEntry(w) {
       ctx.fill();
 
       // Внутренняя тёмная грань кристалла (добавляет объём и глубину)
-      ctx.fillStyle = hslToString(baseHue, clamp(satMain - 6, 8, 70), clamp(litEdge - 8, 6, 36), 0.44);
+      ctx.fillStyle = hslToString(baseHue, clamp(effSatMain - 6, 8, 70), clamp(effLitEdge - 8, 3, 36), 0.44);
       ctx.beginPath();
       ctx.moveTo(-side * 1.2, 0.4);
       ctx.lineTo(side * 6.6 * sp, 13.2 * ln);
@@ -2451,7 +2526,7 @@ cloneWebEntry(w) {
       ctx.fill();
 
       // Светлая нижне-боковая кристаллическая грань
-      ctx.fillStyle = hslToString(tipHue, clamp(satTip + 8, 12, 88), clamp(litTip + 8, 34, 84), 0.34 + hornBoost * 0.22);
+      ctx.fillStyle = hslToString(tipHue, clamp(effSatTip + 8, 12, 88), darkOv > 0.01 ? lerp(clamp(litTip + 8, 34, 84), 24, darkOv) : clamp(litTip + 8, 34, 84), 0.34 + hornBoost * 0.22);
       ctx.beginPath();
       ctx.moveTo(side * 1.2, 1.8);
       ctx.lineTo(side * 6.0 * sp, 4.4 * ln);
@@ -2461,7 +2536,7 @@ cloneWebEntry(w) {
       ctx.fill();
 
       // Широкая светлая верхняя грань к острому кончику рога
-      ctx.fillStyle = hslToString(tipHue, clamp(satTip + 6, 12, 86), clamp(litTip + 14, 40, 88), 0.34 + hornBoost * 0.24);
+      ctx.fillStyle = hslToString(tipHue, clamp(effSatTip + 6, 12, 86), darkOv > 0.01 ? lerp(clamp(litTip + 14, 40, 88), 30, darkOv) : clamp(litTip + 14, 40, 88), 0.34 + hornBoost * 0.24);
       ctx.beginPath();
       ctx.moveTo(side * 6.8 * sp, 13.4 * ln);
       ctx.lineTo(side * 9.6 * sp, 13.0 * ln);
@@ -2472,7 +2547,9 @@ cloneWebEntry(w) {
       ctx.fill();
 
       // Главный хребет и боковые рёбра кристаллической фактуры
-      ctx.strokeStyle = hslToString(tipHue, satTip, clamp(litMain + 18, 38, 84), 0.68 + hornBoost * 0.28);
+      const ridgeLit = darkOv > 0.01 ? lerp(clamp(litMain + 18, 38, 84), 50, darkOv) : clamp(litMain + 18, 38, 84);
+      const ridgeAlpha = darkOv > 0.01 ? lerp(0.68, 0.56, darkOv) + hornBoost * 0.22 : 0.68 + hornBoost * 0.28;
+      ctx.strokeStyle = hslToString(tipHue, effSatTip, ridgeLit, ridgeAlpha);
       ctx.lineWidth = 1.0;
       ctx.beginPath();
       ctx.moveTo(side * 1.2, 1.6);
@@ -2482,7 +2559,9 @@ cloneWebEntry(w) {
       ctx.stroke();
 
       // Косые переломы граней к зубцам и острой вершине
-      ctx.strokeStyle = hslToString(tipHue, satTip, clamp(litMain + 14, 34, 80), 0.48 + hornBoost * 0.2);
+      const bevelLit = darkOv > 0.01 ? lerp(clamp(litMain + 14, 34, 80), 44, darkOv) : clamp(litMain + 14, 34, 80);
+      const bevelAlpha = darkOv > 0.01 ? lerp(0.48, 0.36, darkOv) + hornBoost * 0.16 : 0.48 + hornBoost * 0.2;
+      ctx.strokeStyle = hslToString(tipHue, effSatTip, bevelLit, bevelAlpha);
       ctx.lineWidth = 0.7;
       ctx.beginPath();
       ctx.moveTo(side * 6.8 * sp, 13.4 * ln);
@@ -2496,7 +2575,7 @@ cloneWebEntry(w) {
       ctx.stroke();
 
       // Чёткий тёмный контур рога для выразительности на любом фоне
-      ctx.strokeStyle = hslToString(baseHue, clamp(satMain - 10, 6, 45), clamp(litEdge - 10, 4, 22), 0.72);
+      ctx.strokeStyle = hslToString(baseHue, clamp(effSatMain - 10, 6, 45), clamp(effLitEdge - 10, 2, 22), 0.72);
       ctx.lineWidth = 0.8;
       ctx.beginPath();
       ctx.moveTo(-side * 1.4, 0);
@@ -2509,14 +2588,28 @@ cloneWebEntry(w) {
       ctx.restore();
     }
 
-    // 2.8. Мягкое свечение между рогами: плавно появляется в засаде и плавно угасает при выходе
-    if (this.beaconGlowStrength > 0.01) {
-      const sprite = getGlowSprite(this.beaconGlowHue);
+    // 2.8. Мягкое свечение между рогами: засада или лёгкий отблеск от «Вспышки тьмы» / цветового замка
+    const darkGlowStrength = (this.hornOverrideSource === 'dark_flash' || (this.hornOverrideSource === 'color_lock' && Boolean(this.hornOverrideIsDark)))
+      ? clamp((this.hornOverrideBlend || 0) * (1 - clamp(this.threatBlend, 0, 1)) * 0.46, 0, 0.46)
+      : 0;
+    const isWhiteLockGlow = this.hornOverrideSource === 'color_lock' && Boolean(this.hornOverrideIsWhite);
+    const whiteGlowStrength = isWhiteLockGlow
+      ? clamp((this.hornOverrideBlend || 0) * (1 - clamp(this.threatBlend, 0, 1)) * 0.52, 0, 0.52)
+      : 0;
+    const effGlowStrength = Math.max(this.beaconGlowStrength, darkGlowStrength, whiteGlowStrength);
+    if (effGlowStrength > 0.01) {
+      const glowHue = whiteGlowStrength >= darkGlowStrength && whiteGlowStrength > this.beaconGlowStrength
+        ? 'white'
+        : darkGlowStrength > this.beaconGlowStrength
+          ? (this.hornOverrideSource === 'color_lock' ? (this.beaconGlowHue ?? 276) : 276)
+          : this.beaconGlowHue;
+      const sprite = getGlowSprite(glowHue);
       if (sprite) {
-        const pulse = 0.78 + 0.22 * Math.sin(this.hidePulsePhase);
-        const glowR = (13.5 + 3.5 * pulse) * (0.65 + 0.35 * this.beaconGlowStrength);
+        const pulsePhase = darkGlowStrength > this.beaconGlowStrength ? this.hornSwayPhase * 1.4 : this.hidePulsePhase;
+        const pulse = 0.78 + 0.22 * Math.sin(pulsePhase);
+        const glowR = (13.5 + 3.5 * pulse) * (0.65 + 0.35 * effGlowStrength);
         ctx.save();
-        ctx.globalAlpha = clamp(this.beaconGlowStrength * (0.42 + 0.26 * pulse), 0, 0.72);
+        ctx.globalAlpha = clamp(effGlowStrength * (0.40 + 0.24 * pulse), 0, 0.68);
         ctx.drawImage(sprite, -glowR, 26.5 - glowR, glowR * 2, glowR * 2);
         ctx.restore();
       }

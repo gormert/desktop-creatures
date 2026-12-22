@@ -52,12 +52,14 @@ class EchoMoth {
     this.emergeProgress = 0;
     this.turnTimer = randomBetween(0.5, 1.3);
 
-    // 'cooldown' | 'entering' | 'roam' | 'diving' | 'in_hole' | 'emerging' | 'conducted' | 'dark_flash'
+    // 'cooldown' | 'entering' | 'roam' | 'diving' | 'in_hole' | 'emerging' | 'conducted' | 'dark_flash' | 'exiting'
     this.state = 'cooldown';
     this.spawnCooldown = randomBetween(FIRST_SPAWN_MIN, FIRST_SPAWN_MAX);
     this.lifeTimer = 0;
     this.opacity = 0;
     this.scaleAnim = 1;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
 
     // Ныряние в дыры
     this.holeCooldown = randomBetween(6, 11);
@@ -163,8 +165,35 @@ class EchoMoth {
     this.targetHole = null;
     this.holeTimer = 0;
     this.mantisConduct = null;
+    this.exitTargetX = null;
+    this.exitTargetY = null;
+    this.darkFlashRadius = 0;
+    this.darkFlashTriggered = false;
     this.x = -9999;
     this.y = -9999;
+  }
+
+  // Плавный уход за правую грань экрана (как у обычной моли)
+  beginExitToEdge(boundsWidth = 1280, boundsHeight = 720) {
+    if (!this.isActive() || this.state === 'exiting') return;
+    if (this.state === 'in_hole' || this.opacity <= 0.02 || (this.state === 'dark_flash' && this.darkFlashTriggered)) {
+      this.finishCycle();
+      return;
+    }
+
+    const w = Math.max(220, boundsWidth || 1280);
+    const h = Math.max(220, boundsHeight || 720);
+    const safeH = Math.max(this.margin + 20, h - this.margin);
+
+    this.targetHole = null;
+    this.holeTimer = 0;
+    this.mantisConduct = null;
+    this.darkFlashRadius = 0;
+    this.darkFlashTriggered = false;
+    this.state = 'exiting';
+    this.opacity = Math.max(this.opacity, 0.35);
+    this.exitTargetX = w + 52;
+    this.exitTargetY = clamp(this.y + randomBetween(-65, 65), this.margin, safeH);
   }
 
   // Перехват кнопкой «Листик» в момент нырка
@@ -247,6 +276,21 @@ class EchoMoth {
           mode: 'dark_flash',
           maxGlow: 0.38,
           spreadDeg: 4
+        });
+      }
+    }
+  }
+
+  tintStagHornsDark(stagBeetles) {
+    if (!Array.isArray(stagBeetles) || stagBeetles.length === 0) return;
+    for (let i = 0; i < stagBeetles.length; i += 1) {
+      const b = stagBeetles[i];
+      if (!b || b.exitComplete || b.isEntering || b.isExiting) continue;
+      if (typeof b.applyHornColorOverride === 'function') {
+        b.applyHornColorOverride(276, randomBetween(14, 20), {
+          source: 'dark_flash',
+          sat: 26,
+          lit: 8
         });
       }
     }
@@ -390,6 +434,19 @@ class EchoMoth {
     if (!this.isActive()) return;
     const w = Math.max(240, width || 1280);
     const h = Math.max(240, height || 720);
+    if (this.state === 'exiting') {
+      this.exitTargetX = w + 52;
+      this.exitTargetY = clamp(this.exitTargetY ?? this.y, this.margin, h - this.margin);
+      return;
+    }
+    if (this.state === 'dark_flash') {
+      const minX = this.margin + 40;
+      const maxX = Math.max(minX + 20, w - this.margin - 40);
+      const minY = this.margin + 40;
+      const maxY = Math.max(minY + 20, h - this.margin - 40);
+      this.darkFlashCenterX = clamp(this.darkFlashCenterX, minX, maxX);
+      this.darkFlashCenterY = clamp(this.darkFlashCenterY, minY, maxY);
+    }
     if (this.state !== 'entering' && this.state !== 'in_hole') {
       this.x = clamp(this.x, this.margin, w - this.margin);
       this.y = clamp(this.y, this.margin, h - this.margin);
@@ -418,6 +475,38 @@ class EchoMoth {
     }
 
     this.wingPhase = (this.wingPhase + dt * 20) % (TWO_PI * 100);
+
+    // Плавный уход за правую грань экрана (как у обычной моли)
+    if (this.state === 'exiting') {
+      const tx = this.exitTargetX ?? (w + 52);
+      const ty = this.exitTargetY ?? this.y;
+      const desired = Math.atan2(ty - this.y, tx - this.x);
+      this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 6.5));
+      this.wingFold = Math.max(0, this.wingFold - dt * 6.0);
+      this.scaleAnim = lerp(this.scaleAnim, 1, Math.min(1, dt * 6));
+      this.opacity = lerp(this.opacity, 0.76, Math.min(1, dt * 5));
+      this.wingPhase = (this.wingPhase + dt * 8) % (TWO_PI * 100);
+
+      const exitSpeed = Math.max(92, this.baseSpeed * 1.75);
+      const flutterOffset = Math.sin(this.wingPhase * 0.45) * 0.18;
+      this.x += Math.cos(this.angle + flutterOffset) * exitSpeed * dt;
+      this.y = clamp(
+        this.y + Math.sin(this.angle + flutterOffset) * exitSpeed * dt,
+        this.margin * 0.5,
+        h - this.margin * 0.5
+      );
+
+      this.pollenTimer -= dt;
+      if (this.pollenTimer <= 0 && this.x < w + 8) {
+        this.pollenTimer = randomBetween(0.2, 0.35);
+        this.spawnBlackPollen(1, 0.8);
+      }
+
+      if (this.x > w + 36) {
+        this.finishCycle();
+      }
+      return;
+    }
 
     // «Живое созвездие» сжигает Эхо-моль только на финальной вспышке (climax), если она на экране
     const constEv = context.constellationEvent;
@@ -454,6 +543,7 @@ class EchoMoth {
           this.darkFlashTriggered = true;
           this.spawnBlackPollen(20, 1.75);
           this.tintCrystalsDark(context.stickInsects);
+          this.tintStagHornsDark(context.stagBeetles);
         }
       }
 
@@ -574,8 +664,9 @@ class EchoMoth {
           this.x = clamp(exitHole.x, this.margin, safeW);
           this.y = clamp(exitHole.y, this.margin, safeH);
         } else {
-          this.x = randomBetween(this.margin + 20, safeW - 20);
-          this.y = randomBetween(this.margin + 20, safeH - 20);
+          // Если все дыры затянулись, пока Эхо-моль была внутри — не выныриваем из «пустого воздуха»
+          this.finishCycle();
+          return;
         }
         this.targetHole = null;
         this.angle = randomBetween(0, TWO_PI);
@@ -618,6 +709,49 @@ class EchoMoth {
     this.scaleAnim = lerp(this.scaleAnim, 1, Math.min(1, dt * 6));
     this.opacity = lerp(this.opacity, 0.76, Math.min(1, dt * 4));
     this.wingFold = Math.max(0, this.wingFold - dt * 5.5);
+
+    // Мирная/хаотичная сцена для Эхо-моли
+    const cozy = context.cozyScene;
+    if (cozy && cozy.echoMoth === this) {
+      if (cozy.type === 'quiet_echo_guest' || cozy.type === 'pollen_whisper') {
+        const targetX = clamp(cozy.focusX + Math.cos(cozy.elapsed * 0.9) * 58, this.margin, safeW);
+        const targetY = clamp(cozy.focusY - 26 + Math.sin(cozy.elapsed * 0.9) * 32, this.margin, safeH);
+        const desired = Math.atan2(targetY - this.y, targetX - this.x);
+        this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 3.4));
+        const calmSpd = this.baseSpeed * 0.55;
+        this.x = clamp(this.x + Math.cos(this.angle) * calmSpd * dt, this.margin, safeW);
+        this.y = clamp(this.y + Math.sin(this.angle) * calmSpd * dt, this.margin, safeH);
+        this.holeCooldown = Math.max(this.holeCooldown, 4.0);
+        this.pollenTimer -= dt;
+        if (this.pollenTimer <= 0) {
+          this.pollenTimer = randomBetween(0.35, 0.55);
+          this.spawnBlackPollen(1, 0.5);
+        }
+        return;
+      }
+      if (cozy.type === 'dark_conductor_ricochet' || cozy.type === 'web_labyrinth_train') {
+        const tx = clamp(cozy.echoRicochetX, this.margin, safeW);
+        const ty = clamp(cozy.echoRicochetY, this.margin, safeH);
+        const dx = tx - this.x;
+        const dy = ty - this.y;
+        if (dx * dx + dy * dy < 900) {
+          cozy.echoRicochetX = clamp(w - tx, this.margin + 30, safeW - 30);
+          cozy.echoRicochetY = clamp(h - ty, this.margin + 30, safeH - 30);
+        }
+        const desired = Math.atan2(dy, dx);
+        this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 4.8));
+        const fastSpd = cozy.type === 'dark_conductor_ricochet' ? this.baseSpeed * 1.5 : this.baseSpeed * 1.25;
+        this.x = clamp(this.x + Math.cos(this.angle) * fastSpd * dt, this.margin, safeW);
+        this.y = clamp(this.y + Math.sin(this.angle) * fastSpd * dt, this.margin, safeH);
+        this.holeCooldown = Math.max(this.holeCooldown, 4.0);
+        this.pollenTimer -= dt;
+        if (this.pollenTimer <= 0) {
+          this.pollenTimer = cozy.type === 'dark_conductor_ricochet' ? 0.09 : 0.14;
+          this.spawnBlackPollen(cozy.type === 'dark_conductor_ricochet' ? 2 : 1, 1.3);
+        }
+        return;
+      }
+    }
 
     this.turnTimer -= dt;
     if (this.turnTimer <= 0) {

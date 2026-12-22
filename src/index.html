@@ -80,7 +80,7 @@
       display: flex;
       flex-direction: column;
       gap: 4px;
-      min-width: 210px;
+      min-width: 216px;
       padding: 10px 10px 9px;
       border-radius: 10px;
       background: var(--popover-grad);
@@ -283,6 +283,61 @@
     .moth-row:has(input:checked) .stepper span {
       color: var(--text-main);
     }
+
+    .nymph-morphs {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: 6px;
+      flex-shrink: 0;
+    }
+
+    .nymph-diamond {
+      width: 9px;
+      height: 9px;
+      padding: 0;
+      border-radius: 1.5px;
+      transform: rotate(45deg);
+      border: 1px solid rgba(255, 255, 255, 0.36);
+      cursor: pointer;
+      opacity: 0.62;
+      box-shadow: 0 0 0 0 rgba(255, 255, 255, 0);
+      transition:
+        opacity 0.16s var(--ease-smooth),
+        transform 0.16s var(--ease-smooth),
+        box-shadow 0.16s var(--ease-smooth),
+        border-color 0.16s var(--ease-smooth);
+    }
+
+    .nymph-diamond:hover {
+      opacity: 1;
+      transform: rotate(45deg) scale(1.22);
+    }
+
+    .nymph-diamond.is-active {
+      opacity: 1;
+      transform: rotate(45deg) scale(1.26);
+      border-color: #ffffff;
+      box-shadow: 0 0 6px currentColor;
+    }
+
+    .nymph-diamond.is-pending {
+      opacity: 1;
+      transform: rotate(45deg) scale(1.18);
+      border-style: dashed;
+      border-color: var(--acid-yellow);
+    }
+
+    .nymph-diamond.is-pulse {
+      transform: rotate(45deg) scale(1.48);
+      box-shadow: 0 0 9px currentColor;
+    }
+
+    .nymph-diamond[data-morph="red"] { background: #e63950; color: #e63950; }
+    .nymph-diamond[data-morph="yellow"] { background: #f5c83b; color: #f5c83b; }
+    .nymph-diamond[data-morph="green"] { background: #27b874; color: #27b874; }
+    .nymph-diamond[data-morph="blue"] { background: #38bdf8; color: #38bdf8; }
+    .nymph-diamond[data-morph="black"] { background: #3c2b66; color: #b094ff; border-color: #b094ff; }
 
     .toggle-arrow {
       margin-left: -10px;
@@ -510,6 +565,28 @@
           </label>
           <div class="moth-row">
             <label class="menu-item">
+              <input type="checkbox" id="chk-dragonfly">
+              <svg class="creature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="5.5" r="1.4" />
+                <path d="M12 7v12.5" />
+                <polygon points="12,21.5 10.8,19.8 12,18.4 13.2,19.8" />
+                <path d="M12 9.2C8.5 6.8 3.2 6.8 2.5 9c-.5 1.6 3.5 2.4 9.5 1.2" />
+                <path d="M12 9.2C15.5 6.8 20.8 6.8 21.5 9c.5 1.6-3.5 2.4-9.5 1.2" />
+                <path d="M12 11.4C8.8 11.2 4.2 12.2 4 14c-.2 1.5 3.6 1.5 8-1.4" />
+                <path d="M12 11.4C15.2 11.2 19.8 12.2 20 14c.2 1.5-3.6 1.5-8-1.4" />
+              </svg>
+              <span data-i18n="dragonfly">Німфа</span>
+            </label>
+            <div class="nymph-morphs" id="nymph-morphs">
+              <button type="button" class="nymph-diamond" data-morph="red" data-i18n-title="nymphRed" title="Червона Німфа"></button>
+              <button type="button" class="nymph-diamond" data-morph="yellow" data-i18n-title="nymphYellow" title="Жовта Німфа"></button>
+              <button type="button" class="nymph-diamond" data-morph="green" data-i18n-title="nymphGreen" title="Зелена Німфа"></button>
+              <button type="button" class="nymph-diamond" data-morph="blue" data-i18n-title="nymphBlue" title="Блакитна Німфа"></button>
+              <button type="button" class="nymph-diamond" data-morph="black" data-i18n-title="nymphBlack" title="Чорна Німфа"></button>
+            </div>
+          </div>
+          <div class="moth-row">
+            <label class="menu-item">
               <input type="checkbox" id="chk-firefly">
               <svg class="creature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="3.2" />
@@ -517,7 +594,7 @@
               </svg>
               <span data-i18n="fireflies">Вогники</span>
             </label>
-              <div class="stepper" data-i18n-title="firefliesCountTitle" title="Кількість вогників (0–10)">
+              <div class="stepper" data-i18n-title="firefliesCountTitle" title="Кількість вогників (0–13)">
                 <button id="btn-firefly-minus" type="button">−</button>
                 <span id="firefly-count-label">0</span>
                 <button id="btn-firefly-plus" type="button">+</button>
@@ -611,6 +688,16 @@
             <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 14.5 9.5" />
             <path d="M9.5 14.5L8.5 11.5" />
             <path d="M12 12.5L15 13" />
+          </svg>
+        </button>
+        <button id="btn-random-creatures" class="brush-dock-btn" type="button" data-i18n-title="randomCreaturesTitle" title="Випадковий набір створінь" aria-label="Випадковий набір створінь">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="18" height="18" x="3" y="3" rx="3" ry="3" />
+            <circle cx="8.5" cy="8.5" r="1.35" fill="currentColor" stroke="none" />
+            <circle cx="15.5" cy="8.5" r="1.35" fill="currentColor" stroke="none" />
+            <circle cx="12" cy="12" r="1.35" fill="currentColor" stroke="none" />
+            <circle cx="8.5" cy="15.5" r="1.35" fill="currentColor" stroke="none" />
+            <circle cx="15.5" cy="15.5" r="1.35" fill="currentColor" stroke="none" />
           </svg>
         </button>
         <button id="btn-dismiss-all" class="brush-dock-btn" type="button" data-i18n-title="dismissAllTitle" title="Відпустити всіх створінь" aria-label="Відпустити всіх створінь">

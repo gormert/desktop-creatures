@@ -571,7 +571,7 @@ class StickInsect {
   }
 
   triggerCrystalGradient(baseHue = null) {
-    if (this.exitComplete || !Array.isArray(this.crystalCluster) || this.crystalCluster.length === 0) return;
+    if (this._colorLocked || this.exitComplete || !Array.isArray(this.crystalCluster) || this.crystalCluster.length === 0) return;
 
     const startHue = typeof baseHue === 'number'
       ? ((baseHue % 360) + 360) % 360
@@ -599,7 +599,7 @@ class StickInsect {
   }
 
   applyConductedClusterTone(sessionHue) {
-    if (this.exitComplete || !Array.isArray(this.crystalCluster) || this.crystalCluster.length === 0) return;
+    if (this._colorLocked || this.exitComplete || !Array.isArray(this.crystalCluster) || this.crystalCluster.length === 0) return;
 
     const baseHue = typeof sessionHue === 'number'
       ? ((sessionHue % 360) + 360) % 360
@@ -663,13 +663,21 @@ class StickInsect {
   applyResonanceTone(hue, sat = 74, lit = 52, holdSec = 26, options = {}) {
     if (this.exitComplete || !Array.isArray(this.crystalCluster) || this.crystalCluster.length === 0) return false;
 
+    const mode = (options && options.mode) || 'resonance';
+    const isColorLockReq = mode === 'color_lock' || (options && options.source === 'color_lock');
+    if (this._colorLocked && !isColorLockReq) {
+      return false;
+    }
+
     const baseHue = typeof hue === 'number'
       ? ((hue % 360) + 360) % 360
       : this.getDominantCrystalHue();
-    const targetSat = clamp(Math.round(sat), 12, 86);
-    const targetLit = clamp(Math.round(lit), 10, 62);
+    const targetSat = isColorLockReq ? clamp(Math.round(sat), 0, 98) : clamp(Math.round(sat), 12, 86);
+    const targetLit = isColorLockReq ? clamp(Math.round(lit), 6, 96) : clamp(Math.round(lit), 10, 62);
+    if (isColorLockReq) {
+      this.constellationWaveQueue.length = 0;
+    }
     const duration = clamp(holdSec, 4.0, 55.0);
-    const mode = (options && options.mode) || 'resonance';
     const maxGlow = clamp(options && typeof options.maxGlow === 'number' ? options.maxGlow : 0.70, 0.30, 0.72);
     const spreadDeg = options && typeof options.spreadDeg === 'number' ? options.spreadDeg : 8;
     const count = this.crystalCluster.length;
@@ -713,6 +721,10 @@ class StickInsect {
   }
 
   updateConstellationReaction(dt, constellationEvent) {
+    if (this._colorLocked) {
+      this.constellationWaveQueue.length = 0;
+      return;
+    }
     if (
       constellationEvent &&
       constellationEvent.phase === 'climax' &&
@@ -781,7 +793,7 @@ class StickInsect {
   }
 
   updateCrystalHarmonyReaction(dt, harmonyEvent) {
-    if (!harmonyEvent || harmonyEvent.phase !== 'active') return;
+    if (this._colorLocked || !harmonyEvent || harmonyEvent.phase !== 'active') return;
     const isEchoFlash = harmonyEvent.mode === 'echo_flash';
     const isLeader = harmonyEvent.leader === this;
 
@@ -869,8 +881,8 @@ class StickInsect {
       this.mothTintCooldown = Math.max(0, this.mothTintCooldown - dt);
     }
 
-    // Светлячки: яркие цвета (высший приоритет, перезаписывают одиночные эффекты)
-    if (Array.isArray(fireflies) && this.lightAbsorbCooldown <= 0 && this.crystalCluster.length > 0) {
+    // Светлячки: яркие цвета (высший приоритет, перезаписывают одиночные эффекты; блокируем при цветовом замке)
+    if (!this._colorLocked && Array.isArray(fireflies) && this.lightAbsorbCooldown <= 0 && this.crystalCluster.length > 0) {
       const clusterLen = this.crystalCluster.length;
       let matched = 0;
       let startOffset = 0;
@@ -897,8 +909,8 @@ class StickInsect {
       }
     }
 
-    // Моль: тёмные оттенки (высший приоритет, перезаписывают одиночные эффекты)
-    if (Array.isArray(moths) && this.mothTintCooldown <= 0) {
+    // Моль: тёмные оттенки (высший приоритет, перезаписывают одиночные эффекты; блокируем при цветовом замке)
+    if (!this._colorLocked && Array.isArray(moths) && this.mothTintCooldown <= 0) {
       let hasNearbyMoth = false;
       for (let i = 0; i < moths.length; i += 1) {
         const m = moths[i];
@@ -974,6 +986,7 @@ class StickInsect {
   }
 
   updateAmbientCrystalEvents(dt) {
+    if (this._colorLocked) return;
     let hasEncounter = false;
     for (let i = 0; i < this.crystalCluster.length; i += 1) {
       if (this.crystalCluster[i].colorSource === 'encounter') {
@@ -1664,6 +1677,35 @@ class StickInsect {
 
     const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
     this.updateLegPhysics(dt, speedMag);
+    const cl = context.colorLock;
+    const isPaintedByLock = Boolean(cl && cl.phase !== 'idle' && cl.paintedSet && cl.paintedSet.has(this));
+    if (isPaintedByLock && (cl.phase === 'sweeping' || cl.phase === 'locked')) {
+      this._colorLocked = true;
+      this.constellationWaveQueue.length = 0;
+      for (let ci = 0; ci < this.crystalCluster.length; ci += 1) {
+        const c = this.crystalCluster[ci];
+        if (!c) continue;
+        c.absorbedHue = cl.hue;
+        c.absorbedSat = cl.sat;
+        c.absorbedLit = cl.lit;
+        c.absorbBlend = lerp(c.absorbBlend || 0, 1.0, Math.min(1, dt * 6.5));
+        c.absorbHoldTimer = Math.max(c.absorbHoldTimer || 0, 1.5);
+        c.colorSource = 'encounter';
+        c.ambientMode = 'color_lock';
+        c.targetGlow = Math.max(c.targetGlow || 0.22, cl.isWhite ? 0.68 : (cl.isDark ? 0.56 : 0.62));
+      }
+    } else if (isPaintedByLock && cl.phase === 'releasing') {
+      this._colorLocked = false;
+      const relStr = clamp(cl.strength || 0, 0, 1);
+      for (let ci = 0; ci < this.crystalCluster.length; ci += 1) {
+        const c = this.crystalCluster[ci];
+        if (!c || c.ambientMode !== 'color_lock') continue;
+        c.absorbHoldTimer = 0;
+        c.absorbBlend = Math.min(c.absorbBlend || 0, relStr);
+      }
+    } else {
+      this._colorLocked = false;
+    }
     this.updateCrystalHarmonyReaction(dt, context.crystalHarmonyEvent || null);
     this.updateConstellationReaction(dt, context.constellationEvent || null);
     this.updateFireflyCrystalReaction(dt, context.fireflies || null, context.moths || null);
@@ -2161,8 +2203,8 @@ class StickInsect {
         const capKey = `${Math.round(hideMask * 25)}_${Math.round(topY)}_${Math.round(bottomY)}`;
         if (this._capGradKey !== capKey || !this._capGrad) {
           const capGrad = ctx.createLinearGradient(midX, topY, midX, bottomY);
-          capGrad.addColorStop(0, `hsla(154, 5%, 36%, ${(0.06 * hideMask).toFixed(3)})`);
-          capGrad.addColorStop(1, `hsla(154, 4%, 24%, ${(0.32 * hideMask).toFixed(3)})`);
+          capGrad.addColorStop(0, hslToString(154, 5, 36, 0.06 * hideMask));
+          capGrad.addColorStop(1, hslToString(154, 4, 24, 0.32 * hideMask));
           this._capGrad = capGrad;
           this._capGradKey = capKey;
         }
@@ -2174,7 +2216,7 @@ class StickInsect {
       ctx.fill();
 
       // Контурная линия, плавно соединяющая внешние грани крайних кристаллов
-      ctx.strokeStyle = `hsla(154, 8%, 64%, ${0.32 * hideMask})`;
+      ctx.strokeStyle = hslToString(154, 8, 64, 0.32 * hideMask);
       ctx.lineWidth = 0.8;
       ctx.beginPath();
       ctx.moveTo(leftX, leftY);
@@ -2197,10 +2239,10 @@ class StickInsect {
       const baseSat = lerp(4, c.absorbedSat ?? 78, b); // в покое дымчато-серый
       const baseLit = lerp(42, c.absorbedLit ?? 56, b);
 
-     // Мягкое свечение (почти невесомое в покое)
+      // Мягкое свечение (почти невесомое в покое; точно следует насыщенности/светлоте кристалла)
       const haloR = c.length * (0.64 + glowAlpha * 0.42);
       const haloAlpha = clamp(glowAlpha * (0.10 + charge * 0.34), 0, 1);
-      const haloSprite = haloAlpha > 0.005 ? getCrystalHaloSprite(curHue, lerp(10, 90, b), lerp(48, 66, b)) : null;
+      const haloSprite = haloAlpha > 0.005 ? getCrystalHaloSprite(curHue, baseSat, clamp(baseLit + 8, 12, 92)) : null;
       if (haloSprite) {
         const prevAlpha = ctx.globalAlpha;
         ctx.globalAlpha = prevAlpha * haloAlpha;
@@ -2219,14 +2261,14 @@ class StickInsect {
       const gradKey = `${Math.round(curHue / 3)}_${Math.round(baseSat / 4)}_${Math.round(baseLit / 3)}_${Math.round(charge * 20)}`;
       if (c._gradKey !== gradKey || !c._leftGrad || !c._rightGrad) {
         const leftGrad = ctx.createLinearGradient(0, rootY, 0, tipY);
-        leftGrad.addColorStop(0, `hsla(${curHue}, ${baseSat}%, ${Math.max(3, baseLit - 10)}%, 0.04)`);
-        leftGrad.addColorStop(0.24, `hsla(${curHue}, ${baseSat}%, ${Math.max(3, baseLit - 5)}%, ${bodyAlpha})`);
-        leftGrad.addColorStop(1, `hsla(${curHue + 6}, ${baseSat + 6}%, ${baseLit + 14}%, ${tipAlpha})`);
+        leftGrad.addColorStop(0, hslToString(curHue, baseSat, Math.max(3, baseLit - 10), 0.04));
+        leftGrad.addColorStop(0.24, hslToString(curHue, baseSat, Math.max(3, baseLit - 5), bodyAlpha));
+        leftGrad.addColorStop(1, hslToString(curHue + 6, baseSat + 6, baseLit + 14, tipAlpha));
 
         const rightGrad = ctx.createLinearGradient(0, rootY, 0, tipY);
-        rightGrad.addColorStop(0, `hsla(${curHue}, ${baseSat * 0.85}%, ${Math.max(2, baseLit - 16)}%, 0.04)`);
-        rightGrad.addColorStop(0.24, `hsla(${curHue}, ${baseSat * 0.85}%, ${Math.max(2, baseLit - 12)}%, ${bodyAlpha + 0.04})`);
-        rightGrad.addColorStop(1, `hsla(${curHue - 4}, ${baseSat}%, ${baseLit + 2}%, ${tipAlpha})`);
+        rightGrad.addColorStop(0, hslToString(curHue, baseSat * 0.85, Math.max(2, baseLit - 16), 0.04));
+        rightGrad.addColorStop(0.24, hslToString(curHue, baseSat * 0.85, Math.max(2, baseLit - 12), bodyAlpha + 0.04));
+        rightGrad.addColorStop(1, hslToString(curHue - 4, baseSat, baseLit + 2, tipAlpha));
 
         c._leftGrad = leftGrad;
         c._rightGrad = rightGrad;
@@ -2260,7 +2302,7 @@ class StickInsect {
 
       // Тонкие грани кристалла (начинаем чуть выше основания, чтобы не было «обрубка»)
       const ridgeAlpha = lerp(0.26, 0.60, charge);
-      ctx.strokeStyle = `hsla(${curHue}, ${lerp(10, 82, b)}%, ${lerp(70, 88, b)}%, ${ridgeAlpha})`;
+      ctx.strokeStyle = hslToString(curHue, Math.min(baseSat, 82), clamp(baseLit + 26, 34, 96), ridgeAlpha);
       ctx.lineWidth = 0.75;
       ctx.beginPath();
       ctx.moveTo(ridgeX, -6);
@@ -2268,7 +2310,7 @@ class StickInsect {
       ctx.stroke();
 
       const edgeAlpha = lerp(0.30, 0.62, charge);
-      ctx.strokeStyle = `hsla(${curHue}, ${lerp(8, 56, b)}%, ${lerp(64, 82, b)}%, ${edgeAlpha})`;
+      ctx.strokeStyle = hslToString(curHue, Math.min(baseSat, 64), clamp(baseLit + 20, 28, 92), edgeAlpha);
       ctx.lineWidth = 0.8;
       ctx.beginPath();
       ctx.moveTo(-hw * 0.96, -6);

@@ -160,6 +160,10 @@ class RealisticSpider {
     this.stickClearanceRadius = options.stickClearanceRadius ?? 110;
     this.mantisClearanceRadius = options.mantisClearanceRadius ?? 92;
     this.activeStickInsects = [];
+    this.crystalTrapTimer = 0;
+    this.crystalEscapeTimer = 0;
+    this.crystalEscapeX = 0;
+    this.crystalEscapeY = 0;
 
     this.temperament = {
       aggression: 0.6,
@@ -400,6 +404,7 @@ class RealisticSpider {
 
   isMothValidTarget(moth, activeMoths = null, mantis = null) {
     if (!moth || typeof moth !== 'object') return false;
+    if (moth._sceneSlotLock) return false;
     if (moth.isHidden || moth.isCaught || moth.isEntering || moth.isExiting || moth.exitComplete) return false;
     if (moth.state === 'cocooned' || moth.state === 'eliminated') return false;
     if (mantis && !mantis.exitComplete && (mantis.targetMoth === moth || mantis.caughtMoth === moth)) {
@@ -1024,7 +1029,7 @@ class RealisticSpider {
     }
 
     const stickList = Array.isArray(context.stickInsects) ? context.stickInsects : this.activeStickInsects;
-    if ((this.state === 'prowl' || this.state === 'weave') && Array.isArray(stickList)) {
+    if (this.crystalEscapeTimer <= 0 && (this.state === 'prowl' || this.state === 'weave') && Array.isArray(stickList)) {
       for (let i = 0; i < stickList.length; i += 1) {
         const s = stickList[i];
         if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
@@ -1238,9 +1243,10 @@ class RealisticSpider {
       this.autoHuntCooldown = Math.max(0, this.autoHuntCooldown - dt);
     }
 
-    // В режиме удержания кликом паук срывается на охоту только по клику на моль
+    // В режиме удержания кликом или мирной мульти-сцены паук не срывается на охоту
     const isBusyHunting = this.state === 'hunt_moth' || this.state === 'wrap_cocoon';
     if (this.isClicked || isBusyHunting || !Array.isArray(moths) || moths.length === 0) return;
+    if (context.cozyScene && context.cozyScene.acidSpider === this && context.cozyScene.acidPeaceful) return;
 
     // 1. Запутавшаяся в сети моль — приоритет без перебора damageMarks
     for (const moth of moths) {
@@ -1691,17 +1697,30 @@ class RealisticSpider {
       const dirX = toDestDist > 1 ? toDestX / toDestDist : Math.cos(this.heading);
       const dirY = toDestDist > 1 ? toDestY / toDestDist : Math.sin(this.heading);
 
+      if (this.crystalEscapeTimer > 0) {
+        this.crystalEscapeTimer = Math.max(0, this.crystalEscapeTimer - dt);
+        aimX = this.crystalEscapeX;
+        aimY = this.crystalEscapeY;
+      }
+
+      let stickNearCount = 0;
+      let stickAvgX = 0;
+      let stickAvgY = 0;
       const stickList = Array.isArray(context.stickInsects) ? context.stickInsects : this.activeStickInsects;
       if ((this.state === 'prowl' || this.state === 'weave') && Array.isArray(stickList)) {
+        const escapeSoftMul = this.crystalEscapeTimer > 0 ? 0.48 : 1.0;
         for (let i = 0; i < stickList.length; i += 1) {
           const s = stickList[i];
           if (!s || s.exitComplete || s.isEntering || s.isExiting) continue;
           const isHiddenStick = s.state === 'deep_hide' || (s.deepHideBlend || 0) > 0.35;
-          const safeR = isHiddenStick ? 58 : this.stickClearanceRadius;
+          const safeR = (isHiddenStick ? 58 : this.stickClearanceRadius) * escapeSoftMul;
           const softR = safeR + (isHiddenStick ? 18 : 26);
           const curDist = Math.hypot(this.x - s.x, this.y - s.y);
           if (curDist < softR - 2) {
             blocked = true;
+            stickNearCount += 1;
+            stickAvgX += s.x;
+            stickAvgY += s.y;
             if (curDist < safeR) inHardZone = true;
             const nx = curDist > 0.001 ? (this.x - s.x) / curDist : Math.cos(this.heading + Math.PI * 0.5);
             const ny = curDist > 0.001 ? (this.y - s.y) / curDist : Math.sin(this.heading + Math.PI * 0.5);
@@ -1760,22 +1779,50 @@ class RealisticSpider {
 
       if (!blocked) {
         this.avoidDir = 0;
+        this.crystalTrapTimer = Math.max(0, this.crystalTrapTimer - dt * 1.8);
       } else {
         // Если зажало между препятствием и краем экрана — мягко выводим внутрь и меняем цель
         let pinned = false;
-        if (this.x > maxX - 28) {
+        if (this.x > maxX - 36) {
           steerX -= 1.25;
           pinned = true;
-        } else if (this.x < minX + 28) {
+        } else if (this.x < minX + 36) {
           steerX += 1.25;
           pinned = true;
         }
-        if (this.y > maxY - 28) {
+        if (this.y > maxY - 36) {
           steerY -= 1.25;
           pinned = true;
-        } else if (this.y < minY + 28) {
+        } else if (this.y < minY + 36) {
           steerY += 1.25;
           pinned = true;
+        }
+        const rawSteerMag = Math.hypot(steerX, steerY);
+        if (stickNearCount > 0 && (stickNearCount >= 2 || pinned) && (inHardZone || rawSteerMag < 0.45)) {
+          this.crystalTrapTimer += dt;
+          if (this.crystalTrapTimer >= 0.65 && this.crystalEscapeTimer <= 0) {
+            this.crystalTrapTimer = 0;
+            this.crystalEscapeTimer = 1.65;
+            const cx = stickAvgX / stickNearCount;
+            const cy = stickAvgY / stickNearCount;
+            let escX = (boundsWidth * 0.5 - this.x) * 0.65 + (this.x - cx) * 0.85;
+            let escY = (boundsHeight * 0.5 - this.y) * 0.65 + (this.y - cy) * 0.85;
+            const escLen = Math.hypot(escX, escY) || 1;
+            escX /= escLen;
+            escY /= escLen;
+            const padX = Math.min(115, boundsWidth * 0.16);
+            const padY = Math.min(100, boundsHeight * 0.16);
+            this.crystalEscapeX = clamp(this.x + escX * 220, padX, Math.max(padX + 20, boundsWidth - padX));
+            this.crystalEscapeY = clamp(this.y + escY * 220, padY, Math.max(padY + 20, boundsHeight - padY));
+            this.targetX = this.crystalEscapeX;
+            this.targetY = this.crystalEscapeY;
+            aimX = this.crystalEscapeX;
+            aimY = this.crystalEscapeY;
+            steerX = 0;
+            steerY = 0;
+          }
+        } else {
+          this.crystalTrapTimer = Math.max(0, this.crystalTrapTimer - dt * 1.2);
         }
         if (pinned && this.state === 'prowl' && inHardZone) {
           this.pickNextTarget(boundsWidth, boundsHeight);
@@ -2291,6 +2338,40 @@ class RealisticSpider {
       return;
     }
 
+    // Мирная мульти-сцена: спокойный проход мимо («Урок маскировки») или синхронный кивок («Шёлковый гамак»)
+    const cozy = context.cozyScene;
+    if (!inCursorZone && cozy && cozy.acidSpider === this && !this.isEnteringFromEdge && !this.isClicked) {
+      this.curiosityGreenBlend = lerp(this.curiosityGreenBlend, 0.55, Math.min(1, dt * 3.5));
+      this.huntColorBlend = lerp(this.huntColorBlend, 0, Math.min(1, dt * 5));
+      if (cozy.type === 'camouflage_lesson' || cozy.type === 'web_labyrinth_train' || cozy.type === 'constellation_commotion') {
+        this.clearSpiderEventAnim(dt);
+        const passSpd = cozy.type === 'web_labyrinth_train' ? 78 : (cozy.type === 'constellation_commotion' ? 60 : 44);
+        this.moveToward(cozy.acidPassX, cozy.acidPassY, passSpd, dt, w, h, 5.2, {});
+      } else if (cozy.acidGesture) {
+        const ang = Math.atan2(cozy.focusY - this.y, cozy.focusX - this.x);
+        this.turnTowardAngle(ang, 6.2, dt);
+        this.time += dt * 1.1;
+        this.eventGestureType = cozy.acidGesture;
+        this.eventGesturePhase = clamp(cozy.gestureProgress ?? 0, 0, 1);
+        const s = Math.sin(this.eventGesturePhase * Math.PI);
+        if (this.eventGestureType === 'sway') {
+          const sway = Math.sin(this.eventGesturePhase * Math.PI * 2) * 6.0;
+          this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, -Math.sin(this.heading) * sway, Math.min(1, dt * 8));
+          this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, Math.cos(this.heading) * sway, Math.min(1, dt * 8));
+        } else {
+          const fwd = s * 6.2;
+          this.eventBodyOffsetX = lerp(this.eventBodyOffsetX, Math.cos(this.heading) * fwd, Math.min(1, dt * 8));
+          this.eventBodyOffsetY = lerp(this.eventBodyOffsetY, Math.sin(this.heading) * fwd, Math.min(1, dt * 8));
+        }
+        this.eventFrontWaveAmount = lerp(this.eventFrontWaveAmount, 0.28 * s, Math.min(1, dt * 8));
+        this.eventFrontWavePhase = this.eventGesturePhase * Math.PI * 4;
+      }
+      this.updateCocoons(dt, w, h);
+      const speedMag = dt > 0 ? Math.hypot(this.x - oldX, this.y - oldY) / dt : 0;
+      this.updateLegPhysics(dt, speedMag, false, false, false, false, false);
+      return;
+    }
+
     // Ответная реакция на общение или стойку угрозы Регента (social_spider / threat_display)
     const mantis = context.mantis;
     const mantisSocial = Boolean(
@@ -2434,7 +2515,12 @@ class RealisticSpider {
       let myPulse = null;
       for (let i = 0; i < context.webPulses.length; i += 1) {
         const p = context.webPulses[i];
-        if (p && !p.handledBySpider && p.owner === 'realistic_spider') {
+        if (
+          p &&
+          !p.handledBySpider &&
+          p.owner === 'realistic_spider' &&
+          (!p.webRef || (Array.isArray(this.webs) && this.webs.includes(p.webRef)))
+        ) {
           myPulse = p;
           break;
         }

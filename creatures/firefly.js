@@ -2,6 +2,7 @@ const {
   GENTLE_CUSTOM_WEB_BASE_RADIUS,
   clamp,
   randomBetween,
+  lerp,
   normalizeAngle,
   lerpHue,
   hslToString,
@@ -20,8 +21,10 @@ const CONSUME_FADE_DURATION_SEC = 1.15;
 const GROUP_MIN_FIREFLIES = 5;
 const CLUSTER_TALK_MIN_COUNT = 5;
 const CLUSTER_TALK_RADIUS = 130;
+const CLUSTER_TALK_RADIUS_SQ = CLUSTER_TALK_RADIUS * CLUSTER_TALK_RADIUS;
 const EVENT_CURIOSITY_RADIUS = 270;
 const TWO_PI = Math.PI * 2;
+const _clickWavePeers = [];
 
 class Firefly {
   constructor(boundsWidth = 1280, boundsHeight = 720, options = {}) {
@@ -70,8 +73,14 @@ class Firefly {
     this.clickWaveTimer = 0;
     this.clickWaveDelay = 0;
 
+    this._clWaveDelay = 0;
+    this._clWaveActive = false;
+    this._clWhiteBlend = 0;
+    this._colorLockActive = false;
+
     this.clusterTalkTimer = 0;
     this.clusterTalkCooldown = randomBetween(1.5, 3.5);
+    this.clusterCheckTimer = randomBetween(0.15, 0.55);
     this.clusterTalkPhase = randomBetween(0, Math.PI * 2);
     this.clusterHueTimer = 0;
     this.clusterBaseHue = this.hue;
@@ -124,7 +133,28 @@ this.gratitudeTarget = null;
     this._pendingBoundsW = w;
     this._pendingBoundsH = h;
 
-    this.sparks = [];
+    if (!this.sparks || this.sparks.length !== MAX_FLIGHT_SPARKS) {
+      this.sparks = [];
+      for (let i = 0; i < MAX_FLIGHT_SPARKS; i += 1) {
+        this.sparks.push({
+          active: false,
+          x: 0,
+          y: 0,
+          vx: 0,
+          vy: 0,
+          swirlDir: 1,
+          swirlSpeed: 2,
+          r: 1,
+          life: 0,
+          decay: 1.5,
+          hue: 0
+        });
+      }
+    } else {
+      for (let i = 0; i < MAX_FLIGHT_SPARKS; i += 1) {
+        this.sparks[i].active = false;
+      }
+    }
     this.sparkTimer = randomBetween(0.65, 1.15);
   }
 
@@ -232,7 +262,9 @@ this.gratitudeTarget = null;
 
   isPointNear(px, py) {
     if (this.isHidden || this.isConsumed || this.isEntering || this.isExiting || this.exitComplete) return false;
-    return Math.hypot(px - this.x, py - this.y) <= this.hitRadius;
+    const dx = px - this.x;
+    const dy = py - this.y;
+    return dx * dx + dy * dy <= this.hitRadius * this.hitRadius;
   }
 
   clearEntanglementState() {
@@ -257,37 +289,41 @@ this.gratitudeTarget = null;
     this.hornBeaconTarget = null;
     this.crystalAckTimer = 0;
     this.mantisConduct = null;
+    this.dragonflyLead = null;
     this.gratitudeTarget = null;
     this.gratitudeTimer = 0;
     this.socialTarget = null;
   }
 
   spawnFlightSpark() {
-    if (this.sparks.length >= MAX_FLIGHT_SPARKS) return;
+    let slot = null;
+    for (let i = 0; i < this.sparks.length; i += 1) {
+      if (!this.sparks[i].active) {
+        slot = this.sparks[i];
+        break;
+      }
+    }
+    if (!slot) return;
     const backAngle = this.angle + Math.PI + randomBetween(-0.55, 0.55);
     const driftSpeed = randomBetween(8, 16);
-    this.sparks.push({
-      x: this.x - Math.cos(this.angle) * (this.radius * 1.4),
-      y: this.y - Math.sin(this.angle) * (this.radius * 1.4),
-      vx: Math.cos(backAngle) * driftSpeed,
-      vy: Math.sin(backAngle) * driftSpeed,
-      swirlDir: Math.random() < 0.5 ? -1 : 1,
-      swirlSpeed: randomBetween(1.8, 3.1),
-      r: randomBetween(0.85, 1.3),
-      life: 1,
-      decay: randomBetween(1.3, 1.9),
-      hue: this.hue
-    });
+    slot.active = true;
+    slot.x = this.x - Math.cos(this.angle) * (this.radius * 1.4);
+    slot.y = this.y - Math.sin(this.angle) * (this.radius * 1.4);
+    slot.vx = Math.cos(backAngle) * driftSpeed;
+    slot.vy = Math.sin(backAngle) * driftSpeed;
+    slot.swirlDir = Math.random() < 0.5 ? -1 : 1;
+    slot.swirlSpeed = randomBetween(1.8, 3.1);
+    slot.r = randomBetween(0.85, 1.3);
+    slot.life = 1;
+    slot.decay = randomBetween(1.3, 1.9);
+    slot.hue = this.hue;
   }
 
   updateSparks(dt) {
-    if (this.sparks.length > MAX_FLIGHT_SPARKS) {
-      this.sparks.length = MAX_FLIGHT_SPARKS;
-    }
-    if (this.sparks.length === 0) return;
     const drag = Math.pow(0.62, dt);
-    for (let i = this.sparks.length - 1; i >= 0; i -= 1) {
+    for (let i = 0; i < this.sparks.length; i += 1) {
       const sp = this.sparks[i];
+      if (!sp.active) continue;
       const rotStep = sp.swirlDir * sp.swirlSpeed * dt;
       const cosR = Math.cos(rotStep);
       const sinR = Math.sin(rotStep);
@@ -301,13 +337,26 @@ this.gratitudeTarget = null;
       sp.life -= sp.decay * dt;
 
       if (sp.life <= 0) {
-        this.sparks.splice(i, 1);
+        sp.active = false;
       }
     }
   }
 
-  receiveClickWave(targetHue, delay = 0, duration = 4.6) {
+  startColorLockWave(_hue, _sat, _lit, _isWhite, delay = 0) {
     if (this.isHidden || this.isConsumed) return;
+    this._clWaveDelay = Math.max(0, delay);
+    this._clWaveActive = this._clWaveDelay <= 0;
+    if (this._clWaveActive) {
+      this.clickWaveTimer = 0;
+      this.clickWaveHue = null;
+      this.clickWaveDelay = 0;
+      this.clusterTalkTimer = 0;
+      this.blinkBurstTimer = Math.max(this.blinkBurstTimer, 0.55);
+    }
+  }
+
+  receiveClickWave(targetHue, delay = 0, duration = 4.6) {
+    if (this.isHidden || this.isConsumed || this._colorLockActive) return;
     this.clickWaveHue = ((targetHue % 360) + 360) % 360;
     this.clickWaveTimer = duration;
     this.clickWaveDelay = Math.max(0, delay);
@@ -332,15 +381,27 @@ this.gratitudeTarget = null;
     this.receiveClickWave(nextHue, 0, 4.6);
 
     if (Array.isArray(fireflies)) {
-      const others = fireflies
-        .filter((f) => f && f !== this && !f.isHidden && !f.isConsumed)
-        .sort((a, b) => Math.hypot(a.x - this.x, a.y - this.y) - Math.hypot(b.x - this.x, b.y - this.y));
+      _clickWavePeers.length = 0;
+      const cx = this.x;
+      const cy = this.y;
+      for (let i = 0; i < fireflies.length; i += 1) {
+        const f = fireflies[i];
+        if (f && f !== this && !f.isHidden && !f.isConsumed) {
+          _clickWavePeers.push(f);
+        }
+      }
+      _clickWavePeers.sort(
+        (a, b) =>
+          (a.x - cx) * (a.x - cx) + (a.y - cy) * (a.y - cy) -
+          ((b.x - cx) * (b.x - cx) + (b.y - cy) * (b.y - cy))
+      );
 
-      others.forEach((other, idx) => {
-        const dist = Math.hypot(other.x - this.x, other.y - this.y);
+      for (let idx = 0; idx < _clickWavePeers.length; idx += 1) {
+        const other = _clickWavePeers[idx];
+        const dist = Math.hypot(other.x - cx, other.y - cy);
         const stepDelay = clamp(0.12 + idx * 0.13 + dist * 0.00045, 0.12, 1.35);
         other.receiveClickWave(nextHue, stepDelay, 4.6);
-      });
+      }
     }
   }
 
@@ -350,40 +411,52 @@ this.gratitudeTarget = null;
 
   findNearestThreadPointOnSpiderWeb(web, isHunterWeb = false) {
     if (!web) return null;
-    let best = null;
+    let bestDist = Infinity;
+    let bestX = this.x;
+    let bestY = this.y;
+    const progress = typeof web.progress === 'number' ? web.progress : 1;
 
     if (!isHunterWeb && Array.isArray(web.segments)) {
-      for (const seg of web.segments) {
-        if (!seg || (web.progress ?? 1) <= (seg.appearAt ?? 0)) continue;
+      for (let i = 0; i < web.segments.length; i += 1) {
+        const seg = web.segments[i];
+        if (!seg || progress <= (seg.appearAt ?? 0) + 0.02) continue;
         const cand =
           seg.type === 'curve'
             ? closestPointOnQuadCurve(this.x, this.y, seg.x1, seg.y1, seg.cx, seg.cy, seg.x2, seg.y2)
             : closestPointOnSegment(this.x, this.y, seg.x1, seg.y1, seg.x2, seg.y2);
-        if (!best || cand.dist < best.dist) {
-          best = cand;
+        if (cand.dist < bestDist) {
+          bestDist = cand.dist;
+          bestX = cand.x;
+          bestY = cand.y;
         }
       }
     } else if (isHunterWeb && Array.isArray(web.threads)) {
-      for (const th of web.threads) {
-        if (!th || (web.progress ?? 1) <= (th.appearAt ?? 0)) continue;
+      for (let i = 0; i < web.threads.length; i += 1) {
+        const th = web.threads[i];
+        if (!th || progress <= (th.appearAt ?? 0) + 0.02) continue;
         const cand = closestPointOnQuadCurve(this.x, this.y, th.x1, th.y1, th.cx, th.cy, th.x2, th.y2);
-        if (!best || cand.dist < best.dist) {
-          best = cand;
+        if (cand.dist < bestDist) {
+          bestDist = cand.dist;
+          bestX = cand.x;
+          bestY = cand.y;
         }
       }
     }
 
-    if (best) {
-      return { x: best.x, y: best.y };
+    if (bestDist < Infinity) {
+      return { x: bestX, y: bestY, dist: bestDist };
     }
 
     const cx = web.centerX ?? this.x;
     const cy = web.centerY ?? this.y;
     const rimR = (isHunterWeb ? (web.radius ?? 98) : GENTLE_CUSTOM_WEB_BASE_RADIUS * (web.scale ?? 1)) * 0.65;
     const ang = Math.atan2(this.y - cy, this.x - cx);
+    const fx = cx + Math.cos(ang) * rimR;
+    const fy = cy + Math.sin(ang) * rimR;
     return {
-      x: cx + Math.cos(ang) * rimR,
-      y: cy + Math.sin(ang) * rimR
+      x: fx,
+      y: fy,
+      dist: Math.hypot(this.x - fx, this.y - fy)
     };
   }
 
@@ -471,7 +544,9 @@ startGratitudeOrbit(spider) {
   finalizeConsumedHide() {
     this.isConsumed = false;
     this.consumeFadeTimer = 0;
-    this.sparks.length = 0;
+    for (let i = 0; i < this.sparks.length; i += 1) {
+      this.sparks[i].active = false;
+    }
     this.respawnTimer = RESPAWN_DURATION_SEC;
     this.x = -9999;
     this.y = -9999;
@@ -491,14 +566,17 @@ startGratitudeOrbit(spider) {
         const wy = cwEntry.y ?? ref.centerY;
         const rad = cwEntry.radius ?? ref.radius ?? (ref.active !== undefined ? GENTLE_CUSTOM_WEB_BASE_RADIUS * (ref.scale ?? 1) : 98);
         if (typeof wx !== 'number' || typeof wy !== 'number') continue;
-        if (Math.hypot(this.x - wx, this.y - wy) <= rad) {
+        const dxW = this.x - wx;
+        const dyW = this.y - wy;
+        if (dxW * dxW + dyW * dyW <= rad * rad) {
           const isHunter = cwEntry.owner === 'realistic_spider' || Array.isArray(ref.threads);
           const chancePerSec = isHunter ? 0.55 : (gentleSpider?.predatorMode ? 0.65 : 0.45);
           if (Math.random() < chancePerSec * dt) {
             const threadPt = this.findNearestThreadPointOnSpiderWeb(ref, isHunter);
+            if (!threadPt || threadPt.dist > 24) continue;
             this.entangleInWeb(
-              threadPt?.x ?? this.x,
-              threadPt?.y ?? this.y,
+              threadPt.x,
+              threadPt.y,
               isHunter ? 'hunter' : 'spider',
               ref
             );
@@ -517,8 +595,10 @@ startGratitudeOrbit(spider) {
         const chancePerSec = gentleSpider.predatorMode ? 0.65 : 0.45;
         if (Math.random() < chancePerSec * dt) {
           const threadPt = this.findNearestThreadPointOnSpiderWeb(cw, false);
-          this.entangleInWeb(threadPt?.x ?? this.x, threadPt?.y ?? this.y, 'spider', cw);
-          return;
+          if (threadPt && threadPt.dist <= 24) {
+            this.entangleInWeb(threadPt.x, threadPt.y, 'spider', cw);
+            return;
+          }
         }
       }
     }
@@ -532,7 +612,8 @@ startGratitudeOrbit(spider) {
         if (dist <= hRadius) {
           if (Math.random() < 0.55 * dt) {
             const threadPt = this.findNearestThreadPointOnSpiderWeb(hw, true);
-            this.entangleInWeb(threadPt?.x ?? this.x, threadPt?.y ?? this.y, 'hunter', hw);
+            if (!threadPt || threadPt.dist > 24) continue;
+            this.entangleInWeb(threadPt.x, threadPt.y, 'hunter', hw);
             return;
           }
         }
@@ -569,7 +650,9 @@ startGratitudeOrbit(spider) {
     for (let i = 0; i < fireflies.length; i += 1) {
       const f = fireflies[i];
       if (!f || f.isHidden || f.isConsumed || f.isTangled) continue;
-      if (Math.hypot(f.x - this.x, f.y - this.y) <= CLUSTER_TALK_RADIUS) {
+      const dx = f.x - this.x;
+      const dy = f.y - this.y;
+      if (dx * dx + dy * dy <= CLUSTER_TALK_RADIUS_SQ) {
         peers.push(f);
       }
     }
@@ -652,6 +735,31 @@ startGratitudeOrbit(spider) {
     this.blinkBurstTimer = Math.max(this.blinkBurstTimer, 0.55);
   }
 
+  tickClickWave(dt) {
+    if (this._colorLockActive) {
+      this.clickWaveTimer = 0;
+      this.clickWaveHue = null;
+      this.clickWaveDelay = 0;
+      return false;
+    }
+    if (this.clickWaveTimer <= 0) return false;
+    this.clickWaveTimer = Math.max(0, this.clickWaveTimer - dt);
+    if (this.clickWaveDelay > 0) {
+      this.clickWaveDelay = Math.max(0, this.clickWaveDelay - dt);
+      if (this.clickWaveDelay <= 0) {
+        this.applyClickWaveNow();
+      }
+    } else if (this.clickWaveHue !== null) {
+      this.hue = this.clickWaveHue;
+    }
+
+    if (this.clickWaveTimer <= 0) {
+      this.clickWaveHue = null;
+      this.clickWaveDelay = 0;
+    }
+    return true;
+  }
+
   updateClusterCommunication(dt, fireflies) {
     if (this.clusterTalkCooldown > 0) {
       this.clusterTalkCooldown = Math.max(0, this.clusterTalkCooldown - dt);
@@ -669,44 +777,37 @@ startGratitudeOrbit(spider) {
 
       if (this.clusterTalkTimer <= 0) {
         this.clusterTalkCooldown = randomBetween(6.0, 9.5);
-        this.hue = this.clusterBaseHue;
+        if (!this._colorLockActive) {
+          this.hue = this.clusterBaseHue;
+        }
       }
     } else if (this.clusterTalkCooldown <= 0 && !this.isTangled) {
-      const cluster = this.getNearbyClusterPeers(fireflies);
-      if (cluster.length >= CLUSTER_TALK_MIN_COUNT) {
-        const talkDuration = randomBetween(2.6, 3.8);
-        const cooldown = randomBetween(6.5, 9.5);
-        cluster.forEach((peer, idx) => {
-          if (peer.clusterTalkTimer <= 0) {
-            peer.clusterTalkTimer = talkDuration;
-            peer.clusterTalkCooldown = cooldown;
-            peer.clusterTalkPhase = idx * 1.15;
-            peer.clusterHueTimer = randomBetween(0.2, 0.42);
-            peer.clusterBaseHue = (peer.hue + idx * 60) % 360;
+      this.clusterCheckTimer -= dt;
+      if (this.clusterCheckTimer <= 0) {
+        this.clusterCheckTimer = randomBetween(0.35, 0.55) * (this.idleBlend > 0.3 ? 1.6 : 1.0);
+        const cluster = this.getNearbyClusterPeers(fireflies);
+        if (cluster.length >= CLUSTER_TALK_MIN_COUNT) {
+          const talkDuration = randomBetween(2.6, 3.8);
+          const cooldown = randomBetween(6.5, 9.5);
+          for (let idx = 0; idx < cluster.length; idx += 1) {
+            const peer = cluster[idx];
+            if (peer.clusterTalkTimer <= 0) {
+              peer.clusterTalkTimer = talkDuration;
+              peer.clusterTalkCooldown = cooldown;
+              peer.clusterTalkPhase = idx * 1.15;
+              peer.clusterHueTimer = randomBetween(0.2, 0.42);
+              peer.clusterBaseHue = (peer.hue + idx * 60) % 360;
+            }
           }
-        });
+        }
       }
     }
 
     if (this.clickWaveTimer > 0) {
-      this.clickWaveTimer = Math.max(0, this.clickWaveTimer - dt);
-      if (this.clickWaveDelay > 0) {
-        this.clickWaveDelay = Math.max(0, this.clickWaveDelay - dt);
-        if (this.clickWaveDelay <= 0) {
-          this.applyClickWaveNow();
-        }
-      } else if (this.clickWaveHue !== null) {
-        this.hue = this.clickWaveHue;
-      }
-
-      if (this.clickWaveTimer <= 0) {
-        this.clickWaveHue = null;
-        this.clickWaveDelay = 0;
-      }
       return;
     }
 
-    if (this.clusterTalkTimer > 0) {
+    if (this.clusterTalkTimer > 0 && !this._colorLockActive) {
       const blinkWave = 0.5 + 0.5 * Math.sin(this.clusterTalkPhase);
       if (blinkWave > 0.65) {
         this.hue = (this.clusterBaseHue + Math.floor(blinkWave * 50)) % 360;
@@ -1050,11 +1151,12 @@ startGratitudeOrbit(spider) {
       const hornPos = typeof b.getHornWorldPos === 'function'
         ? b.getHornWorldPos()
         : { x: b.x, y: b.y - 36 };
-      const dist = Math.hypot(this.x - hornPos.x, this.y - hornPos.y);
+      const dxH = this.x - hornPos.x;
+      const dyH = this.y - hornPos.y;
       const effectiveRadius = b.hornOverrideSource === 'beacon' && (b.hornOverrideTimer || 0) > 0
         ? 460
         : attractRadius;
-      if (dist > effectiveRadius) continue;
+      if (dxH * dxH + dyH * dyH > effectiveRadius * effectiveRadius) continue;
 
       let assignedCount = 0;
       if (Array.isArray(fireflies)) {
@@ -1197,6 +1299,42 @@ startGratitudeOrbit(spider) {
     if (this.gratitudeAngle > TWO_PI * 100 || this.gratitudeAngle < -TWO_PI * 100) this.gratitudeAngle %= TWO_PI;
     if (this.gratitudeFlashPhase > TWO_PI * 100) this.gratitudeFlashPhase %= TWO_PI;
     this.idleBlend = context.idleBlend || 0;
+    const clHead = context.colorLock;
+    const inLockSet = Boolean(
+      clHead &&
+      (clHead.phase === 'sweeping' || clHead.phase === 'locked') &&
+      clHead.paintedSet &&
+      clHead.paintedSet.has(this)
+    );
+    if (inLockSet) {
+      if (this._clWaveDelay > 0) {
+        this._clWaveDelay = Math.max(0, this._clWaveDelay - dt);
+        if (this._clWaveDelay <= 0) {
+          this._clWaveActive = true;
+          this.clickWaveTimer = 0;
+          this.clickWaveHue = null;
+          this.clickWaveDelay = 0;
+          this.clusterTalkTimer = 0;
+          this.blinkBurstTimer = Math.max(this.blinkBurstTimer, 0.55);
+        }
+      }
+      if (this._clWaveActive) {
+        this._colorLockActive = true;
+        this.hue = lerpHue(this.hue, clHead.hue, Math.min(1, dt * 8.5));
+        this.groupHue = this.hue;
+        this._clWhiteBlend = lerp(this._clWhiteBlend, clHead.isWhite ? 1 : 0, Math.min(1, dt * 6.5));
+      } else {
+        this._colorLockActive = false;
+      }
+    } else if (clHead && clHead.phase === 'releasing' && clHead.paintedSet && clHead.paintedSet.has(this)) {
+      this._colorLockActive = false;
+      this._clWhiteBlend = Math.min(this._clWhiteBlend, clamp(clHead.strength || 0, 0, 1));
+    } else {
+      this._colorLockActive = false;
+      this._clWaveActive = false;
+      this._clWaveDelay = 0;
+      this._clWhiteBlend = lerp(this._clWhiteBlend, 0, Math.min(1, dt * 2.0));
+    }
 
     const w = Math.max(200, boundsWidth || context.boundsWidth || 1280);
     const h = Math.max(200, boundsHeight || context.boundsHeight || 720);
@@ -1315,8 +1453,7 @@ startGratitudeOrbit(spider) {
       this.crystalAckTimer = Math.max(0, this.crystalAckTimer - dt);
     }
 
-    this.updateEcosystemCuriosity(dt, fireflies, gentleSpider, w, h, context);
-    this.updateClusterCommunication(dt, fireflies);
+    this.tickClickWave(dt);
 
     if (this.isTangled) {
       if (!this.isTangledWebStillActive(gentleSpider, acidSpider, context.createdWebs || null)) {
@@ -1370,6 +1507,91 @@ startGratitudeOrbit(spider) {
       this.gratitudeTarget = null;
     }
 
+    // Мирная/хаотичная/геометрическая сцена: единый слот activeSceneSlot (приоритет выше хороводов и маяков)
+    const cozy = context.cozyScene;
+    if (cozy) {
+      let cSlot = null;
+      if (cozy.fireflyCount > 0 && Array.isArray(cozy.fireflySlots)) {
+        for (let i = 0; i < cozy.fireflyCount; i += 1) {
+          if (cozy.fireflySlots[i] && cozy.fireflySlots[i].firefly === this) {
+            cSlot = cozy.fireflySlots[i];
+            break;
+          }
+        }
+      }
+      if (!cSlot && cozy.formationCount > 0 && Array.isArray(cozy.formationSlots)) {
+        for (let i = 0; i < cozy.formationCount; i += 1) {
+          const fs = cozy.formationSlots[i];
+          if (fs && fs.role === 'firefly' && fs.ref === this) {
+            cSlot = fs;
+            break;
+          }
+        }
+      }
+      if (cSlot) {
+        const dx = cSlot.targetX - this.x;
+        const dy = cSlot.targetY - this.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 1.5) {
+          const desired = Math.atan2(dy, dx);
+          const turnRate = lerp(4.2, 6.2, clamp(1 - dist / 140, 0, 1));
+          this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * turnRate));
+          const maxMoveSpeed = dist > 110
+            ? Math.min(92, Math.max(66, this.speed * 1.65))
+            : lerp(26, 68, clamp(dist / 110, 0, 1));
+          const step = Math.min(dist, maxMoveSpeed * dt);
+          this.x = clamp(this.x + (dx / dist) * step, this.margin, w - this.margin);
+          this.y = clamp(this.y + (dy / dist) * step, this.margin, h - this.margin);
+        }
+        if (cozy.type === 'dream_coil') {
+          const targetP = cozy.elapsed * 2.2 - cSlot.pulseOrder * 1.1;
+          this.pulsePhase += normalizeAngle(targetP - this.pulsePhase) * Math.min(1, dt * 4.5);
+        } else if (cozy.type === 'sync_duet') {
+          const targetP = cozy.elapsed * 3.1;
+          this.pulsePhase += normalizeAngle(targetP - this.pulsePhase) * Math.min(1, dt * 5.0);
+        } else {
+          this.pulsePhase += dt * this.pulseSpeed * 1.45;
+        }
+        this.wingPhase += dt * 56;
+        this.sparkTimer -= dt * 1.15;
+        if (this.sparkTimer <= 0) {
+          this.spawnFlightSpark();
+          this.sparkTimer = randomBetween(0.55, 1.05);
+        }
+        this.updateSparks(dt);
+        return;
+      }
+    }
+
+    // Магия ведения / эскорт спасения Німфи (шлейф за стрекозой)
+    if (this.dragonflyLead && this.dragonflyLead.leader && this.dragonflyLead.slot) {
+      const dl = this.dragonflyLead;
+      const leaderActive =
+        !dl.leader.exitComplete &&
+        !dl.leader.isExiting &&
+        (dl.leader.state === 'lead_flock' ||
+          ((dl.leader.state === 'rescue_firefly' || dl.leader.state === 'rescue_moth') && dl.leader.rescuePhase === 'escort'));
+      if (!leaderActive) {
+        this.dragonflyLead = null;
+      } else {
+        const dx = dl.slot.targetX - this.x;
+        const dy = dl.slot.targetY - this.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 2) {
+          const desired = Math.atan2(dy, dx);
+          this.angle = normalizeAngle(this.angle + normalizeAngle(desired - this.angle) * Math.min(1, dt * 5.6));
+          const maxSpd = lerp(34, 86, clamp(dist / 120, 0, 1));
+          const step = Math.min(dist, maxSpd * dt);
+          this.x = clamp(this.x + (dx / dist) * step, this.margin, w - this.margin);
+          this.y = clamp(this.y + (dy / dist) * step, this.margin, h - this.margin);
+        }
+        this.pulsePhase += dt * this.pulseSpeed * 1.5;
+        this.wingPhase += dt * 54;
+        this.updateSparks(dt);
+        return;
+      }
+    }
+
     // Сценарий 2: Плавный подлёт и хоровод светлячков вокруг моли
     const mEv = context.mothLightEvent;
     if (mEv && mEv.phase === 'orbiting' && Array.isArray(mEv.participants)) {
@@ -1406,6 +1628,7 @@ startGratitudeOrbit(spider) {
         return;
       }
     }
+
     if (this.updateConstellationBehavior(dt, w, h, context.constellationEvent)) {
       return;
     }
@@ -1417,6 +1640,9 @@ startGratitudeOrbit(spider) {
     if (this.updateStagHornBeacon(dt, w, h, context.stagBeetles, fireflies)) {
       return;
     }
+
+    this.updateEcosystemCuriosity(dt, fireflies, gentleSpider, w, h, context);
+    this.updateClusterCommunication(dt, fireflies);
 
     let targetNearBlend = 0;
     let moveSpeed = this.speed;
@@ -1501,7 +1727,7 @@ startGratitudeOrbit(spider) {
       moveSpeed = this.speed * 0.65;
     } else if (spiderActiveForSocial && !gentleSpider.predatorMode && gentleSpider.state !== 'scared') {
       if (this.socialState === 'flock_blink' && this.socialTarget) {
-        if (this.groupHue !== null && this.clickWaveTimer <= 0) {
+        if (this.groupHue !== null && this.clickWaveTimer <= 0 && !this._colorLockActive) {
           this.hue = this.groupHue;
         }
         const orbitX = this.socialTarget.x + Math.cos(this.pulsePhase * 0.7 + this.groupPhaseOffset) * 20;
@@ -1558,8 +1784,7 @@ startGratitudeOrbit(spider) {
             : { x: st.x, y: st.y };
           const dx = this.x - clPos.x;
           const dy = this.y - clPos.y;
-          const dist = Math.hypot(dx, dy);
-          if (dist < 95) {
+          if (dx * dx + dy * dy < 95 * 95) {
             if (Math.random() < 0.35) {
               this.crystalAckTimer = randomBetween(0.9, 1.3);
               this.crystalAckCooldown = randomBetween(28, 48);
@@ -1600,6 +1825,10 @@ startGratitudeOrbit(spider) {
 
     this.keepOutsideCornerWeb(gentleSpider, w, h);
     this.checkWebEntanglement(gentleSpider, acidSpider, context.createdWebs || null, dt);
+    if (this._colorLockActive && context.colorLock) {
+      this.hue = lerpHue(this.hue, context.colorLock.hue, Math.min(1, dt * 8.5));
+      this.groupHue = this.hue;
+    }
 
     this.sparkTimer -= dt;
     if (this.sparkTimer <= 0) {
@@ -1637,6 +1866,7 @@ startGratitudeOrbit(spider) {
 
     for (let i = 0; i < this.sparks.length; i += 1) {
       const sp = this.sparks[i];
+      if (!sp.active) continue;
       const alpha = clamp(sp.life, 0, 1) * smoothFade;
       if (alpha <= 0.01) continue;
       ctx.fillStyle = hslToString(sp.hue, 96, 74, alpha * 0.65);
@@ -1645,7 +1875,8 @@ startGratitudeOrbit(spider) {
       ctx.fill();
     }
 
-    const glowSprite = getFireflyGlowSprite(this.hue);
+    const wb = clamp(this._clWhiteBlend || 0, 0, 1);
+    const glowSprite = getFireflyGlowSprite(wb > 0.5 ? 'white' : this.hue);
 
     if (this.isTangled && smoothFade > 0.01) {
       const spotX = this.tangleAnchorX ?? this.x;
@@ -1670,8 +1901,8 @@ startGratitudeOrbit(spider) {
       ctx.drawImage(glowSprite, this.x - glowRadius, this.y - glowRadius, glowRadius * 2, glowRadius * 2);
       ctx.globalAlpha = 1;
     }
-// Сценарий 1: Зелёно-белое благодарное мигание
-    if (this.gratitudeTimer > 0 && smoothFade > 0.01) {
+    // Сценарий 1: Зелёно-белое благодарное мигание (подавляем при цветовом замке)
+    if (this.gratitudeTimer > 0 && smoothFade > 0.01 && !this._colorLockActive) {
       const flash = 0.5 + 0.5 * Math.sin(this.gratitudeFlashPhase);
       const r = (this.radius || 3) * (6.2 + flash * 2.2);
       const gratSprite = getFireflyGlowSprite(135);
@@ -1690,7 +1921,7 @@ startGratitudeOrbit(spider) {
     const wingTilt = 0.28 + flutter * 0.22;
     const wingAlpha = (0.34 + 0.26 * Math.abs(flutter)) * smoothFade;
 
-    ctx.fillStyle = hslToString(this.hue, 85, 88, wingAlpha);
+    ctx.fillStyle = hslToString(this.hue, lerp(85, 10, wb), lerp(88, 97, wb), wingAlpha);
     ctx.strokeStyle = hslToString(222, 100, 98, wingAlpha * 0.85);
     ctx.lineWidth = 0.6;
 

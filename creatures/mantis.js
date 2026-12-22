@@ -750,6 +750,7 @@ class RegentMantis {
     const em = context.echoMoth;
     const force = Boolean(options && options.force);
     if (!em) return false;
+    if (!force && em._sceneSlotLock) return false;
     if (!force && em.state !== 'roam') return false;
     if (force && !em.isVisibleForFollowers()) return false;
     if (!force && Math.hypot(em.x - this.x, em.y - this.y) > 420) return false;
@@ -937,7 +938,7 @@ class RegentMantis {
     if (!Array.isArray(fireflies) || fireflies.length === 0) return [];
     const list = [];
     for (const f of fireflies) {
-      if (!f || f.isHidden || f.isConsumed || f.isTangled || f.isEntering || f.isExiting) continue;
+      if (!f || f._sceneSlotLock || f.isHidden || f.isConsumed || f.isTangled || f.isEntering || f.isExiting) continue;
       if (typeof f.x !== 'number' || typeof f.y !== 'number') continue;
       const d = Math.hypot(f.x - this.x, f.y - this.y);
       if (d <= maxDist) list.push(f);
@@ -950,7 +951,7 @@ class RegentMantis {
     let best = null;
     let bestD = maxDist;
     for (const m of moths) {
-      if (!m || m.isHidden || m.isConsumed || m.isCaught || m.isEntering || m.isExiting || m.exitComplete) continue;
+      if (!m || m._sceneSlotLock || m.isHidden || m.isConsumed || m.isCaught || m.isEntering || m.isExiting || m.exitComplete) continue;
       if (m.state === 'targeted' || m.state === 'cocooned' || m.state === 'eliminated' || m.tangledInWeb) continue;
       if (acidSpider && !acidSpider.exitComplete && acidSpider.preyMoth === m) continue;
       if (typeof m.x !== 'number' || typeof m.y !== 'number') continue;
@@ -1118,6 +1119,7 @@ class RegentMantis {
 
   tryStartCentipedeConducting(context = {}, boundsWidth = 1280, boundsHeight = 720, options = {}) {
     const force = Boolean(options && options.force === true);
+    if (!force && context.cozyScene) return false;
     if (this.isEntering || this.isExiting || this.exitComplete) return false;
     if (this.isHunting() || this.state === 'threat_display') return false;
     if (this.state === 'conduct_centipedes_gather' || this.state === 'conduct_centipedes_dispatch') return false;
@@ -1331,6 +1333,7 @@ class RegentMantis {
 
   tryStartMothConducting(context = {}, _boundsWidth = 1280, _boundsHeight = 720, options = {}) {
     const force = Boolean(options && options.force === true);
+    if (!force && context.cozyScene) return false;
     if (this.isEntering || this.isExiting || this.exitComplete) return false;
     if (this.isHunting() || this.state === 'threat_display') return false;
     if (
@@ -2448,6 +2451,34 @@ class RegentMantis {
     let targetLeftReach = 0;
     let targetRightReach = 0;
 
+    // Мирная мульти-сцена: спокойный leaf_sway («Коронованный рог» / «Читальный зал») или мягкий «Дуэт в такт»
+    const cozy = context.cozyScene;
+    if (
+      cozy &&
+      cozy.mantis === this &&
+      this.forcedMoveTimer <= 0 &&
+      (this.state === 'corner_watch' || this.state === 'patrol' || this.state === 'corner_ambush')
+    ) {
+      this.walkStyle = 'leaf_sway';
+      const dx = cozy.mantisSpotX - this.x;
+      const dy = cozy.mantisSpotY - this.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 18) {
+        this.moveToward(cozy.mantisSpotX, cozy.mantisSpotY, 44, dt, w, h, 4.2);
+      } else {
+        const ang = Math.atan2(cozy.focusY - this.y, cozy.focusX - this.x);
+        this.heading = normalizeAngle(this.heading + normalizeAngle(ang - this.heading) * Math.min(1, dt * 4.5));
+      }
+      this.wingSpreadTarget = cozy.mantisMode === 'duet'
+        ? 0.24 + 0.16 * (0.5 + 0.5 * Math.sin(cozy.elapsed * 3.1))
+        : 0;
+      this.swayPhase += dt * (cozy.mantisMode === 'duet' ? 3.1 : 1.9);
+      this.tegminaOpenBlend += (this.wingSpreadTarget - this.tegminaOpenBlend) * Math.min(1, dt * 5.0);
+      this.hindWingOpenBlend += (this.wingSpreadTarget * 0.72 - this.hindWingOpenBlend) * Math.min(1, dt * 4.5);
+      this.updateLegs(dt, dist > 18 ? 44 : 0, dist <= 18);
+      return;
+    }
+
     // Реакция на «Живое созвездие»: разворот к центру и плавное дирижирование
     const constEv = context.constellationEvent;
     const isConstellationActive = Boolean(
@@ -3515,7 +3546,14 @@ class RegentMantis {
     }
 
     // Плавное возвращение впитанного цвета лезвий к родному spotHue вне дирижирования
-    if (
+    const clMantis = context.colorLock;
+    const mantisLocked = Boolean(clMantis && clMantis.phase !== 'idle' && clMantis.paintedSet && clMantis.paintedSet.has(this));
+    if (mantisLocked && (clMantis.phase === 'sweeping' || clMantis.phase === 'locked')) {
+      this.absorbedSpotHue = lerpHue(this.absorbedSpotHue ?? this.morph.spotHue, clMantis.hue, Math.min(1, dt * 6.0));
+      this.absorbedSpotBlend = lerp(this.absorbedSpotBlend, 0.95, Math.min(1, dt * 5.0));
+    } else if (mantisLocked && clMantis.phase === 'releasing') {
+      this.absorbedSpotBlend = Math.min(this.absorbedSpotBlend, 0.95 * clamp(clMantis.strength || 0, 0, 1));
+    } else if (
       this.state !== 'conduct_gather' &&
       this.state !== 'conduct_dispatch' &&
       this.state !== 'conduct_centipedes_gather' &&

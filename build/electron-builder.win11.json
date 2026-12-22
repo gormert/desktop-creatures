@@ -1,0 +1,31 @@
+{
+  "appId": "com.oraclegor.desktopcreatures",
+  "productName": "Insectarium",
+  "directories": {
+    "output": "dist/win11"
+  },
+  "files": [
+    "src/**/*",
+    "creatures/**/*",
+    "package.json",
+    "!src/learn-js.js"
+  ],
+  "extraResources": [
+    {
+      "from": "build/tray.ico",
+      "to": "tray.ico"
+    }
+  ],
+  "win": {
+    "icon": "build/icon.ico",
+    "target": [
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ]
+  },
+  "portable": {
+    "artifactName": "Insectarium-Win11-${version}.exe"
+  }
+}

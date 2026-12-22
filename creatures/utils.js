@@ -52,7 +52,10 @@ function hslToString(h, s, l, alpha = 1) {
     : `hsla(${hi},${si}%,${li}%,${ai / 100})`;
 
   if (_hslStringCache.size >= MAX_HSL_CACHE_SIZE) {
-    _hslStringCache.clear();
+    const oldestKey = _hslStringCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      _hslStringCache.delete(oldestKey);
+    }
   }
   _hslStringCache.set(key, str);
   return str;
@@ -166,7 +169,8 @@ const glowSpriteCache = new Map();
 
 function getGlowSprite(hue) {
   if (typeof document === 'undefined') return null;
-  const bucket = ((Math.round(hue / 15) * 15) % 360 + 360) % 360;
+  const isWhite = hue === 'white';
+  const bucket = isWhite ? 'white' : ((Math.round(hue / 15) * 15) % 360 + 360) % 360;
   let sprite = glowSpriteCache.get(bucket);
   if (sprite) return sprite;
 
@@ -179,11 +183,19 @@ function getGlowSprite(hue) {
 
   const r = half - 4;
   const grad = sctx.createRadialGradient(half, half, 1, half, half, r);
-  grad.addColorStop(0, `hsla(${bucket}, 98%, 74%, 1)`);
-  grad.addColorStop(0.35, `hsla(${bucket}, 94%, 62%, 0.4)`);
-  grad.addColorStop(0.68, `hsla(${bucket}, 88%, 54%, 0.08)`);
-  grad.addColorStop(0.88, `hsla(${bucket}, 88%, 50%, 0.01)`);
-  grad.addColorStop(1, `hsla(${bucket}, 88%, 50%, 0)`);
+  if (isWhite) {
+    grad.addColorStop(0, 'hsla(48, 18%, 96%, 1)');
+    grad.addColorStop(0.35, 'hsla(48, 12%, 92%, 0.42)');
+    grad.addColorStop(0.68, 'hsla(48, 10%, 88%, 0.08)');
+    grad.addColorStop(0.88, 'hsla(48, 8%, 85%, 0.01)');
+    grad.addColorStop(1, 'hsla(48, 8%, 85%, 0)');
+  } else {
+    grad.addColorStop(0, `hsla(${bucket}, 98%, 74%, 1)`);
+    grad.addColorStop(0.35, `hsla(${bucket}, 94%, 62%, 0.4)`);
+    grad.addColorStop(0.68, `hsla(${bucket}, 88%, 54%, 0.08)`);
+    grad.addColorStop(0.88, `hsla(${bucket}, 88%, 50%, 0.01)`);
+    grad.addColorStop(1, `hsla(${bucket}, 88%, 50%, 0)`);
+  }
 
   sctx.fillStyle = grad;
   sctx.beginPath();

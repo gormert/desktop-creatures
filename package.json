@@ -5,9 +5,10 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
+    "build:win11": "electron-builder --win --x64 --config build/electron-builder.win11.json",
     "build:win10": "electron-builder --win --x64 --config build/electron-builder.win10.json",
     "build:win7": "electron-builder --win --x64 --config build/electron-builder.win7.json",
-    "build:all": "npm run build:win10 && npm run build:win7"
+    "build:all": "npm run build:win11 && npm run build:win10 && npm run build:win7"
   },
   "keywords": [],
   "author": "",
