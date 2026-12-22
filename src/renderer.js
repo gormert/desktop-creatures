@@ -6995,7 +6995,7 @@ canvas.addEventListener('click', (e) => {
   ) {
     const shadeIdx = nymphDragonfly.hitTestPaletteCrystal(clickX, clickY);
     if (shadeIdx >= 0) {
-      lastNymphBodyClickMs = 0;
+      lastNymphBodyClickMs = -9999;
       startAtmospherePaintSweep(shadeIdx);
       updateMousePassthrough(clickX, clickY);
       return;
@@ -7006,22 +7006,23 @@ canvas.addEventListener('click', (e) => {
     ) {
       const clickNow = performance.now();
       if (clickNow - lastNymphBodyClickMs <= 380) {
-        lastNymphBodyClickMs = 0;
+        lastNymphBodyClickMs = -9999;
         if (typeof nymphDragonfly.togglePinnedStay === 'function') {
           nymphDragonfly.togglePinnedStay(viewportWidth, viewportHeight);
         }
         updateMousePassthrough(clickX, clickY);
         return;
       }
-      // Первый клик потенциального двойного клика — не закрываем палитру, ждём второй резкий клик
+      // Повторный одиночный клик по Німфе снимает меню оттенков (и запоминает время для возможного двойного клика)
       lastNymphBodyClickMs = clickNow;
+      nymphDragonfly.closePaletteAndResume();
+      updateMousePassthrough(clickX, clickY);
       return;
     }
-    // Клик в сторону — закрываем меню градиентов
-    lastNymphBodyClickMs = 0;
+    // Клик вне Німфы — закрываем меню оттенков и пропускаем клик дальше к другим существам
+    lastNymphBodyClickMs = -9999;
     nymphDragonfly.closePaletteAndResume();
     updateMousePassthrough(clickX, clickY);
-    return;
   }
 
   if (echoMoth && typeof echoMoth.isPointNear === 'function' && echoMoth.isPointNear(clickX, clickY)) {
@@ -7102,7 +7103,7 @@ canvas.addEventListener('click', (e) => {
   if (nearestCreature === nymphDragonfly && typeof nymphDragonfly.togglePinnedStay === 'function') {
     const clickNow = performance.now();
     if (clickNow - lastNymphBodyClickMs <= 380) {
-      lastNymphBodyClickMs = 0;
+      lastNymphBodyClickMs = -9999;
       nymphDragonfly.togglePinnedStay(viewportWidth, viewportHeight);
       updateMousePassthrough(clickX, clickY);
       return;
@@ -7139,6 +7140,23 @@ function closeNymphPaletteIfOpen() {
   }
   return false;
 }
+
+// Любой клик по элементам интерфейса вне холста (кнопки панели, чекбоксы и т.д.) снимает меню оттенков Німфы
+document.addEventListener('mousedown', (e) => {
+  if (e && e.target !== canvas && closeNymphPaletteIfOpen()) {
+    updateMousePassthrough(cursorX, cursorY);
+  }
+}, true);
+
+// Правый клик в пустоту при открытом меню оттенков также закрывает его
+canvas.addEventListener('contextmenu', (e) => {
+  if (closeNymphPaletteIfOpen()) {
+    e.preventDefault();
+    if (!isPointInPanel(cursorX, cursorY) && !isAnyCreatureNear(cursorX, cursorY)) {
+      setInteractiveZone(false);
+    }
+  }
+});
 
 window.addEventListener('blur', () => {
   if (closeNymphPaletteIfOpen()) {
